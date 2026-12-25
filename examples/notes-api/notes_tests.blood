@@ -1,0 +1,201 @@
+namespace notes_api
+
+priv fn release_query_cache(move qc: vein.http.QueryCache) {
+    qc.close()
+    qc.release()
+}
+
+test "notes-api end-to-end: QUERY RFC 10008, QueryCache, Location/Content-Location, POST fallback, trace chain, OpenAPI" {
+    let sip_key = std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
+    defer std.sync.Shared.release_mutex(move notes_state)
+    let handle_state = std.sync.Shared.new_mutex<vein.http.HandleMapState>(vein.http.new_handle_map_state(sip_key, 128u64))
+    defer std.sync.Shared.release_mutex(move handle_state)
+    let qc = vein.http.QueryCache.new(sip_key, 64u64, 60_000_000_000u64)?
+    defer release_query_cache(move qc)
+    let qc_stats = qc.share()
+    defer qc_stats.release()
+
+    let stub_cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Prefix { prefix: "/enrich" }, 200u16, "enriched"))
+
+    let opts = vein.http.ServerOptions {
+        problem_policy: .Redact,
+        propagation: vein.trace.PropagationConfig {
+            request_id_policy: .TrustIncoming,
+            baggage_allowlist: ["tenant"],
+            expose_traceparent: true,
+        },
+        cors_origins: ["https://app.example"],
+    }
+
+    let h = vein.test.Harness.new(vein.test.HarnessConfig { server: opts })
+    defer h.close()
+
+    provide {
+        std.sys.Clock.Test,
+        vein.test.Harness.Runtime(h),
+        http.Client.Stub(stub_cfg),
+        NotesStore.Memory(notes_state),
+        vein.http.QueryHandleStore.Memory(handle_state),
+        Enricher.Http("http://enrich.local/enrich"),
+        NotesDispatcher(qc),
+    } {
+        vein.test.with_app(h) { app =>
+            // 1. Health probe (Inline, demoted to Debug)
+            let h_res = app.get("/healthz")
+            let h_recs = h.drain_logs()
+            let _ = h.drain_spans()
+
+            // 2. Create note (Worker lane)
+            let c_res = app.post_json("/notes", "{\"title\":\"Hello Vein\",\"body\":\"RFC 10008 QUERY works\"}")
+            let _ = h.drain_logs()
+            let _ = h.drain_spans()
+
+            // 3. RFC 10008 error matrix on QUERY
+            let bad_missing_ct = app.call(vein.test.query("/notes/search").body_text("{\"q\":\"hello\"}"))
+            let bad_415 = app.call(vein.test.query("/notes/search").header("Content-Type", "text/plain").body_text("hi"))
+            let bad_422 = app.call(vein.test.query("/notes/search").header("Content-Type", "application/json").body_json("{\"nope\":1}"))
+            let bad_406 = app.call(vein.test.query("/notes/search").header("Content-Type", "application/json").header("Accept", "application/xml").body_json("{\"q\":\"hello\"}"))
+            let preflight = app.call(http.TestReq.options("/notes/search").header("Origin", "https://app.example").header("Access-Control-Request-Method", "QUERY"))
+            let _ = h.drain_logs()
+            let _ = h.drain_spans()
+
+            // 4. Full end-to-end correlated QUERY + child span + outbound ClientPropagator
+            let q_res = app.call(
+                vein.test.query("/notes/search")
+                    .header("Content-Type", "application/json")
+                    .header("X-Request-Id", "req_notes_e2e")
+                    .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+                    .header("baggage", "tenant=acme, secret=drop_me")
+                    .header("Authorization", "Bearer top-secret-token")
+                    .body_json("{\"q\":\"vein\"}")
+            )
+            let q_recs = h.drain_logs()
+            let q_spans = h.drain_spans()
+
+            // 5. QueryCache hit on identical query with different whitespace
+            let q_hit = app.call(
+                vein.test.query("/notes/search")
+                    .header("Content-Type", "application/json")
+                    .body_json("{  \"q\" : \"vein\"  }")
+            )
+
+            // 6. Opt-in POST fallback emits Deprecation + Sunset
+            let p_fb = app.post_json("/notes/search", "{\"q\":\"vein\"}")
+
+            // 7. Outbound stub received propagated X-Request-Id, traceparent, allowlisted baggage
+            let outbound = http.ClientStubCtrl.requests()
+
+            vein.test.expect_status(h_res, 200u16)?
+            assert h_recs.len() == 1u64
+            assert h_recs[0].level == .Debug
+            vein.test.expect_status(c_res, 201u16)?
+            vein.test.expect_problem(bad_missing_ct, 400u16, "missing_content_type")?
+            vein.test.expect_problem(bad_415, 415u16, "unsupported_media_type")?
+            vein.test.expect_accept_query(bad_415, "application/json")?
+            vein.test.expect_problem(bad_422, 422u16, "invalid_search_query")?
+            vein.test.expect_problem(bad_406, 406u16, "not_acceptable")?
+
+            match preflight.header("access-control-allow-methods") {
+                .Some(m) => assert m.to_owned().contains("QUERY"),
+                .None => fail vein.test.Failure { message: "CORS preflight missing Allow-Methods header" },
+            }
+
+            vein.test.expect_status(q_res, 200u16)?
+            vein.test.expect_private_cache(q_res)?
+            vein.test.expect_redacted(q_recs.view_of(), "top-secret-token")?
+            vein.test.expect_request_id_chain(q_res, q_recs.view_of(), q_spans.view_of(), "req_notes_e2e")?
+            vein.test.expect_span_tree(q_spans.view_of(), "QUERY /notes/search", "notes.store.query")?
+
+            let follow = app.expect_location_roundtrip(q_res)?
+            let follow_body = try { follow.body_text()? } catch {
+                std.Malformed { .. } => fail vein.test.Failure { message: "Location companion GET body is not valid UTF-8" },
+            }
+            assert follow_body.contains("Hello Vein")
+
+            // Check Content-Location snapshot URI
+            match q_res.header("content-location") {
+                .Some(cl) => {
+                    let snap = app.get(cl.to_owned())
+                    vein.test.expect_status(snap, 200u16)?
+                },
+                .None => fail vein.test.Failure { message: "missing Content-Location header" },
+            }
+
+            vein.test.expect_status(q_hit, 200u16)?
+            assert qc_stats.stats().hits_fresh >= 1u64
+
+            vein.test.expect_status(p_fb, 200u16)?
+            vein.test.expect_header(p_fb, "deprecation", "true")?
+            vein.test.expect_header(p_fb, "sunset", "Wed, 01 Dec 2027 00:00:00 GMT")?
+
+            assert outbound.len() == 1u64
+            assert outbound[0].headers.get("X-Request-Id") == .Some("req_notes_e2e")
+            let out_tp = outbound[0].headers.get("traceparent") ?? ""
+            assert out_tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+            assert outbound[0].headers.get("baggage") == .Some("tenant=acme")
+
+            // OpenAPI 3.2 pure library validation
+            let reg = notes_registry()
+            let oa32 = vein.http.openapi(reg)
+            assert vein.http.check_openapi(reg, oa32)
+        }?
+    }
+}
+
+test "notes-api validates payloads, lists notes, handles missing query handles, and respects no-transform" {
+    let sip_key = std.crypto.SipKey.from_bytes([9u8, 8, 7, 6, 5, 4, 3, 2, 1, 10, 11, 12, 13, 14, 15, 16])
+    let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
+    defer std.sync.Shared.release_mutex(move notes_state)
+    let handle_state = std.sync.Shared.new_mutex<vein.http.HandleMapState>(vein.http.new_handle_map_state(sip_key, 64u64))
+    defer std.sync.Shared.release_mutex(move handle_state)
+    let qc = vein.http.QueryCache.new(sip_key, 64u64, 60_000_000_000u64)?
+    defer release_query_cache(move qc)
+    let qc_stats = qc.share()
+    defer qc_stats.release()
+
+    let h = vein.test.Harness.new(vein.test.HarnessConfig {})
+    defer h.close()
+
+    provide {
+        std.sys.Clock.Test,
+        vein.test.Harness.Runtime(h),
+        NotesStore.Memory(notes_state),
+        vein.http.QueryHandleStore.Memory(handle_state),
+        Enricher.Noop,
+        NotesDispatcher(qc),
+    } {
+        vein.test.with_app(h) { app =>
+            let empty_title = app.post_json("/notes", "{\"title\":\"   \",\"body\":\"x\"}")
+            vein.test.expect_problem(empty_title, 422u16, "empty_title")?
+
+            let created = app.post_json("/notes", "{\"title\":\"Cache Note\",\"body\":\"no-transform check\"}")
+            vein.test.expect_status(created, 201u16)?
+
+            let list_res = app.get("/notes")
+            vein.test.expect_status(list_res, 200u16)?
+            let list_body = try { list_res.body_text()? } catch {
+                std.Malformed { .. } => fail vein.test.Failure { message: "list response is not valid UTF-8" },
+            }
+            assert list_body.contains("Cache Note")
+
+            let missing_h = app.get("/notes/queries/qh_does_not_exist")
+            vein.test.expect_problem(missing_h, 404u16, "not_found")?
+
+            let q1 = app.query_json("/notes/search", "{\"q\":\"cache\"}")
+            vein.test.expect_status(q1, 200u16)?
+            let hits_before = qc_stats.stats().hits_fresh
+
+            // With Cache-Control: no-transform, whitespace variation must NOT hit the canonicalized cache entry.
+            let q2 = app.call(
+                vein.test.query("/notes/search")
+                    .header("Content-Type", "application/json")
+                    .header("Cache-Control", "no-transform")
+                    .body_json("{ \"q\" : \"cache\" }")
+            )
+            vein.test.expect_status(q2, 200u16)?
+            assert qc_stats.stats().hits_fresh == hits_before
+        }?
+    }
+}

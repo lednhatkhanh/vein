@@ -1,0 +1,291 @@
+namespace vein.core
+
+test "all 13 Error variants construct, code, message, and with_path" {
+    let errs: Vec<Error> = [
+        invalid_input("bad_json", "malformed", [FieldViolation { path: "$.title", code: "required", message: "missing" }]),
+        unsupported_media_type("bad ct", ["application/json"]),
+        unprocessable("invalid_note", "too short", []),
+        not_acceptable("no match"),
+        unauthenticated(),
+        forbidden(),
+        not_found("note", "n1"),
+        conflict("dup", "already exists"),
+        precondition_failed("etag mismatch"),
+        rate_limited(5u64),
+        timeout("deadline"),
+        unavailable("overloaded"),
+        internal("tr_abc"),
+    ]
+    assert errs.len() == 13u64
+    assert errs[0].code() == "bad_json"
+    assert errs[1].code() == "unsupported_media_type"
+    assert errs[6].message() == "note 'n1' not found"
+    assert errs[9].message() == "rate limited; retry after 5s"
+    assert errs[12].message() == "internal error"
+
+    let pathed = errs[6].clone().with_path(["notes", "0", "author"])
+    match pathed {
+        .NotFound { path, .. } => assert path.len() == 3u64,
+        _ => assert false,
+    }
+}
+
+test "Error JSON round-trip property" {
+    verify.property(verify.TrialOptions { seed: 42u64, trials: 100u64 }) { mut t =>
+        let choice = t.pick(13u64)
+        let fv: Vec<FieldViolation> = [FieldViolation { path: "$.q", code: "required", message: "missing" }]
+        let base_err: Error = match choice {
+            0u64 => invalid_input("bad_input", "malformed", fv),
+            1u64 => unsupported_media_type("bad ct", ["application/json", "application/graphql"]),
+            2u64 => unprocessable("bad_note", "too short", fv),
+            3u64 => not_acceptable("no match"),
+            4u64 => unauthenticated("missing token"),
+            5u64 => forbidden("denied"),
+            6u64 => not_found("note", "id1"),
+            7u64 => conflict("dup", "already exists"),
+            8u64 => precondition_failed("etag mismatch"),
+            9u64 => rate_limited(t.pick(60u64)),
+            10u64 => timeout("deadline"),
+            11u64 => unavailable("overloaded"),
+            _ => internal("trace_1"),
+        }
+        let err = if t.pick(2u64) == 1u64 {
+            base_err.with_path(["notes", "0", "title"])
+        } else {
+            move base_err
+        }
+        let encoded = std.json.encode<Error>(err)
+        let decoded = try std.json.decode<Error>(encoded)
+        match decoded {
+            .Ok(got) => got == err,
+            .Err(_) => false,
+        }
+    }
+}
+
+test "Context correlation envelope and defaults" {
+    let ctx = Context.new("req_123", .Http)
+    assert ctx.request_id == "req_123"
+    assert ctx.protocol == .Http
+    assert !ctx.cancelled
+    assert ctx.trace.is_none()
+    assert ctx.trace_id_hex().is_none()
+    assert ctx.baggage_get("tenant").is_none()
+
+    let tid = std.log.TraceId.from_u64s(0x4bf92f3577b34da6u64, 0xa3ce929d0e0e4736u64)
+    let sid = std.log.SpanId.from_u64(0x00f067aa0ba902b7u64)
+    match (tid, sid) {
+        (.Some(tv), .Some(sv)) => {
+            ctx.trace = .Some(std.log.SpanContext { trace_id: tv, span_id: sv, flags: 1u8 })
+            ctx.parent_span_id = .Some(sv)
+            ctx.baggage.push(("tenant", "acme"))
+            assert ctx.trace_id_hex() == .Some("4bf92f3577b34da6a3ce929d0e0e4736")
+            assert ctx.span_id_hex() == .Some("00f067aa0ba902b7")
+            assert ctx.parent_span_id_hex() == .Some("00f067aa0ba902b7")
+            assert ctx.is_sampled()
+            assert ctx.baggage_get("tenant") == .Some("acme")
+        },
+        _ => assert false,
+    }
+}
+
+test "pure ResponseTransform applies security headers" {
+    let env = ResponseEnvelope { status: 200u16 }
+    let t = SecurityHeadersTransform {}
+    t.apply(mut env)
+    assert env.header("x-content-type-options") == .Some("nosniff")
+    assert env.header("X-Frame-Options") == .Some("DENY")
+    assert env.header("referrer-policy") == .Some("no-referrer")
+
+    let h = HeaderTransform { name: "X-Custom", value: "v1" }
+    h.apply(mut env)
+    assert env.header("x-custom") == .Some("v1")
+}
+
+test "SchemaIR list nullability property and SDL formatting" {
+    verify.property(verify.TrialOptions { seed: 7u64, trials: 40u64 }) { mut t =>
+        let item_nn = t.pick(2u64) == 1u64
+        let list_nn = t.pick(2u64) == 1u64
+        let tr = list_ref(scalar_ref(.Str, item_nn), ListNullability { item_non_null: item_nn, list_non_null: list_nn })
+        let sdl = tr.format_sdl()
+        let ok_non_null = tr.is_non_null() == list_nn
+        let ok_sdl = match (item_nn, list_nn) {
+            (false, false) => sdl == "[String]",
+            (true, false) => sdl == "[String!]",
+            (false, true) => sdl == "[String]!",
+            (true, true) => sdl == "[String!]!",
+        }
+        ok_non_null && ok_sdl
+    }
+}
+
+test "Registry validation rejects OutputObject used as input and serializes deterministically" {
+    let reg = Registry.new("notes-api", "0.1.0")
+    reg.add_type(TypeDef {
+        name: "Note",
+        doc: "A note entity",
+        kind: .OutputObject {
+            fields: [
+                FieldDef { name: "id", kind: scalar_ref(.Id, true), entity_key: .Some(EntityKeyRef { type_name: "Note", key_field: "id" }) },
+                FieldDef { name: "tags", kind: list_ref(scalar_ref(.Str, true), ListNullability {}) },
+            ],
+        },
+    })
+    reg.add_type(TypeDef {
+        name: "SearchNotesInput",
+        kind: .InputObject {
+            fields: [FieldDef { name: "q", kind: scalar_ref(.Str, true) }],
+        },
+    })
+    reg.add_op(OpDef {
+        name: "search_notes",
+        kind: .Query,
+        input_type: .Some("SearchNotesInput"),
+        output_type: "Note",
+        cost_weight: 5u32,
+        idempotent: true,
+        http: .Some(HttpBinding {
+            method: "QUERY",
+            path: "/notes/search",
+            lane: .Worker,
+            compat_post_fallback: true,
+            supports_equivalent_uri: true,
+            supports_snapshot_uri: true,
+            sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+        }),
+    })
+    reg.validate()?
+    let j1 = describe_json(reg)
+    let j2 = describe_json(reg)
+    assert j1 == j2
+    assert j1.contains("\"method\":\"QUERY\"")
+    assert j1.contains("\"output_object\"")
+    assert j1.contains("\"input_object\"")
+    assert j1.contains("\"compat_post_fallback\":true")
+
+    let bad = Registry.new("bad", "0.1.0")
+    bad.add_type(TypeDef { name: "Note", kind: .OutputObject { fields: [] } })
+    bad.add_op(OpDef { name: "bad_op", kind: .Mutation, input_type: .Some("Note"), output_type: "Note" })
+    let res = try bad.validate()
+    assert res.is_err()
+}
+
+priv fn assert_validate_code(reg: Registry, want_code: str) {
+    match try reg.validate() {
+        .Err(e) => assert e.code() == want_code,
+        .Ok(()) => assert false,
+    }
+}
+
+test "Registry.validate enforces all schema/binding invariants and describe_json parses cleanly" {
+    let r_empty_t = Registry.new("svc", "1.0.0")
+    r_empty_t.add_type(TypeDef { name: "", kind: .Enum { values: ["A"] } })
+    assert_validate_code(r_empty_t, "empty_type_name")
+
+    let r_dup_t = Registry.new("svc", "1.0.0")
+    r_dup_t.add_type(TypeDef { name: "Status", kind: .Enum { values: ["A"] } })
+    r_dup_t.add_type(TypeDef { name: "Status", kind: .Enum { values: ["B"] } })
+    assert_validate_code(r_dup_t, "duplicate_type")
+
+    let r_empty_op = Registry.new("svc", "1.0.0")
+    r_empty_op.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
+    r_empty_op.add_op(OpDef { name: "", kind: .Query, output_type: "Out" })
+    assert_validate_code(r_empty_op, "empty_op_name")
+
+    let r_dup_op = Registry.new("svc", "1.0.0")
+    r_dup_op.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
+    r_dup_op.add_op(OpDef { name: "get_it", kind: .Query, output_type: "Out" })
+    r_dup_op.add_op(OpDef { name: "get_it", kind: .Query, output_type: "Out" })
+    assert_validate_code(r_dup_op, "duplicate_op")
+
+    let r_unk_in = Registry.new("svc", "1.0.0")
+    r_unk_in.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
+    r_unk_in.add_op(OpDef { name: "op", kind: .Query, input_type: .Some("Ghost"), output_type: "Out" })
+    assert_validate_code(r_unk_in, "unknown_input_type")
+
+    let r_unk_out = Registry.new("svc", "1.0.0")
+    r_unk_out.add_op(OpDef { name: "op", kind: .Query, output_type: "Ghost" })
+    assert_validate_code(r_unk_out, "unknown_output_type")
+
+    let r_in_as_out = Registry.new("svc", "1.0.0")
+    r_in_as_out.add_type(TypeDef { name: "In", kind: .InputObject { fields: [] } })
+    r_in_as_out.add_op(OpDef { name: "op", kind: .Query, input_type: .Some("In"), output_type: "In" })
+    assert_validate_code(r_in_as_out, "input_used_as_output")
+
+    let r_bad_fb = Registry.new("svc", "1.0.0")
+    r_bad_fb.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
+    r_bad_fb.add_op(OpDef {
+        name: "op",
+        kind: .Mutation,
+        output_type: "Out",
+        http: .Some(HttpBinding { method: "POST", path: "/x", compat_post_fallback: true }),
+    })
+    assert_validate_code(r_bad_fb, "invalid_post_fallback")
+
+    // Valid Enum used as both input and output + nested list + field args + deprecated metadata.
+    let valid = Registry.new("svc", "2.0.0")
+    valid.add_type(TypeDef { name: "Mode", kind: .Enum { values: ["FAST", "SAFE"] } })
+    valid.add_type(TypeDef {
+        name: "Item",
+        kind: .OutputObject {
+            fields: [
+                FieldDef {
+                    name: "related",
+                    kind: list_ref(named_ref("Mode", false), ListNullability { item_non_null: false, list_non_null: false }),
+                    deprecated: .Some("use tags"),
+                    args: [ArgDef { name: "limit", kind: scalar_ref(.Int32, false), doc: "max items" }],
+                },
+            ],
+        },
+    })
+    valid.add_op(OpDef {
+        name: "switch_mode",
+        kind: .Query,
+        deprecated: .Some("old"),
+        input_type: .Some("Mode"),
+        output_type: "Mode",
+    })
+    valid.validate()?
+    let raw_json = describe_json(valid)
+    let cur = std.json.Cursor.new(std.bytes.of_str(raw_json).view_of())
+    assert cur.field("service_name")?.as_str()? == "svc"
+    assert cur.field("version")?.as_str()? == "2.0.0"
+    assert raw_json.contains("\"deprecated\":\"old\"")
+    assert raw_json.contains("\"args\":[{\"name\":\"limit\"")
+}
+
+test "Context.with_principal preserves correlation envelope and ResponseEnvelope replaces headers case-insensitively" {
+    let ctx = Context.new("req_priv", .Grpc)
+    let tid = std.log.TraceId.from_u64s(1u64, 2u64)
+    let sid = std.log.SpanId.from_u64(3u64)
+    match (tid, sid) {
+        (.Some(tv), .Some(sv)) => {
+            ctx.trace = .Some(std.log.SpanContext { trace_id: tv, span_id: sv, flags: 1u8 })
+            ctx.parent_span_id = .Some(sv)
+        },
+        _ => assert false,
+    }
+    ctx.trace_state = "vendor=1"
+    ctx.baggage.push(("tenant", "acme"))
+    ctx.deadline_ns = 999u64
+    ctx.cancelled = true
+
+    let authed = ctx.with_principal(Principal { subject: "alice", scopes: ["read"] })
+    assert authed.request_id == "req_priv"
+    assert authed.protocol == .Grpc
+    assert authed.trace_state == "vendor=1"
+    assert authed.baggage_get("tenant") == .Some("acme")
+    assert authed.deadline_ns == 999u64
+    assert authed.cancelled
+    assert authed.is_sampled()
+    match authed.principal {
+        .Some(p) => assert p.subject == "alice",
+        .None => assert false,
+    }
+
+    let env = ResponseEnvelope { status: 200u16 }
+    env.set_header("X-Custom", "first")
+    env.set_header("x-custom", "second")
+    assert env.headers.len() == 1u64
+    assert env.header("X-CUSTOM") == .Some("second")
+}

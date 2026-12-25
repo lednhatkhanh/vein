@@ -1,0 +1,81 @@
+namespace vein.test
+
+/// Builds an HTTP `QUERY` test request (missing from `pkg/http.TestReq` helpers).
+pub fn query(target: str) -> http.TestReq {
+    http.TestReq.new(.Query, target)
+}
+
+/// Socket-free `http.Exchange` test layer that dispatches BOTH `Inline` AND `Worker` routes
+/// (per Phase 0 P0-2: `http.TestServer` calls `Exchange.handle` for all `BodyPlan`s, bypassing `WorkerHandler`).
+pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        vein.http.register_routes(mut b, vein.http.Dispatcher.routes().view_of())?
+    }
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let all_routes = vein.http.Dispatcher.routes()
+        match vein.http.find_route(all_routes.view_of(), meta.route_id) {
+            .Some(r) => {
+                if req.method() == .Query {
+                    match try vein.http.validate_content_type(req.header("content-type"), r.accepted_media_types.view_of()) {
+                        .Ok(_) => .Proceed,
+                        .Err(e) => {
+                            let rid = match req.header(vein.trace.REQUEST_ID_HEADER) {
+                                .Some(raw) if vein.trace.validate_request_id(raw) => raw.clone(),
+                                _ => vein.trace.Tracer.next_request_id(),
+                            }
+                            let ctx = vein.core.Context.new(rid, .Http)
+                            .Reply(vein.http.error_to_response(e, config.problem_policy, ctx))
+                        },
+                    }
+                } else {
+                    .Proceed
+                }
+            },
+            .None => .Proceed,
+        }
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let all_routes = vein.http.Dispatcher.routes()
+        let use_worker = match vein.http.find_route(all_routes.view_of(), meta.route_id) {
+            .Some(r) => r.lane == .Worker,
+            .None => false,
+        }
+        vein.http.execute_request(meta, mut req, config, all_routes.view_of(), use_worker)
+    }
+    fn on_send(_meta: http.RequestMeta, mut _head: http.ResponseHead) {}
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
+        .Done
+    }
+    fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, _chunk: [u8], _done: bool, mut _out: std.bytes.Bytes) -> http.PullStep {
+        .Done
+    }
+    fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        .Some(move detached)
+    }
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+
+/// Socket-free test client wrapping `http.TestServer` with HTTP `QUERY` conveniences.
+pub struct Client {
+    priv server: http.TestServer
+}
+
+pub fn Client.new() -> Client needs { http.Exchange } fails { http.RouteConflict } {
+    Client { server: http.TestServer.new()? }
+}
+
+pub fn Client.call(c: Client, req: http.TestReq) -> http.TestRes needs { http.Exchange } {
+    c.server.call(req)
+}
+
+pub fn Client.get(c: Client, target: str) -> http.TestRes needs { http.Exchange } {
+    c.server.get(target)
+}
+
+pub fn Client.post_json(c: Client, target: str, body: str) -> http.TestRes needs { http.Exchange } {
+    c.server.call(http.TestReq.post(target).header("Content-Type", "application/json").body_json(body))
+}
+
+pub fn Client.query_json(c: Client, target: str, body: str) -> http.TestRes needs { http.Exchange } {
+    c.server.call(query(target).header("Content-Type", "application/json").body_json(body))
+}

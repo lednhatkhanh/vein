@@ -1,0 +1,91 @@
+namespace vein.trace
+
+/// Thread-safe in-memory span collector for deterministic socket-free trace assertions.
+pub struct MemoryCollector {
+    priv inner: std.sync.Shared<std.sync.Mutex<Vec<otel.SpanData>>>
+}
+
+pub fn MemoryCollector.new() -> MemoryCollector {
+    MemoryCollector { inner: std.sync.Shared.new_mutex<Vec<otel.SpanData>>([]) }
+}
+
+pub fn MemoryCollector.share(c: MemoryCollector) -> MemoryCollector {
+    MemoryCollector { inner: c.inner.share() }
+}
+
+pub fn MemoryCollector.record(c: MemoryCollector, move span: otel.SpanData) {
+    std.sync.Shared.with_mutex(c.inner) { mut v => v.push(move span) }
+}
+
+pub fn MemoryCollector.spans(c: MemoryCollector) -> Vec<otel.SpanData> {
+    std.sync.Shared.with_mutex(c.inner) { mut v => v.clone() }
+}
+
+pub fn MemoryCollector.drain(c: MemoryCollector) -> Vec<otel.SpanData> {
+    std.sync.Shared.with_mutex(c.inner) { mut v =>
+        std.mem.take(mut v)
+    }
+}
+
+pub fn MemoryCollector.clear(c: MemoryCollector) {
+    std.sync.Shared.with_mutex(c.inner) { mut v => v.clear() }
+}
+
+pub fn MemoryCollector.release(move c: MemoryCollector) {
+    std.sync.Shared.release_mutex(move c.inner)
+}
+
+/// Shareable tracing service used across Reactor, WorkerPool, and tests.
+pub shareable service Tracer {
+    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span
+    fn finish_span(move span: otel.Span)
+    fn next_request_id() -> str
+}
+
+/// Deterministic in-memory Tracer backed by `otel.Tracer.seeded` + `MemoryCollector`.
+pub layer Tracer.Memory(
+    collector: MemoryCollector,
+    tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>,
+    id_state: std.sync.Shared<std.sync.Mutex<otel.IdGenerator>>,
+): Tracer needs { std.sys.Clock } {
+    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
+        let now_ns = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(tracer_state) { mut t =>
+            t.start_span(name, kind, parent, now_ns)
+        }
+    }
+    fn finish_span(move span: otel.Span) {
+        let now_ns = std.sys.Clock.now()
+        match span.finish(now_ns) {
+            .Some(data) => collector.record(move data),
+            .None => (),
+        }
+    }
+    fn next_request_id() -> str {
+        std.sync.Shared.with_mutex(id_state) { mut g =>
+            generate_request_id_from_ids(mut g)
+        }
+    }
+}
+
+/// Production Tracer backed by `otel.SharedBatchProcessor`.
+pub layer Tracer.Batch(
+    processor: otel.SharedBatchProcessor,
+    tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>,
+): Tracer needs { std.sys.Clock, std.sys.Random } {
+    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
+        let now_ns = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(tracer_state) { mut t =>
+            t.start_span(name, kind, parent, now_ns)
+        }
+    }
+    fn finish_span(move span: otel.Span) {
+        let now_ns = std.sys.Clock.now()
+        let _ = processor.end_span(move span, now_ns)
+    }
+    fn next_request_id() -> str {
+        try { generate_request_id()? } catch {
+            std.os.Errno { .. } => "req_fallback",
+        }
+    }
+}

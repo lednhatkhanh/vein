@@ -1,0 +1,9 @@
+Package {
+    name: "vein.log"
+    caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler]
+    test_caps: [.Clock, .Env, .Stdio]
+    deps: [
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "vein.core" }
+    ]
+}

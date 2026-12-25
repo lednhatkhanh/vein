@@ -1,0 +1,177 @@
+namespace vein.http
+
+@derive(Copy, Eq, Hash)
+pub struct QueryCacheKey {
+    pub route_id: u32
+    pub digest: u64
+}
+
+pub struct CachedQueryResponse {
+    pub status: u16
+    pub content_type: str
+    pub body: Vec<u8>
+    pub etag: str
+}
+
+/// Canonicalizes a JSON payload into deterministic compact key-sorted JSON bytes.
+/// Ensures identical queries with different whitespace or object key order hit the same cache entry.
+pub fn canonicalize_json(raw: [u8]) -> Vec<u8> fails { vein.core.Error } {
+    let cur = std.json.Cursor.new(raw)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_canonical_cursor(cur, mut out)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes) fails { vein.core.Error } {
+    let kind = try { c.kind()? } catch {
+        std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "request body is not valid JSON"),
+    }
+    match kind {
+        .Null => out.push_str("null"),
+        .Bool => {
+            let b = try { c.as_bool()? } catch {
+                std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "invalid boolean"),
+            }
+            out.push_str(if b { "true" } else { "false" })
+        },
+        .Number => {
+            let r = try { c.raw()? } catch {
+                std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "invalid number"),
+            }
+            out.push_bytes(r)
+        },
+        .Str => {
+            let s = try { c.as_str()? } catch {
+                std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "invalid string"),
+            }
+            std.json.push_str(mut out, s)
+        },
+        .Array => {
+            out.push_byte('[')
+            let iter = c
+            let first: bool = true
+            loop {
+                let next_el = try { iter.next_elem()? } catch {
+                    std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "invalid array element"),
+                }
+                match next_el {
+                    .Some(elem) => {
+                        if !first { out.push_byte(',') }
+                        first = false
+                        push_canonical_cursor(elem, mut out)?
+                        continue
+                    },
+                    .None => break,
+                }
+            }
+            out.push_byte(']')
+        },
+        .Object => {
+            let entries: Vec<(str, Vec<u8>)> = []
+            let iter = c
+            loop {
+                let next_f = try { iter.next_field()? } catch {
+                    std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "invalid object field"),
+                }
+                match next_f {
+                    .Some(f) => {
+                        let key_str = std.text.from_utf8_slice(f.key_raw) catch {
+                            std.Malformed { .. } => fail vein.core.invalid_input("invalid_json", "invalid utf-8 object key"),
+                        }
+                        let val_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                        push_canonical_cursor(f.value, mut val_buf)?
+                        entries.push((key_str, std.bytes.Bytes.into_vec(move val_buf)))
+                        continue
+                    },
+                    .None => break,
+                }
+            }
+            entries.sort_by() { a, b =>
+                let (ka, _) = a
+                let (kb, _) = b
+                ka.cmp(kb)
+            }
+            out.push_byte('{')
+            for i in 0..entries.len() {
+                if i > 0u64 { out.push_byte(',') }
+                let (k, v_bytes) = entries[i]
+                std.json.push_str(mut out, k)
+                out.push_byte(':')
+                out.push_bytes(v_bytes.view_of())
+            }
+            out.push_byte('}')
+        },
+    }
+}
+
+/// SipHash-keyed in-process `QUERY` cache wrapping `cache.Loading`.
+/// Pre-hashes `(content_type, accept, canonical_input)` with `app_sip_key` so `cache.Loading`'s
+/// unseeded `Eq + Hash` table is immune to HashDoS.
+pub struct QueryCache {
+    priv inner: cache.Loading<QueryCacheKey, CachedQueryResponse, vein.core.Error>
+    priv sip_key: std.crypto.SipKey
+}
+
+pub fn QueryCache.new(
+    sip_key: std.crypto.SipKey,
+    max_entries: u64 = 1024u64,
+    ttl_ns: u64 = 30_000_000_000u64,
+    stale_ns: u64 = 0u64,
+) -> QueryCache fails { cache.Error } {
+    let inner = cache.Loading.new<QueryCacheKey, CachedQueryResponse, vein.core.Error>(cache.Loading.Config {
+        max_entries,
+        ttl_ns,
+        stale_ns,
+    })?
+    QueryCache { inner, sip_key }
+}
+
+pub fn QueryCache.share(c: QueryCache) -> QueryCache {
+    QueryCache { inner: c.inner.share(), sip_key: c.sip_key }
+}
+
+pub fn QueryCache.stats(c: QueryCache) -> cache.Loading.Stats {
+    c.inner.stats()
+}
+
+pub fn QueryCache.compute_key(
+    c: QueryCache,
+    route_id: u32,
+    content_type: str,
+    accept: str,
+    raw_body: [u8],
+    no_transform: bool,
+) -> QueryCacheKey fails { vein.core.Error } {
+    let payload: Vec<u8> = if no_transform {
+        raw_body.to_vec()
+    } else if content_type == "application/json" {
+        canonicalize_json(raw_body)?
+    } else {
+        raw_body.to_vec()
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_str(content_type)
+    buf.push_byte(0u8)
+    buf.push_str(accept)
+    buf.push_byte(0u8)
+    buf.push_bytes(payload.view_of())
+    let digest = std.SipHash.sip_hash(buf.view_of(), c.sip_key)
+    QueryCacheKey { route_id, digest }
+}
+
+pub fn QueryCache.get_or_load(
+    c: QueryCache,
+    key: QueryCacheKey,
+    now_ns: u64,
+    loader: QueryCacheKey -> Result<CachedQueryResponse, vein.core.Error>,
+) -> Result<std.sync.Shared<CachedQueryResponse>, vein.core.Error> fails { std.tasks.Cancelled } {
+    c.inner.get(key, now_ns, loader)?
+}
+
+pub fn QueryCache.close(c: QueryCache) {
+    c.inner.close()
+}
+
+pub fn QueryCache.release(move c: QueryCache) {
+    c.inner.release()
+}

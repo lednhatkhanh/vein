@@ -1,0 +1,177 @@
+namespace vein.test
+
+priv layer SampleDispatcher: vein.http.Dispatcher needs { vein.trace.Tracer } {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        [
+            vein.http.RouteSpec {
+                id: 1u32,
+                method: .Get,
+                path: "/healthz",
+                lane: .Inline,
+                body_plan: .Discard,
+                is_probe: true,
+            },
+            vein.http.RouteSpec {
+                id: 2u32,
+                method: .Query,
+                path: "/items/search",
+                lane: .Worker,
+                body_plan: .Worker {},
+                handle_prefix: .Some("/items/queries"),
+            },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            1u32 => http.Response.ok("ok"),
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        if route_id == 2u32 + vein.http.HANDLE_GET_OFFSET {
+            return http.Response.json(200u16, "{\"replayed\":true}")
+        }
+        match route_id {
+            2u32 => {
+                let _ = vein.http.validate_query_request(req, vein.http.QueryPolicy {})?
+                let out = vein.trace.in_span(mut ctx, "items.load", .Internal) { mut _child =>
+                    "{\"items\":[]}"
+                }
+                let qres = vein.http.QueryResult { body: std.bytes.of_str(out) }
+                    .with_equivalent_uri("/items/queries/qh_1")
+                vein.http.build_query_response(qres, vein.http.QueryPolicy {}, false)
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}
+
+test "TestExchange dispatches both Inline and Worker lanes with full correlation assertions" {
+    let h = Harness.new(HarnessConfig {
+        server: vein.http.ServerOptions {
+            propagation: vein.trace.PropagationConfig { baggage_allowlist: ["tenant"] },
+        },
+        ring_capacity: 32u64,
+        tracer_seed: 11u64,
+        id_seed: 22u64,
+    })
+    defer h.close()
+
+    provide {
+        std.sys.Clock.Test,
+        Harness.Runtime(h),
+        SampleDispatcher,
+    } {
+        with_app(h) { app =>
+            let h_res = app.get("/healthz")
+            let h_recs = h.drain_logs()
+            let _ = h.drain_spans()
+            let q_res = app.call(
+                query("/items/search")
+                    .header("Content-Type", "application/json")
+                    .header("X-Request-Id", "req_test_42")
+                    .header("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+                    .header("Authorization", "Bearer super-secret-tok")
+                    .body_json("{\"q\":\"abc\"}")
+            )
+            let recs = h.drain_logs()
+            let spans = h.drain_spans()
+            expect_status(h_res, 200u16)?
+            assert h_recs.len() == 1u64
+            assert h_recs[0].level == .Debug
+            expect_status(q_res, 200u16)?
+            expect_private_cache(q_res)?
+            expect_log(recs.view_of(), "/items/search")?
+            expect_redacted(recs.view_of(), "super-secret-tok")?
+            expect_request_id_chain(q_res, recs.view_of(), spans.view_of(), "req_test_42")?
+            expect_span_tree(spans.view_of(), "QUERY /items/search", "items.load")?
+            let follow = app.expect_location_roundtrip(q_res)?
+            expect_status(follow, 200u16)?
+        }?
+    }
+}
+
+test "with_harness propagates Failure and tears down linear handles cleanly" {
+    let outcome = try with_harness(HarnessConfig { ring_capacity: 8u64 }) { h =>
+        h.clear()
+        fail Failure { message: "boom" }
+    }
+    assert outcome.is_err()
+
+    let h2 = Harness.new(HarnessConfig { ring_capacity: 8u64 })
+    defer h2.close()
+    let app_failed = provide {
+        std.sys.Clock.Test,
+        Harness.Runtime(h2),
+        SampleDispatcher,
+    } {
+        try {
+            with_app(h2) { app =>
+                let h_res = app.get("/healthz")
+                expect_status(h_res, 418u16)?
+            }?
+            false
+        } catch {
+            http.RouteConflict.Duplicate { .. } => false,
+            http.RouteConflict.AmbiguousParam { .. } => false,
+            http.RouteConflict.AmbiguousAffix { .. } => false,
+            http.RouteConflict.DuplicateRouteId { .. } => false,
+            http.RouteConflict.InvalidPattern { .. } => false,
+            http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+            Failure { .. } => true,
+        }
+    }
+    assert app_failed
+}
+
+test "Harness snapshots, App.query_json, check_head rejection, and negative assertion checks" {
+    let h = Harness.new(HarnessConfig { ring_capacity: 16u64 })
+    defer h.close()
+
+    provide {
+        std.sys.Clock.Test,
+        Harness.Runtime(h),
+        SampleDispatcher,
+    } {
+        with_app(h) { app =>
+            let q_ok = app.query_json("/items/search", "{\"q\":\"hi\"}")
+            expect_status(q_ok, 200u16)?
+            // Non-draining snapshots leave records intact until drain/clear.
+            assert h.logs().len() >= 1u64
+            assert h.spans().len() >= 1u64
+            assert h.drain_logs().len() >= 1u64
+            assert h.drain_spans().len() >= 1u64
+            assert h.logs().len() == 0u64
+            assert h.spans().len() == 0u64
+
+            // TestExchange.check_head rejects unsupported Content-Type on QUERY with 415.
+            let bad_ct = app.call(query("/items/search").header("Content-Type", "text/plain").body_text("nope"))
+            expect_problem(bad_ct, 415u16, "unsupported_media_type")?
+            expect_accept_query(bad_ct, "application/json")?
+
+            // Negative assertion checks verify failures are reported (not silently swallowed).
+            assert (try expect_problem(bad_ct, 415u16, "wrong_code")).is_err()
+            assert (try expect_problem(q_ok, 200u16, "ok")).is_err()
+            let pub_res = app.post_json("/items/search", "{}")
+            assert (try expect_private_cache(pub_res)).is_err()
+
+            let leaked: Vec<log.OwnedRecord> = [
+                log.OwnedRecord {
+                    kind: .Event,
+                    level: .Info,
+                    target: "t",
+                    ts_ns: 0i64,
+                    ctx: .None,
+                    parent_id: .None,
+                    msg: "token=sk_secret_123",
+                    fields: [],
+                    duration_ns: 0u64,
+                    status: .Unset,
+                },
+            ]
+            assert (try expect_redacted(leaked.view_of(), "sk_secret_123")).is_err()
+            assert (try expect_request_id_chain(q_ok, leaked.view_of(), [], "req_missing")).is_err()
+            assert (try expect_span_tree([], "parent", "child")).is_err()
+        }?
+    }
+}

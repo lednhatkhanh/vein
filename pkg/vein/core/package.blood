@@ -1,0 +1,9 @@
+Package {
+    name: "vein.core"
+    caps: []
+    test_caps: []
+    deps: []
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

@@ -1,0 +1,115 @@
+namespace vein.core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ProtocolTag {
+    Http
+    Grpc
+    Graphql
+    Loopback
+}
+
+pub fn ProtocolTag.as_str(tag: ProtocolTag) -> str {
+    match tag {
+        .Http => "http",
+        .Grpc => "grpc",
+        .Graphql => "graphql",
+        .Loopback => "loopback",
+    }
+}
+
+@derive(Eq, Show)
+pub struct Principal {
+    pub subject: str
+    pub scopes: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct SelectionMask {
+    pub fields: Vec<str>
+}
+
+/// Opaque per-request extension slot (reserved for request DataLoaders or a future DB tx handle).
+/// Kept SQL-free so `vein.core` has zero database dependencies.
+@derive(Copy, Eq, Show)
+pub struct LoaderSlot {
+    pub tag: u64 = 0u64
+}
+
+/// Per-request execution context passed explicitly as `mut ctx: vein.core.Context`.
+/// Carries the full correlation envelope across Reactor -> Middleware -> WorkerLane -> child spans -> egress.
+/// Per Phase 0 P0-4: `CancelToken` is intentionally NOT stored here (not Portable, borrows CancelSource).
+pub struct Context {
+    pub request_id: str
+    pub protocol: ProtocolTag
+    pub principal: Option<Principal> = .None
+    pub trace: Option<std.log.SpanContext> = .None
+    pub parent_span_id: Option<std.log.SpanId> = .None
+    pub trace_state: str = ""
+    pub baggage: Vec<(str, str)> = []
+    pub deadline_ns: u64 = 0u64
+    pub cancelled: bool = false
+    pub selection: Option<SelectionMask> = .None
+    pub max_depth: u16 = 0u16
+    pub max_cost: u32 = 0u32
+    pub loaders: Option<LoaderSlot> = .None
+}
+
+pub fn Context.new(request_id: str, protocol: ProtocolTag = .Http) -> Context {
+    Context { request_id: request_id.clone(), protocol }
+}
+
+pub fn Context.trace_id_hex(ctx: Context) -> Option<str> {
+    match ctx.trace {
+        .Some(sc) => .Some(sc.trace_id.to_hex()),
+        .None => .None,
+    }
+}
+
+pub fn Context.span_id_hex(ctx: Context) -> Option<str> {
+    match ctx.trace {
+        .Some(sc) => .Some(sc.span_id.to_hex()),
+        .None => .None,
+    }
+}
+
+pub fn Context.parent_span_id_hex(ctx: Context) -> Option<str> {
+    match ctx.parent_span_id {
+        .Some(id) => .Some(id.to_hex()),
+        .None => .None,
+    }
+}
+
+pub fn Context.is_sampled(ctx: Context) -> bool {
+    match ctx.trace {
+        .Some(sc) => sc.is_sampled(),
+        .None => false,
+    }
+}
+
+pub fn Context.baggage_get(ctx: Context, key: str) -> Option<str> {
+    for i in 0..ctx.baggage.len() {
+        let (k, v) = ctx.baggage[i]
+        if k == key {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+pub fn Context.with_principal(move ctx: Context, move principal: Principal) -> Context {
+    Context {
+        request_id: ctx.request_id,
+        protocol: ctx.protocol,
+        principal: .Some(move principal),
+        trace: ctx.trace,
+        parent_span_id: ctx.parent_span_id,
+        trace_state: ctx.trace_state,
+        baggage: ctx.baggage,
+        deadline_ns: ctx.deadline_ns,
+        cancelled: ctx.cancelled,
+        selection: ctx.selection,
+        max_depth: ctx.max_depth,
+        max_cost: ctx.max_cost,
+        loaders: ctx.loaders,
+    }
+}

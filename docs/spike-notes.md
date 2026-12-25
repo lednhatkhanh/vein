@@ -1,0 +1,130 @@
+# Phase 0 Spike Notes (`blood 0.0.23`)
+
+> **Toolchain:** `blood 0.0.23 (#d1b78d0b, store vintage #ce5d0f30)` on macOS arm64.
+> **Outcome:** **19/19** spike tests passed, `blood check` clean, `blood lint` verified `{"lexicon": true}`. No blocking compiler ICEs or architectural mismatches. Throwaway `cmd/spike/` has been deleted.
+
+---
+
+## P0-1 — Workspace, `caps`/`grants` & Lexicon Lint
+
+- **Empty workspace member globs work:** `Workspace { members: ["pkg/vein/*", "cmd/*", "examples/*"], grants: [] }` passes cleanly when `pkg/vein/*` and `examples/*` match zero packages.
+- **Exact `blood pkg add` dependency caps & transitive grants (`v0.0.23`):**
+  - `http`: `Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }`
+    - Transitive: `Grant { via: ["http", "schedule"], caps: [.Clock] }`, `Grant { via: ["http", "tls"], caps: [.Fs] }`, `Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }`
+  - `cache`: zero caps required (`Dep { name: "cache", source: .Blood }`).
+  - `log`: `Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }`.
+  - `otel`: `Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }` (transitively depends on `http`).
+- **Workspace `grants` deduplication rule:** Listing the same transitive package twice under different `via` paths (`["http", "schedule"]` and `["otel", "http", "schedule"]`) is rejected with:
+  `pkg: ./workspace.blood: 'grants' names 'schedule' twice`.
+  Only list each transitive package once in `workspace.blood`.
+- **Exact capability token mappings (empirically verified via isolated `caps_probe`):**
+  - `std.sys.Unix.Live` requires **`.Net`** (no `.Unix` token; does not require `.Fs`).
+  - `std.sys.Signals.Live` (+ `std.sys.SystemProcess`) requires **`.Process`** (no `.Signals` token).
+  - **Impact on Phase 1:** `vein.http` must declare **`.Process`** in `caps` (in addition to `.Net, .Clock, .Random, .Fs, .Scheduler`) because `http` itself requires `.Process` and signal-driven shutdown (`BoundServer.run_on_signals` / `run_unix_on_signals`) requires `Signals.Live`.
+- **Test caps inheritance:** A package's tests get `caps ∪ test_caps` (not just `test_caps`).
+- **Lexicon lint active:** `blood-lint.json` `{"lexicon": true}` actively emits `lex_stutter_type` (e.g., caught `spike.SpikeStore` and `spike.SpikeCtxWithToken`).
+
+---
+
+## P0-2 — `http.Exchange`, `shareable http.WorkerHandler`, `TestServer` & `BoundServer.bind_unix`
+
+- **`http.TestServer` does NOT dispatch to `WorkerHandler`:**
+  - `http.TestServer.call(server, req) -> TestRes needs { Exchange }` has no `WorkerLane`/`WorkerHandler` dependency.
+  - Calling a `BodyPlan.Worker {}` route on `TestServer` invokes **`http.Exchange.handle`** directly (returned sentinel status `599` `"exchange_saw_worker_route"`).
+  - **Impact on Phase 1 (`vein.test`):** Socket-free tests must explicitly dispatch `Worker` routes through `vein.http`'s shared route handler (or `WorkerHandler`) rather than assuming `TestServer` simulates `WorkerPool`.
+- **`shareable service` enforcement on `WorkerHandler`:**
+  - A `shareable service` backed by `std.sync.Shared<std.sync.Mutex<T>>` works across `WorkerPool` threads.
+  - Attempting to `needs` a non-`shareable` service from `http.WorkerHandler` is rejected with:
+    `[check] rejected layer_service_mismatch: this layer implements shareable service http.WorkerHandler, whose ops parallel workers may call at once, but it needs ..., which a worker cannot forward: mark ... shareable too, or drop shareable from the service`.
+  - Note: `std.sync.Shared.with_atomic` does **not** exist in `std.sig`; use `Shared.new_mutex`/`with_mutex`, or `Shared.new_atomic` with `Shared.with` / `release_atomic`.
+- **Live `WorkerPool` + `WorkerLane.FromPool` + `OffloadGate` overload shedding:**
+  - Verified inline `GET /inline` (`BodyPlan.Buffer {}`) handled by `Exchange.handle` and `POST /work` (`BodyPlan.Worker {}`) handled by `WorkerHandler.handle`.
+  - With `max_in_flight: 1, retry_after_secs: .Some(5)` and 1 worker slot held, a second concurrent request received:
+    `HTTP/1.1 503 Service Unavailable` with **`Retry-After: 5`**.
+  - `http.OffloadGate.try_acquire` / `try_run` fails `Overloaded` cleanly when saturated.
+  - Linear handles (`BoundServer`, `WorkerPool`) cannot be captured directly by `fork`; transfer them into `fork` via a 1-slot `std.sync.Channel` and drain with `Channel.close_drain` (handling `.Full`/`.Closed` arms on `try_send` to satisfy linearity).
+- **`BoundServer.bind_unix` works on macOS:**
+  - Started, served `GET /inline` (`200 OK`, `"inline"`), shut down cleanly via `handle.shutdown()`, and `handle.is_done() == true`.
+  - **macOS `sun_path` caveat:** `std.r#test.TempDir.with_prefix(...)` under `/var/folders/...` can exceed macOS's 104-byte Unix socket path limit. Using `std.r#test.TempDir.new_in("/tmp", "vs")` kept the path short (`/private/tmp/.vs.blood-tmp-.../s.sock`) and succeeded immediately.
+  - Also note: `http.RouteConflict` is an `enum`, not a `struct` (cannot match with `http.RouteConflict { .. }`).
+
+---
+
+## P0-3 — `http.Method.Query` Wire Semantics
+
+- **`http.parse_method`:** Parses `"QUERY /notes HTTP/1.1\r\n"` -> `http.Method.Query`, advancing `after_method` to **`6`** (past the trailing space, not `5`).
+- **`http.method_name(.Query)`:** Returns `"QUERY"`.
+- **`http.Method.is_idempotent(.Query)`:** Returns **`true`**.
+- **`http.TestReq.new(.Query, "/notes")`:** `req.req_method() == .Query`, `to_http1_bytes()?` begins with `"QUERY /notes HTTP/1.1\r\n"`, and `http.TestServer.call` delivers both method and JSON body intact.
+- **`http.redirects_to_get(status, .Query)` boolean table:**
+
+  | Status | `redirects_to_get(status, .Query)` |
+  |---|---|
+  | `301` | `false` |
+  | `302` | `false` |
+  | `307` | `false` |
+  | `308` | `false` |
+
+  `pkg/http` preserves `QUERY` across all four redirect status codes; no workaround is needed in `vein.http`.
+- **`http.CorsConfig`:**
+  - Default `allow_methods` is `"GET, POST, PUT, PATCH, DELETE, OPTIONS"` (explicitly **omits `QUERY`**).
+  - Overriding `allow_methods` to include `QUERY` makes `req.cors_preflight(cfg)` return `204` with `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS, QUERY`, and `req.apply_cors(mut res, cfg)` attaches `Access-Control-Allow-Origin` on `QUERY` responses.
+
+---
+
+## P0-4 — Wrapping `layer`s, Generated Group Wrappers & `CancelToken`
+
+- **Wrapping `layer` ordering, `..` forwarding & LIFO teardown:**
+  - With `provide { Pipeline.Base, Pipeline.Outer, Pipeline.Inner }`:
+    - Result: `"inner(outer(base(x)))"`.
+    - Exact event trace: `[passthrough:base, inner:enter, outer:enter, base:x, outer:exit, inner:exit, drop:inner, drop:outer, drop:base]`.
+  - Confirms left-to-right stacking puts the **rightmost** wrapping layer closest to the body, `..` forwards unimplemented ops cleanly, and `defer` cleanups run strictly LIFO.
+- **Static per-route-group wrapper:**
+  - Calling `mw_auth` (`needs { AuthService } fails { AuthError }`), `mw_audit` (`needs { AuditService }`), and `handle_create` (`fails { DomainError }`) inside a single static wrapper `group_authed_create(...) needs { AuthService, AuditService } fails { AuthError, DomainError }` compiles and wires cleanly inside `shareable service http.WorkerHandler` with zero traits or stored closures.
+- **`std.tasks.CancelToken` vs `CancelSource` placement in `vein.core.Context`:**
+  - Within a single scope, `CancelToken` can sit inside a plain struct (`struct SpikeCtxWithToken { pub request_id: str, pub cancel: Option<std.tasks.CancelToken> = .None }`).
+  - **Cannot cross `std.sync.Channel` / `WorkerLane`:** Moving a struct containing `CancelToken` into `std.sync.Channel` fails with BOTH:
+    1. `[access] rejected trait_impl: no impl of Portable for T0` (`CancelToken` is not `Portable`).
+    2. `[access] rejected view_escapes: borrowed view` (`CancelSource.token(s)` returns `CancelToken from { s }`, borrowing `s`).
+  - **Cross-task solution verified:** `std.tasks.CancelSource.share()` IS `Portable` and moves cleanly into `Channel` / `fork`; workers call `ss.token()` locally and `ss.close()` on exit.
+  - **Locked `vein.core.Context` layout:** Keep `cancelled: bool = false` (plain value, `Portable`, zero-cap) on `vein.core.Context`. Pass `CancelSource` / `CancelToken` as a separate parameter when a handler needs live async cancellation waiting across `WorkerLane`.
+
+---
+
+## P0-5 — `cache.Loading`, `cli.Spec`, `std.Log`/`pkg/log`, `pkg/otel` & `SseHub`
+
+1. **`cache.Loading` + `SipHash` + `std.SecureMap.with_key`:**
+   - `std.SecureMap.with_key<str, str>(sip_key)` works with zero `std.sys.Random` capability.
+   - `cache.Loading.new<CacheKey, CachedItem, LoadError>` compiles cleanly with `CacheKey { route_id: u32, digest: u64 }` pre-hashed via `std.SipHash.sip_hash(..., sip_key)` (`@derive(Copy, Eq, Hash)`).
+   - Verified miss (`misses: 1`), fresh hit (`hits_fresh: 1`), and concurrent `fork` coalescing (`loads_ok: 1, coalesced: 1`).
+   - Note: non-linear types automatically implement `Clone` (adding `@derive(Clone)` is rejected with `derive_attr`).
+   - Note: `cache.Loading.get` `fails { std.tasks.Cancelled }`, and linear `Shared<V>` inside `Result` must match all arms explicitly (no wildcard `_ =>`).
+2. **`cli.Spec` + `cli.sub` + `cli.ErrorStyle.Json` under `Stdio.Capture`:**
+   - Valid `["map", "--json"]` matches `cli.chosen(m, cli.ROOT_CMD) == map_id`.
+   - Invalid `["map", "--bogus"]` via `cli.report(move u)` returns exit code **`2`**, writes to **`stderr`** (stdout is empty), and emits valid JSON parsed by `std.json.Cursor`:
+     `{"kind":"unknown_flag","cmd":"vein map","flag":"--bogus"}`.
+3. **`std.Log` + `pkg/log` (`Filter`, `With`, `Ring`) + `linear struct std.log.Span`:**
+   - `log.Ring(ring)` **borrows** `ring` (no `.clone()` needed or supported on `Ring.Buffer`).
+   - Stacking `provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), log.With([...]), log.Filter(.Info) }` filtered out `Debug`, attached `log.With`'s `"service": "spike"` alongside `"req": "r1"`, and recorded `SpanBegin` + `SpanEnd` with non-zero `std.log.SpanContext` (`3` records total).
+4. **`pkg/otel` + non-zero `std.log.SpanContext` bridge:**
+   - `otel.extract_trace_context_from_str`, `otel.Tracer.seeded`, `otel.inject_trace_context`, `otel.extract_trace_context`, and `otel.SharedBatchProcessor` all work cleanly with parent-child span linkage intact.
+   - `Span.context` is a `pub` field.
+   - Bridge `otel.SpanContext -> Option<std.log.SpanContext>` via `std.log.TraceId.from_u64s(sc.trace_id.hi, sc.trace_id.lo)` + `std.log.SpanId.from_u64(sc.span_id.raw)` maps valid contexts cleanly to `.Some(...)` and `otel.SpanContext.invalid()` safely to `.None`.
+5. **`http.SseHub` cross-task wakeup (`#4078` status check):**
+   - **Fixed on `v0.0.23`!** With `ServerConfig { port: 0, tick_ms: .None }` and `http.SseHub.MemoryWithKey`:
+     - `delivered: 1`
+     - **`elapsed_ms: 0`** (< 1 ms from `publish()` in a `fork` to client socket read)
+     - Received full frame: `event: tick\nid: 1\ndata: hi\n\n`.
+   - Note: `http.FlightId` has a `priv` field; construct with `http.FlightId.new(0u64)` (not `http.FlightId {}`).
+
+---
+
+## Locked Phase 1 Decisions
+
+1. **Workspace layout:** Keep `Workspace { members: ["pkg/vein/*", "cmd/*", "examples/*"], grants: [...] }` and `blood-lint.json` `{"lexicon": true}`. Deduplicate transitive `grants` by package name in `workspace.blood` (use the `via: ["http", ...]` entries recorded above once `vein.http` / `vein.trace` are created).
+2. **`vein.http` `caps` ceiling:** Include **`.Process`** (`caps: [.Net, .Clock, .Random, .Fs, .Process, .Scheduler]`) for `http` and `std.sys.Signals.Live`. (`std.sys.Unix.Live` is already covered by `.Net`.)
+3. **`vein.core.Context`:** Keep `cancelled: bool = false` only (do **not** embed `std.tasks.CancelToken`). Pass `CancelSource.share()` or `CancelToken` separately if a worker needs live cancellation waiting.
+4. **`vein.test`:** Explicitly dispatch `BodyPlan.Worker` routes to `WorkerHandler` (or shared route dispatcher) because `http.TestServer` calls `Exchange.handle` for all `BodyPlan`s.
+5. **`vein.http` `QUERY` semantics:** Reuse `http.redirects_to_get` directly (preserves `QUERY` on `301`/`302`/`307`/`308`), override `CorsConfig.allow_methods` to include `QUERY`, and note `http.parse_method` advances past the trailing space (`after == 6`).
+6. **`vein.gql` SSE readiness:** `http.SseHub` wakes cross-task subscribers promptly (`0ms`) without `tick_ms`, so `graphql-sse` is unblocked for Phase 3.
+7. **Blood `v0.0.23` ergonomics for `skills/vein/SKILL.md`:** `std.time.millis(...)` takes `i64`; non-linear types auto-implement `Clone` (no `@derive(Clone)`); `http.FlightId.new(0u64)` instead of struct literal; `Shared.with_atomic` does not exist (use `Shared.with` or `Shared.with_mutex`); short Unix socket paths on macOS (`/tmp/...`); `Channel` handoff for linear values entering `fork`.

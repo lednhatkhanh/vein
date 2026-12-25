@@ -1,0 +1,137 @@
+namespace vein.core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ErrorMode {
+    WholeResponse
+    PartialFields
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FieldViolation {
+    pub path: str
+    pub code: str
+    pub message: str
+}
+
+@derive(Eq, Show, std.Json)
+pub enum Error {
+    InvalidInput { code: str, message: str, fields: Vec<FieldViolation>, path: Vec<str> = [] }
+    UnsupportedMediaType { message: str, accepted: Vec<str>, path: Vec<str> = [] }
+    Unprocessable { code: str, message: str, fields: Vec<FieldViolation>, path: Vec<str> = [] }
+    NotAcceptable { message: str, path: Vec<str> = [] }
+    Unauthenticated { message: str, path: Vec<str> = [] }
+    Forbidden { message: str, path: Vec<str> = [] }
+    NotFound { resource: str, id: str, path: Vec<str> = [] }
+    Conflict { code: str, message: str, path: Vec<str> = [] }
+    PreconditionFailed { message: str, path: Vec<str> = [] }
+    RateLimited { retry_after_secs: u64, path: Vec<str> = [] }
+    Timeout { message: str, path: Vec<str> = [] }
+    Unavailable { message: str, path: Vec<str> = [] }
+    Internal { trace_id: str, path: Vec<str> = [] }
+}
+
+pub fn invalid_input(code: str, message: str, fields: Vec<FieldViolation> = []) -> Error {
+    .InvalidInput { code: code.clone(), message: message.clone(), fields: fields.clone() }
+}
+
+pub fn unsupported_media_type(message: str, accepted: Vec<str>) -> Error {
+    .UnsupportedMediaType { message: message.clone(), accepted: accepted.clone() }
+}
+
+pub fn unprocessable(code: str, message: str, fields: Vec<FieldViolation> = []) -> Error {
+    .Unprocessable { code: code.clone(), message: message.clone(), fields: fields.clone() }
+}
+
+pub fn not_acceptable(message: str) -> Error {
+    .NotAcceptable { message: message.clone() }
+}
+
+pub fn unauthenticated(message: str = "authentication required") -> Error {
+    .Unauthenticated { message: message.clone() }
+}
+
+pub fn forbidden(message: str = "forbidden") -> Error {
+    .Forbidden { message: message.clone() }
+}
+
+pub fn not_found(resource: str, id: str) -> Error {
+    .NotFound { resource: resource.clone(), id: id.clone() }
+}
+
+pub fn conflict(code: str, message: str) -> Error {
+    .Conflict { code: code.clone(), message: message.clone() }
+}
+
+pub fn precondition_failed(message: str) -> Error {
+    .PreconditionFailed { message: message.clone() }
+}
+
+pub fn rate_limited(retry_after_secs: u64) -> Error {
+    .RateLimited { retry_after_secs }
+}
+
+pub fn timeout(message: str) -> Error {
+    .Timeout { message: message.clone() }
+}
+
+pub fn unavailable(message: str) -> Error {
+    .Unavailable { message: message.clone() }
+}
+
+pub fn internal(trace_id: str) -> Error {
+    .Internal { trace_id: trace_id.clone() }
+}
+
+pub fn Error.code(err: Error) -> str {
+    match err {
+        .InvalidInput { code, .. } => code.clone(),
+        .UnsupportedMediaType { .. } => "unsupported_media_type",
+        .Unprocessable { code, .. } => code.clone(),
+        .NotAcceptable { .. } => "not_acceptable",
+        .Unauthenticated { .. } => "unauthenticated",
+        .Forbidden { .. } => "forbidden",
+        .NotFound { .. } => "not_found",
+        .Conflict { code, .. } => code.clone(),
+        .PreconditionFailed { .. } => "precondition_failed",
+        .RateLimited { .. } => "rate_limited",
+        .Timeout { .. } => "timeout",
+        .Unavailable { .. } => "unavailable",
+        .Internal { .. } => "internal",
+    }
+}
+
+pub fn Error.message(err: Error) -> str {
+    match err {
+        .InvalidInput { message, .. } => message.clone(),
+        .UnsupportedMediaType { message, .. } => message.clone(),
+        .Unprocessable { message, .. } => message.clone(),
+        .NotAcceptable { message, .. } => message.clone(),
+        .Unauthenticated { message, .. } => message.clone(),
+        .Forbidden { message, .. } => message.clone(),
+        .NotFound { resource, id, .. } => "$resource '$id' not found",
+        .Conflict { message, .. } => message.clone(),
+        .PreconditionFailed { message, .. } => message.clone(),
+        .RateLimited { retry_after_secs, .. } => "rate limited; retry after ${retry_after_secs}s",
+        .Timeout { message, .. } => message.clone(),
+        .Unavailable { message, .. } => message.clone(),
+        .Internal { .. } => "internal error",
+    }
+}
+
+pub fn Error.with_path(move err: Error, move path: Vec<str>) -> Error {
+    match err {
+        .InvalidInput { code, message, fields, .. } => .InvalidInput { code, message, fields, path },
+        .UnsupportedMediaType { message, accepted, .. } => .UnsupportedMediaType { message, accepted, path },
+        .Unprocessable { code, message, fields, .. } => .Unprocessable { code, message, fields, path },
+        .NotAcceptable { message, .. } => .NotAcceptable { message, path },
+        .Unauthenticated { message, .. } => .Unauthenticated { message, path },
+        .Forbidden { message, .. } => .Forbidden { message, path },
+        .NotFound { resource, id, .. } => .NotFound { resource, id, path },
+        .Conflict { code, message, .. } => .Conflict { code, message, path },
+        .PreconditionFailed { message, .. } => .PreconditionFailed { message, path },
+        .RateLimited { retry_after_secs, .. } => .RateLimited { retry_after_secs, path },
+        .Timeout { message, .. } => .Timeout { message, path },
+        .Unavailable { message, .. } => .Unavailable { message, path },
+        .Internal { trace_id, .. } => .Internal { trace_id, path },
+    }
+}

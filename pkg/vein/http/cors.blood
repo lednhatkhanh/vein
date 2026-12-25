@@ -1,0 +1,30 @@
+namespace vein.http
+
+/// Returns true if any registered route binds HTTP `QUERY`.
+pub fn has_query_route(routes: [RouteSpec]) -> bool {
+    for i in 0..routes.len() {
+        if routes[i].method == .Query {
+            return true
+        }
+    }
+    false
+}
+
+/// Builds `http.CorsConfig` with `QUERY` explicitly enabled when any route binds `QUERY`
+/// (never relying on `pkg/http`'s default `allow_methods`, which omits `QUERY`).
+pub fn cors_config_for_routes(
+    origins: Vec<str>,
+    allow_headers: str,
+    routes: [RouteSpec],
+) -> http.CorsConfig {
+    let methods = if has_query_route(routes) {
+        "GET, POST, PUT, PATCH, DELETE, OPTIONS, QUERY"
+    } else {
+        "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    }
+    http.CorsConfig {
+        allow_origins: origins.clone(),
+        allow_methods: methods,
+        allow_headers: allow_headers.clone(),
+    }
+}

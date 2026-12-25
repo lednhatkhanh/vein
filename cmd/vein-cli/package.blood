@@ -1,0 +1,9 @@
+Package {
+    name: "vein-cli"
+    entry: "vein.cli.main"
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock]
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "vein.core" }
+    ]
+}

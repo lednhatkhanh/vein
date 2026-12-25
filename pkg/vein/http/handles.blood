@@ -1,0 +1,137 @@
+namespace vein.http
+
+/// Type-separated RFC 10008 handle semantics:
+/// - `Equivalent` (`Location` / `303 See Other`): companion GET re-executes the stored query.
+/// - `Snapshot` (`Content-Location`): companion GET returns the stored static snapshot.
+@derive(Copy, Eq, Show)
+pub enum HandleKind {
+    Equivalent
+    Snapshot
+}
+
+pub struct StoredHandle {
+    pub kind: HandleKind
+    pub route_path: str
+    pub content_type: str
+    pub payload: Vec<u8>
+    pub etag: str
+    pub expires_at_ns: u64
+}
+
+/// Pluggable storage seam for RFC 10008 opaque `Location` / `Content-Location` handles.
+pub shareable service QueryHandleStore {
+    fn put(id: str, move entry: StoredHandle) fails { vein.core.Error }
+    fn get(id: str) -> Option<StoredHandle>
+    fn delete(id: str)
+}
+
+/// Generates an opaque random handle ID (`qh_<32-hex>`) that never leaks raw query filters.
+pub fn generate_opaque_handle_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(16u64)?
+    let digits = "0123456789abcdef"
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("qh_")
+    for i in 0..raw.len() {
+        let b = raw[i]
+        out.push_byte(digits.byte((b >> 4u8).to_u64()))
+        out.push_byte(digits.byte((b & 0x0fu8).to_u64()))
+    }
+    out.to_str() ?? "qh_0000000000000000"
+}
+
+pub struct HandleMapState {
+    pub entries: std.SecureMap<str, StoredHandle>
+    pub max_entries: u64
+}
+
+pub fn new_handle_map_state(sip_key: std.crypto.SipKey, max_entries: u64 = 1024u64) -> HandleMapState {
+    HandleMapState {
+        entries: std.SecureMap.with_key<str, StoredHandle>(sip_key),
+        max_entries,
+    }
+}
+
+/// Bounded, HashDoS-safe (`std.SecureMap.with_key`), TTL-aware in-memory handle store.
+pub layer QueryHandleStore.Memory(
+    state: std.sync.Shared<std.sync.Mutex<HandleMapState>>,
+): QueryHandleStore needs { std.sys.Clock } {
+    fn put(id: str, move entry: StoredHandle) fails { vein.core.Error } {
+        let now_ns = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            // Evict expired entries first.
+            let stale: Vec<str> = []
+            st.entries.for_each() { k, v =>
+                if v.expires_at_ns > 0u64 && now_ns >= v.expires_at_ns {
+                    stale.push(k.clone())
+                }
+            }
+            for i in 0..stale.len() {
+                let _ = st.entries.remove(stale[i])
+            }
+            if st.max_entries > 0u64 && st.entries.len() >= st.max_entries && !st.entries.contains_str(id) {
+                fail vein.core.unavailable("query handle store capacity reached")
+            }
+            st.entries.insert(id.clone(), move entry)
+        }
+    }
+    fn get(id: str) -> Option<StoredHandle> {
+        let now_ns = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state) { mut st =>
+            match st.entries.get_cloned_str(id) {
+                .Some(entry) => {
+                    if entry.expires_at_ns > 0u64 && now_ns >= entry.expires_at_ns {
+                        let _ = st.entries.remove(id)
+                        .None
+                    } else {
+                        .Some(entry)
+                    }
+                },
+                .None => .None,
+            }
+        }
+    }
+    fn delete(id: str) {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            let _ = st.entries.remove(id)
+        }
+    }
+}
+
+/// RFC 10008 `QUERY` result builder separating `Location` (equivalent URI)
+/// from `Content-Location` (static snapshot URI).
+pub struct QueryResult {
+    pub status: u16 = 200u16
+    pub content_type: str = "application/json"
+    pub body: Vec<u8> = []
+    pub etag: Option<str> = .None
+    pub equivalent_uri: Option<str> = .None
+    pub snapshot_uri: Option<str> = .None
+    pub see_other: bool = false
+    pub sensitive: bool = false
+}
+
+pub fn QueryResult.with_equivalent_uri(move res: QueryResult, uri: str, see_other: bool = false) -> QueryResult {
+    QueryResult {
+        status: if see_other { 303u16 } else { res.status },
+        content_type: res.content_type,
+        body: if see_other { [] } else { res.body },
+        etag: res.etag,
+        equivalent_uri: .Some(uri.clone()),
+        snapshot_uri: res.snapshot_uri,
+        see_other,
+        sensitive: res.sensitive,
+    }
+}
+
+pub fn QueryResult.with_snapshot_uri(move res: QueryResult, uri: str) -> QueryResult {
+    QueryResult {
+        status: res.status,
+        content_type: res.content_type,
+        body: res.body,
+        etag: res.etag,
+        equivalent_uri: res.equivalent_uri,
+        snapshot_uri: .Some(uri.clone()),
+        see_other: res.see_other,
+        sensitive: res.sensitive,
+    }
+}

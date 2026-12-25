@@ -1,0 +1,157 @@
+namespace vein.cli
+
+pub const SCHEMA_VERSION: u64 = 1u64
+
+pub const EXIT_OK: u8 = 0u8
+pub const EXIT_ERROR: u8 = 1u8
+pub const EXIT_USAGE_OR_DRIFT: u8 = 2u8
+pub const EXIT_REFUSED: u8 = 3u8
+
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub severity: str
+    pub code: str
+    pub message: str
+    pub path: str = ""
+}
+
+pub struct Envelope {
+    pub ok: bool
+    pub command: str
+    pub dry_run: bool = false
+    pub plan: Vec<str> = []
+    pub artifacts: Vec<str> = []
+    pub diagnostics: Vec<Diagnostic> = []
+    pub data_json: Option<str> = .None
+}
+
+priv fn push_str_vec(mut out: std.bytes.Bytes, items: [str]) {
+    out.push_byte('[')
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_byte(',') }
+        std.json.push_str(mut out, items[i])
+    }
+    out.push_byte(']')
+}
+
+pub fn render_envelope_json(env: Envelope) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"schema_version\":")
+    out.push_u64(SCHEMA_VERSION)
+    out.push_str(",\"ok\":")
+    out.push_str(if env.ok { "true" } else { "false" })
+    out.push_str(",\"command\":")
+    std.json.push_str(mut out, env.command)
+    out.push_str(",\"dry_run\":")
+    out.push_str(if env.dry_run { "true" } else { "false" })
+    out.push_str(",\"plan\":")
+    push_str_vec(mut out, env.plan.view_of())
+    out.push_str(",\"artifacts\":")
+    push_str_vec(mut out, env.artifacts.view_of())
+    out.push_str(",\"diagnostics\":[")
+    for i in 0..env.diagnostics.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let d = env.diagnostics[i]
+        out.push_str("{\"severity\":")
+        std.json.push_str(mut out, d.severity)
+        out.push_str(",\"code\":")
+        std.json.push_str(mut out, d.code)
+        out.push_str(",\"message\":")
+        std.json.push_str(mut out, d.message)
+        if !d.path.is_empty() {
+            out.push_str(",\"path\":")
+            std.json.push_str(mut out, d.path)
+        }
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    match env.data_json {
+        .Some(dj) => {
+            out.push_str(",\"data\":")
+            out.push_str(dj)
+        },
+        .None => (),
+    }
+    out.push_byte('}')
+    out.to_str() ?? "{\"schema_version\":1,\"ok\":false}"
+}
+
+priv fn write_out_best_effort(s: str) needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out(s) {
+        .Ok(()) => (),
+        .Err(e) => std.sys.Stdio.eprintln("vein: stdout write failed: $e"),
+    }
+}
+
+priv fn write_err_best_effort(s: str) needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_err_bytes(std.bytes.of_str(s).view_of()) {
+        .Ok(()) => (),
+        .Err(e) => std.sys.Stdio.eprintln("vein: stderr write failed: $e"),
+    }
+}
+
+priv fn json_str_or(cur: std.json.Cursor, key: str, fallback: str) -> str {
+    match try cur.str_or(key, fallback) {
+        .Ok(v) => v,
+        .Err(_) => fallback.clone(),
+    }
+}
+
+priv fn json_bool_or(cur: std.json.Cursor, key: str, fallback: bool) -> bool {
+    match try cur.bool_or(key, fallback) {
+        .Ok(v) => v,
+        .Err(_) => fallback,
+    }
+}
+
+priv fn json_opt_str(cur: std.json.Cursor, key: str) -> Option<str> {
+    match try cur.opt_str(key) {
+        .Ok(v) => v,
+        .Err(_) => .None,
+    }
+}
+
+priv fn json_as_str(cur: std.json.Cursor) -> Option<str> {
+    match try cur.as_str() {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+pub fn emit_result(env: Envelope, as_json: bool, exit_code: u8) -> u8 needs { std.sys.Stdio } {
+    if as_json {
+        let line = render_envelope_json(env)
+        write_out_best_effort("$line\n")
+    } else {
+        for i in 0..env.plan.len() {
+            write_out_best_effort("plan: ${env.plan[i]}\n")
+        }
+        for i in 0..env.artifacts.len() {
+            write_out_best_effort("wrote: ${env.artifacts[i]}\n")
+        }
+        for i in 0..env.diagnostics.len() {
+            let d = env.diagnostics[i]
+            let loc = if d.path.is_empty() { "" } else { " (${d.path})" }
+            let msg = "[${d.severity}] ${d.code}$loc: ${d.message}\n"
+            if exit_code == EXIT_OK {
+                write_out_best_effort(msg)
+            } else {
+                write_err_best_effort(msg)
+            }
+        }
+    }
+    exit_code
+}
+
+priv fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

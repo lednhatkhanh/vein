@@ -1,0 +1,260 @@
+namespace vein.trace
+
+test "RequestIdPolicy validates ASCII length and regenerates invalid IDs" {
+    assert validate_request_id("req_abc-123.XYZ")
+    assert !validate_request_id("")
+    assert !validate_request_id("has space")
+    assert !validate_request_id("bad\nnewline")
+
+    let too_long: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..129 {
+        too_long.push_byte('a')
+    }
+    assert !validate_request_id(too_long.to_str()?)
+
+    let gen1 = otel.IdGenerator.seeded(99u64)
+    let id_trust = resolve_request_id_seeded(.TrustIncoming, .Some("req_from_edge"), mut gen1)
+    assert id_trust == "req_from_edge"
+
+    let gen2 = otel.IdGenerator.seeded(99u64)
+    let id_bad = resolve_request_id_seeded(.TrustIncoming, .Some("bad\nid"), mut gen2)
+    assert id_bad.starts_with("req_")
+    assert id_bad != "bad\nid"
+
+    let gen3 = otel.IdGenerator.seeded(99u64)
+    let id_always = resolve_request_id_seeded(.AlwaysGenerate, .Some("req_from_edge"), mut gen3)
+    assert id_always.starts_with("req_")
+    assert id_always != "req_from_edge"
+}
+
+test "non-zero SpanContext bridge handles valid and invalid contexts" {
+    assert to_log_span_context(otel.SpanContext.invalid()).is_none()
+    let extracted = otel.extract_trace_context_from_str(
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "vendor=abc",
+    )
+    match extracted {
+        .Some(osc) => {
+            let lsc = to_log_span_context(osc)
+            assert lsc.is_some()
+            match lsc {
+                .Some(lc) => {
+                    assert lc.trace_id.to_hex() == "4bf92f3577b34da6a3ce929d0e0e4736"
+                    assert lc.span_id.to_hex() == "00f067aa0ba902b7"
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+}
+
+test "baggage allowlist drops disallowed keys" {
+    let extracted = extract_baggage_allowlisted(
+        "tenant=acme;meta=1, secret_key=should_drop, region=us-east1",
+        ["tenant", "region"],
+    )
+    assert extracted.len() == 2u64
+    let hdr = format_baggage_header(extracted.view_of(), ["tenant", "region"])
+    assert hdr.contains("tenant=acme")
+    assert hdr.contains("region=us-east1")
+    assert !hdr.contains("secret_key")
+}
+
+test "end-to-end span chain: Server -> in_span -> ClientPropagator with restore on error" {
+    let incoming = http.ClientHeaders.new()
+    incoming.set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")?
+    incoming.set("tracestate", "vendor=1")?
+    incoming.set("baggage", "tenant=acme, secret=nope")?
+
+    let collector = MemoryCollector.new()
+    let c_layer = collector.share()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 42u64))
+    let ts_layer = ts.share()
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(7u64))
+    let ids_layer = ids.share()
+
+    let stub_cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://enrich.local/v1" }, 200u16, "ok"))
+
+    provide {
+        std.sys.Clock.Test,
+        Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.Client.Stub(stub_cfg),
+    } {
+        std.sys.Clock.Test.set_step(std.time.millis(1i64))
+        let ctx = vein.core.Context.new("req_e2e_1", .Http)
+        let parent = apply_incoming_headers(mut ctx, incoming, PropagationConfig { baggage_allowlist: ["tenant"] })
+        assert ctx.baggage.len() == 1u64
+        assert ctx.baggage_get("tenant") == .Some("acme")
+
+        let root = start_server_span(mut ctx, "QUERY /notes/search", parent)
+        let root_span_id = ctx.span_id_hex() ?? ""
+
+        let out_res = in_span(mut ctx, "notes.enrich", .Internal) { mut child_ctx =>
+            let child_span_id = child_ctx.span_id_hex() ?? ""
+            assert child_span_id != root_span_id
+            let req = http.ClientRequest.get("http://enrich.local/v1")
+            try {
+                let resp = provide { ClientPropagator(child_ctx.clone(), ["tenant"]) } {
+                    http.Client.execute(req)?
+                }
+                resp.text()?
+            } catch {
+                e => "ERR:${e.describe()}",
+            }
+        }
+        assert out_res == "ok"
+        // Parent context restored after in_span.
+        assert ctx.span_id_hex() == .Some(root_span_id.clone())
+
+        // Error path still restores parent context and finishes error span.
+        let err_res = in_span_result<str>(mut ctx, "notes.fail", .Internal) { mut _child =>
+            .Err(vein.core.not_found("note", "missing"))
+        }
+        assert err_res.is_err()
+        assert ctx.span_id_hex() == .Some(root_span_id.clone())
+
+        Tracer.finish_span(move root)
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].headers.get("X-Request-Id") == .Some("req_e2e_1")
+        let tp = reqs[0].headers.get("traceparent") ?? ""
+        assert tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-")
+        let bag = reqs[0].headers.get("baggage") ?? ""
+        assert bag == "tenant=acme"
+    }
+
+    let spans = collector.drain()
+    // 4 spans: ClientPropagator, notes.enrich, notes.fail (error), root QUERY /notes/search
+    assert spans.len() == 4u64
+    for i in 0..spans.len() {
+        assert spans[i].context.trace_id.to_hex() == "4bf92f3577b34da6a3ce929d0e0e4736"
+    }
+    assert spans[2].status.code == .Error
+
+    collector.release()
+    c_layer.release()
+    std.sync.Shared.release_mutex(move ts_layer)
+    std.sync.Shared.release_mutex(move ts)
+    std.sync.Shared.release_mutex(move ids_layer)
+    std.sync.Shared.release_mutex(move ids)
+}
+
+test "send_traced and ClientPropagator record Ok, 5xx, and transport errors and preserve trace_state" {
+    let collector = MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 9u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(10u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+
+    let stub_cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/ok" }, 200u16, "fine"))
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/503" }, 503u16, "down"))
+        .with_route(http.StubRoute.err(.Get, .Url { url: "http://svc.local/err" }, .Connect { detail: "refused" }))
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/500" }, 500u16, "boom"))
+
+    provide {
+        std.sys.Clock.Test,
+        Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.Client.Stub(stub_cfg),
+    } {
+        let ctx = vein.core.Context.new("req_out_1", .Http)
+        let incoming = otel.extract_trace_context_from_str(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "vendor=abc",
+        )
+        match incoming {
+            .Some(sc) => {
+                let root = start_server_span(mut ctx, "GET /edge", sc)
+                ctx.baggage.push(("tenant", "acme"))
+                ctx.baggage.push(("secret", "drop"))
+
+                let ok_res = in_span_result<str>(mut ctx, "ok.op", .Internal) { mut child =>
+                    assert child.trace_state == "vendor=abc"
+                    .Ok("done")
+                }
+                assert ok_res == .Ok("done")
+
+                let r_ok = send_traced(ctx, http.ClientRequest.get("http://svc.local/ok"), ["tenant"])?
+                assert r_ok.status == 200u16
+
+                let r_503 = send_traced(ctx, http.ClientRequest.get("http://svc.local/503"), ["tenant"])?
+                assert r_503.status == 503u16
+
+                let r_err = try send_traced(ctx, http.ClientRequest.get("http://svc.local/err"), ["tenant"])
+                assert r_err.is_err()
+
+                let r_500 = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+                    http.Client.execute(http.ClientRequest.get("http://svc.local/500"))?
+                }
+                assert r_500.status == 500u16
+
+                Tracer.finish_span(move root)
+            },
+            .None => assert false,
+        }
+
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 4u64
+        assert sent[0].headers.get("X-Request-Id") == .Some("req_out_1")
+        assert sent[0].headers.get("baggage") == .Some("tenant=acme")
+        assert sent[0].headers.get("tracestate") == .Some("vendor=abc")
+    }
+
+    let spans = collector.drain()
+    // ok.op, /ok, /503, /err, /500, root
+    assert spans.len() == 6u64
+    assert spans[0].status.code == .Ok
+    assert spans[1].status.code == .Ok
+    assert spans[2].status.code == .Error
+    assert spans[3].status.code == .Error
+    assert spans[4].status.code == .Error
+}
+
+test "resolve_request_id, MemoryCollector.spans/clear, and Tracer.Batch work deterministically" {
+    let collector = MemoryCollector.new()
+    defer collector.release()
+    let processor = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("vein-test"))
+    defer processor.release()
+    let proc_layer = processor.share()
+    defer proc_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 77u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Tracer.Batch(proc_layer, ts_layer) } {
+        let kept = resolve_request_id(.TrustIncoming, .Some("req_valid-1"))?
+        assert kept == "req_valid-1"
+        let regen = resolve_request_id(.TrustIncoming, .Some("bad\nid"))?
+        assert regen.starts_with("req_")
+        assert regen.len() == 36u64
+        let forced = resolve_request_id(.AlwaysGenerate, .Some("req_valid-1"))?
+        assert forced.starts_with("req_")
+        assert forced != "req_valid-1"
+
+        let sp = Tracer.start_span("batch.op", .Server, otel.SpanContext.invalid())
+        let rid = Tracer.next_request_id()
+        assert rid.starts_with("req_")
+        Tracer.finish_span(move sp)
+    }
+
+    let batched = processor.shutdown()
+    assert batched.len() == 1u64
+    assert batched[0].name == "batch.op"
+
+    collector.record(batched[0].clone())
+    assert collector.spans().len() == 1u64
+    assert collector.spans().len() == 1u64
+    collector.clear()
+    assert collector.spans().len() == 0u64
+}

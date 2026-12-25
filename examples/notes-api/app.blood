@@ -1,0 +1,246 @@
+namespace notes_api
+
+pub const ROUTE_HEALTH: u32 = 1u32
+pub const ROUTE_LIST_NOTES: u32 = 2u32
+pub const ROUTE_CREATE_NOTE: u32 = 3u32
+pub const ROUTE_SEARCH_NOTES: u32 = 4u32
+
+pub const SEARCH_POLICY: vein.http.QueryPolicy = vein.http.QueryPolicy {
+    accepted_media_types: ["application/json"],
+    produced_media_types: ["application/json"],
+    compat_post_fallback: true,
+    sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+}
+
+pub fn notes_routes() -> Vec<vein.http.RouteSpec> {
+    [
+        vein.http.RouteSpec {
+            id: ROUTE_HEALTH,
+            method: .Get,
+            path: "/healthz",
+            lane: .Inline,
+            body_plan: .Discard,
+            middleware_group: "public",
+            op_name: "health",
+            is_probe: true,
+        },
+        vein.http.RouteSpec {
+            id: ROUTE_LIST_NOTES,
+            method: .Get,
+            path: "/notes",
+            lane: .Worker,
+            body_plan: .Worker {},
+            middleware_group: "notes",
+            op_name: "list_notes",
+        },
+        vein.http.RouteSpec {
+            id: ROUTE_CREATE_NOTE,
+            method: .Post,
+            path: "/notes",
+            lane: .Worker,
+            body_plan: .Worker {},
+            middleware_group: "notes",
+            op_name: "create_note",
+        },
+        vein.http.RouteSpec {
+            id: ROUTE_SEARCH_NOTES,
+            method: .Query,
+            path: "/notes/search",
+            lane: .Worker,
+            body_plan: .Worker {},
+            middleware_group: "notes",
+            op_name: "search_notes",
+            compat_post_fallback: true,
+            sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+            handle_prefix: .Some("/notes/queries"),
+        },
+    ]
+}
+
+priv fn encode_notes_json(notes: [Note]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"notes\":[")
+    for i in 0..notes.len() {
+        if i > 0u64 { out.push_byte(',') }
+        out.push_str(std.json.encode<Note>(notes[i]))
+    }
+    out.push_str("]}")
+    out.to_str() ?? "{\"notes\":[]}"
+}
+
+priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
+    let cur = std.json.Cursor.new(body_bytes)
+    let q = try { cur.field("q")?.as_str()? } catch {
+        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_search_query", "expected JSON object with string field 'q'"),
+    }
+    if q.len() > 256u64 {
+        fail vein.core.unprocessable("query_too_long", "field 'q' must be <= 256 bytes", [
+            vein.core.FieldViolation { path: "$.q", code: "max_length", message: "must be <= 256 bytes" },
+        ])
+    }
+    q
+}
+
+priv fn parse_create_note(body_bytes: [u8]) -> (str, str) fails { vein.core.Error } {
+    let cur = std.json.Cursor.new(body_bytes)
+    let title = try { cur.field("title")?.as_str()? } catch {
+        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_note", "missing string field 'title'"),
+    }
+    let body = try { cur.str_or("body", "")? } catch {
+        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_body", "field 'body' must be a string"),
+    }
+    if title.trim().is_empty() {
+        fail vein.core.unprocessable("empty_title", "title must not be empty", [
+            vein.core.FieldViolation { path: "$.title", code: "required", message: "must not be empty" },
+        ])
+    }
+    (title, body)
+}
+
+/// Optional downstream enrichment service (real HTTP or Stub in tests) demonstrating
+/// end-to-end `X-Request-Id` + `traceparent` + allowlisted `baggage` propagation via `ClientPropagator`.
+pub shareable service Enricher {
+    fn enrich(ctx: vein.core.Context, query: str) -> str
+}
+
+pub layer Enricher.Noop: Enricher {
+    fn enrich(_ctx: vein.core.Context, _query: str) -> str { "" }
+}
+
+pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace.Tracer } {
+    fn enrich(ctx: vein.core.Context, query: str) -> str {
+        let req = http.ClientRequest.get("$endpoint?q=$query")
+        let res = provide { vein.trace.ClientPropagator(ctx.clone(), ["tenant"]) } {
+            try http.Client.execute(req)
+        }
+        match res {
+            .Ok(r) => match try r.text() {
+                .Ok(txt) => txt,
+                .Err(_) => "invalid_utf8",
+            },
+            .Err(_) => "",
+        }
+    }
+}
+
+pub layer NotesDispatcher(
+    query_cache: vein.http.QueryCache,
+): vein.http.Dispatcher needs { NotesStore, vein.http.QueryHandleStore, Enricher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        notes_routes()
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            ROUTE_HEALTH => http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text("{\"status\":\"ok\"}") },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        // Companion GET handler for Location / Content-Location opaque handles.
+        if route_id == ROUTE_SEARCH_NOTES + vein.http.HANDLE_GET_OFFSET {
+            let handle_id = req.param(0u64) ?? ""
+            match vein.http.QueryHandleStore.get(handle_id) {
+                .Some(entry) => {
+                    match entry.kind {
+                        .Snapshot => {
+                            let body = std.text.from_utf8_slice(entry.payload.view_of()) ?? "{}"
+                            return (http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text(body) }).with_header("Cache-Control", "private")
+                        },
+                        .Equivalent => {
+                            let q = parse_search_query(entry.payload.view_of())?
+                            let found = NotesStore.search(q)
+                            return (http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text(encode_notes_json(found.view_of())) }).with_header("Cache-Control", "private")
+                        },
+                    }
+                },
+                .None => fail vein.core.not_found("query_handle", handle_id),
+            }
+        }
+
+        let is_post_fallback = route_id == ROUTE_SEARCH_NOTES + vein.http.FALLBACK_POST_OFFSET
+        let eff_id = if is_post_fallback { ROUTE_SEARCH_NOTES } else { route_id }
+
+        // Invoke generated route-group middleware wrapper (`generated_wrappers.blood`).
+        wrap_group_notes(mut ctx, http.method_name(req.method()), "/notes")?
+
+        match eff_id {
+            ROUTE_LIST_NOTES => {
+                let items = vein.trace.in_span(mut ctx, "notes.store.list", .Internal) { mut _child =>
+                    NotesStore.list()
+                }
+                http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text(encode_notes_json(items.view_of())) }
+            },
+            ROUTE_CREATE_NOTE => {
+                let (title, body) = parse_create_note(req.body_bytes())?
+                let created = vein.trace.in_span(mut ctx, "notes.store.create", .Internal) { mut _child =>
+                    NotesStore.create(title, body)
+                }
+                http.Response.json<Note>(201u16, created)
+            },
+            ROUTE_SEARCH_NOTES => {
+                let (ct, acc) = vein.http.validate_query_request(req, SEARCH_POLICY)?
+                let raw_body = req.body_bytes()
+                let no_transform = match req.header("cache-control") {
+                    .Some(cc) => cc.lower().contains("no-transform"),
+                    .None => false,
+                }
+                let q = parse_search_query(raw_body)?
+                let cache_key = query_cache.compute_key(ROUTE_SEARCH_NOTES, ct, acc, raw_body, no_transform)?
+                let now_ns = std.sys.Clock.now()
+                let load_res = try query_cache.get_or_load(cache_key, now_ns) { _ck =>
+                    let items = vein.trace.in_span(mut ctx, "notes.store.query", .Internal) { mut child_ctx =>
+                        let _ = Enricher.enrich(child_ctx, q)
+                        NotesStore.search(q)
+                    }
+                    let json = encode_notes_json(items.view_of())
+                    .Ok(vein.http.CachedQueryResponse {
+                        status: 200u16,
+                        content_type: acc.clone(),
+                        body: std.bytes.of_str(json),
+                        etag: "\"${cache_key.digest}\"",
+                    })
+                }
+                let (status, resp_ct, resp_body, etag) = match load_res {
+                    .Ok(.Ok(shared)) => {
+                        let out = std.sync.Shared.with(shared) { item =>
+                            (item.status, item.content_type.clone(), item.body.clone(), item.etag.clone())
+                        }
+                        std.sync.Shared.release(move shared)
+                        out
+                    },
+                    .Ok(.Err(e)) => fail e,
+                    .Err(_) => fail vein.core.timeout("query cancelled"),
+                }
+                // Store opaque Equivalent (Location) and Snapshot (Content-Location) handles.
+                let eq_id = "qh_eq_${cache_key.digest}"
+                let snap_id = "qh_snap_${cache_key.digest}"
+                vein.http.QueryHandleStore.put(eq_id, vein.http.StoredHandle {
+                    kind: .Equivalent,
+                    route_path: "/notes/search",
+                    content_type: resp_ct.clone(),
+                    payload: raw_body.to_vec(),
+                    etag: etag.clone(),
+                    expires_at_ns: now_ns + 300_000_000_000u64,
+                })?
+                vein.http.QueryHandleStore.put(snap_id, vein.http.StoredHandle {
+                    kind: .Snapshot,
+                    route_path: "/notes/search",
+                    content_type: resp_ct.clone(),
+                    payload: resp_body.clone(),
+                    etag: etag.clone(),
+                    expires_at_ns: now_ns + 300_000_000_000u64,
+                })?
+                let qres = vein.http.QueryResult {
+                    status,
+                    content_type: resp_ct,
+                    body: resp_body,
+                    etag: .Some(etag),
+                }
+                    .with_equivalent_uri("/notes/queries/$eq_id")
+                    .with_snapshot_uri("/notes/queries/$snap_id")
+                vein.http.build_query_response(qres, SEARCH_POLICY, is_post_fallback)
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}

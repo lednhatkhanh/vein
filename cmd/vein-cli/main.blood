@@ -1,0 +1,108 @@
+namespace vein.cli
+
+priv fn build_cli_spec(as_json: bool) -> cli.Spec {
+    let spec = cli.root("vein", "Agent-first CLI for the Vein Blood backend framework")
+    let spec2 = cli.with_version(move spec, "0.1.0")
+    let spec3 = if as_json { cli.with_error_style(move spec2, .Json) } else { move spec2 }
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "new", "Scaffold a minimal Vein workspace")
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "map", "Dump routes, SchemaIR, and lanes")
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "gen", "Generate static per-route-group middleware wrappers")
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "openapi", "Export or drift-check OpenAPI 3.2 spec")
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "doctor", "Audit caps, lexicon lint, and unaudited crypto/TLS")
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "guide", "Show concise offline framework guides")
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "db", "Reserved slot for deferred marrow.* SQL stack")
+    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "completion", "Emit shell completions (bash|zsh|fish)")
+    spec3
+}
+
+priv fn cmd_completion(args: [str], spec: cli.Spec, as_json: bool) -> u8 needs { std.sys.Stdio } {
+    let sh_name: str = if args.len() > 0u64 { args[0].lower() } else { "bash" }
+    let shell: Option<cli.Shell> = match sh_name {
+        "bash" => .Some(.Bash),
+        "zsh" => .Some(.Zsh),
+        "fish" => .Some(.Fish),
+        _ => .None,
+    }
+    match shell {
+        .Some(sh) => {
+            let script = cli.complete(spec, sh)
+            if as_json {
+                emit_result(Envelope {
+                    ok: true,
+                    command: "completion",
+                    data_json: .Some("{\"shell\":\"$sh_name\",\"bytes\":${script.len()}}"),
+                }, true, EXIT_OK)
+            } else {
+                write_out_best_effort(script)
+                EXIT_OK
+            }
+        },
+        .None => emit_result(Envelope {
+            ok: false,
+            command: "completion",
+            diagnostics: [Diagnostic { severity: "error", code: "unknown_shell", message: "expected bash, zsh, or fish" }],
+        }, as_json, EXIT_USAGE_OR_DRIFT),
+    }
+}
+
+/// Testable in-process CLI entry point (tested under `MemFs` + `Stdio.Capture`).
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let as_json = has_flag(args.view_of(), "--json")
+    if args.len() == 0u64 {
+        let spec = build_cli_spec(as_json)
+        let help = cli.help(spec, cli.ROOT_CMD, .Short)
+        if as_json {
+            return emit_result(Envelope {
+                ok: false,
+                command: "",
+                diagnostics: [Diagnostic { severity: "error", code: "missing_subcommand", message: "pass a subcommand: new, map, gen, openapi, doctor, guide, db, completion" }],
+            }, true, EXIT_USAGE_OR_DRIFT)
+        }
+        write_out_best_effort(help)
+        return EXIT_USAGE_OR_DRIFT
+    }
+
+    let sub = args[0].clone()
+    let rest: Vec<str> = []
+    for i in 1u64..args.len() {
+        rest.push(args[i].clone())
+    }
+
+    match sub {
+        "new" => cmd_new(rest.view_of(), as_json),
+        "map" => cmd_map(rest.view_of(), as_json),
+        "gen" => cmd_gen(rest.view_of(), as_json),
+        "openapi" => cmd_openapi(rest.view_of(), as_json),
+        "doctor" => cmd_doctor(rest.view_of(), as_json),
+        "guide" => cmd_guide(rest.view_of(), as_json),
+        "db" => emit_result(Envelope {
+            ok: false,
+            command: "db",
+            diagnostics: [Diagnostic {
+                severity: "info",
+                code: "deferred",
+                message: "SQL stack (marrow.*) is deferred to a separate track; vein db is reserved",
+            }],
+        }, as_json, EXIT_USAGE_OR_DRIFT),
+        "completion" => cmd_completion(rest.view_of(), build_cli_spec(as_json), as_json),
+        "--help" | "-h" | "help" => {
+            let spec = build_cli_spec(as_json)
+            write_out_best_effort(cli.help(spec, cli.ROOT_CMD, .Short))
+            EXIT_OK
+        },
+        _ => emit_result(Envelope {
+            ok: false,
+            command: sub.clone(),
+            diagnostics: [Diagnostic {
+                severity: "error",
+                code: "unknown_subcommand",
+                message: "unknown subcommand '$sub'; run `vein --help`",
+            }],
+        }, as_json, EXIT_USAGE_OR_DRIFT),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    // Note: in Blood, std.os.args()[0] is the FIRST argument (not program name).
+    run_cli(std.os.args())
+}

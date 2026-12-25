@@ -1,0 +1,27 @@
+{
+  "vein-guard-generated": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          { "type": "command", "command": "python3 ./hooks/guard-generated.py", "timeout": 5 }
+        ]
+      }
+    ]
+  },
+  "vein-auto-fmt": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          { "type": "command", "command": "python3 ./hooks/auto-fmt.py", "timeout": 10 }
+        ]
+      }
+    ]
+  },
+  "vein-stop-gate": {
+    "Stop": [
+      { "type": "command", "command": "python3 ./hooks/stop-gate.py", "timeout": 25 }
+    ]
+  }
+}

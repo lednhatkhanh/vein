@@ -1,0 +1,296 @@
+namespace vein.log
+
+priv fn find_field_str(rec: log.OwnedRecord, key: str) -> Option<str> {
+    for i in 0..rec.fields.len() {
+        let f = rec.fields[i]
+        if f.key == key {
+            match f.value {
+                .Str(v) => return .Some(v.clone()),
+                _ => return .None,
+            }
+        }
+    }
+    .None
+}
+
+test "format_jsonl_line escapes newlines and enforces 14 KiB CRI cap" {
+    let rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Info,
+        target: "vein.test",
+        ts_ns: 1000i64,
+        ctx: .None,
+        parent_id: .None,
+        msg: "line1\nline2\"quoted\"",
+        fields: [log.OwnedField.str("k", "a\nb")],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let line = format_jsonl_line(rec, DEFAULT_MAX_LINE_BYTES)
+    assert !line.contains("\n")
+    assert line.contains("\\n")
+    assert line.contains("\\\"quoted\\\"")
+    let cur = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+    assert cur.field("msg")?.as_str()? == "line1\nline2\"quoted\""
+
+    let big: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..2000 {
+        big.push_str("abcdefgh")
+    }
+    let big_rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Warn,
+        target: "vein.big",
+        ts_ns: 2000i64,
+        ctx: .None,
+        parent_id: .None,
+        msg: big.to_str()?,
+        fields: [],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let truncated = format_jsonl_line(big_rec, 1024u64)
+    assert truncated.len() <= 1024u64
+    assert !truncated.contains("\n")
+    let tcur = std.json.Cursor.new(std.bytes.of_str(truncated).view_of())
+    assert tcur.field("truncated")?.as_bool()?
+
+    // Multi-byte UTF-8 truncation must land on a valid char boundary and remain valid JSON.
+    let utf8_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..80 {
+        utf8_buf.push_str("é€")
+    }
+    let utf8_rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Info,
+        target: "vein.utf8",
+        ts_ns: 3000i64,
+        ctx: .None,
+        parent_id: .None,
+        msg: utf8_buf.to_str()?,
+        fields: [],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let utf8_trunc = format_jsonl_line(utf8_rec, 160u64)
+    assert utf8_trunc.len() <= 160u64
+    let ucur = std.json.Cursor.new(std.bytes.of_str(utf8_trunc).view_of())
+    assert ucur.field("truncated")?.as_bool()?
+    let _ = ucur.field("msg")?.as_str()?
+
+    // Extremely tight cap falls back to empty msg without panicking.
+    let tiny = format_jsonl_line(utf8_rec, 40u64)
+    let tiny_cur = std.json.Cursor.new(std.bytes.of_str(tiny).view_of())
+    assert tiny_cur.field("truncated")?.as_bool()?
+    assert tiny_cur.field("msg")?.as_str()? == ""
+}
+
+test "Redactor scrubs secrets, strips ANSI/control chars, and omits QUERY bodies" {
+    let ring = log.Ring.Buffer.new(16u64)
+    provide {
+        std.sys.Clock.Fixed,
+        std.Log.Null,
+        log.Ring(ring),
+        Redactor(RedactConfig {}),
+    } {
+        std.Log.info("hi\x1b[31mred\x1b[0m\nnext", [
+            std.log.Field.Str("authorization", "Bearer super-secret"),
+            std.log.Field.Str("x-api-key", "sk_live_123"),
+            std.log.Field.Str("password", "hunter2"),
+            std.log.Field.Str("query_body", "{\"secret_filter\":1}"),
+            std.log.Field.Str("safe", "ok\x07!"),
+        ])
+    }
+    let recs = ring.drain()
+    assert recs.len() == 1u64
+    let r = recs[0]
+    assert !r.msg.contains("\x1b")
+    assert !r.msg.contains("\n")
+    assert find_field_str(r, "authorization") == .Some("[REDACTED]")
+    assert find_field_str(r, "x-api-key") == .Some("[REDACTED]")
+    assert find_field_str(r, "password") == .Some("[REDACTED]")
+    assert find_field_str(r, "query_body") == .Some("[OMITTED_QUERY_BODY]")
+    assert find_field_str(r, "safe") == .Some("ok !")
+    ring.close()
+
+    // OSC/BEL, OSC/ST, truncated ESC/CSI sequences, extra_sensitive_keys, log_query_bodies opt-in, and span redaction.
+    assert sanitize_str("a\x1b]0;title\x07b") == "ab"
+    assert sanitize_str("a\x1b]2;title\x1b\\b") == "ab"
+    assert sanitize_str("ok\x1b[31") == "ok"
+    assert sanitize_str("ok\x1b") == "ok"
+
+    let ring2 = log.Ring.Buffer.new(16u64)
+    let custom_cfg = RedactConfig { log_query_bodies: true, extra_sensitive_keys: ["x-tenant-secret"] }
+    provide {
+        std.sys.Clock.Fixed,
+        std.Log.Null,
+        log.Ring(ring2),
+        Redactor(custom_cfg),
+    } {
+        let sp = std.Log.span("op\x1b[32m!", [std.log.Field.Str("x-tenant-secret", "topsecret"), std.log.Field.Str("query_body", "{\"ok\":1}")])
+        sp.end_with(.Ok, [std.log.Field.Str("cookie", "sid=xyz")])
+    }
+    let recs2 = ring2.drain()
+    assert recs2.len() >= 1u64
+    for i in 0..recs2.len() {
+        assert !recs2[i].msg.contains("\x1b")
+        if recs2[i].kind == .SpanBegin {
+            assert find_field_str(recs2[i], "x-tenant-secret") == .Some("[REDACTED]")
+            assert find_field_str(recs2[i], "query_body") == .Some("{\"ok\":1}")
+        }
+        if recs2[i].kind == .SpanEnd {
+            assert find_field_str(recs2[i], "cookie") == .Some("[REDACTED]")
+        }
+    }
+    ring2.close()
+}
+
+test "emit_access correlates request_id/trace fields and demotes 2xx probes" {
+    let ring = log.Ring.Buffer.new(16u64)
+    let ctx = vein.core.Context.new("req_abc", .Http)
+    let tid = std.log.TraceId.from_u64s(0x4bf92f3577b34da6u64, 0xa3ce929d0e0e4736u64)
+    let sid = std.log.SpanId.from_u64(0x00f067aa0ba902b7u64)
+    let pid = std.log.SpanId.from_u64(0x1111111111111111u64)
+    match (tid, sid, pid) {
+        (.Some(tv), .Some(sv), .Some(pv)) => {
+            ctx.trace = .Some(std.log.SpanContext { trace_id: tv, span_id: sv, flags: 1u8 })
+            ctx.parent_span_id = .Some(pv)
+        },
+        _ => assert false,
+    }
+
+    provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring) } {
+        emit_access(ctx, AccessRecord {
+            protocol: .Http,
+            method: "GET",
+            route: "/healthz",
+            status: 200u16,
+            duration_ms: 1u64,
+            lane: "inline",
+            is_probe: true,
+        })
+        emit_access(ctx, AccessRecord {
+            protocol: .Http,
+            method: "GET",
+            route: "/readyz",
+            status: 503u16,
+            duration_ms: 2u64,
+            lane: "inline",
+            is_probe: true,
+        })
+        emit_access(ctx, AccessRecord {
+            protocol: .Http,
+            method: "QUERY",
+            route: "/notes/search",
+            status: 200u16,
+            duration_ms: 7u64,
+            lane: "worker",
+            query_cache: "hit",
+        })
+    }
+
+    let recs = ring.drain()
+    assert recs.len() == 3u64
+    assert recs[0].level == .Debug
+    assert recs[1].level == .Error
+    assert recs[2].level == .Info
+    assert find_field_str(recs[2], "request_id") == .Some("req_abc")
+    assert find_field_str(recs[2], "trace_id") == .Some("4bf92f3577b34da6a3ce929d0e0e4736")
+    assert find_field_str(recs[2], "span_id") == .Some("00f067aa0ba902b7")
+    assert find_field_str(recs[2], "parent_span_id") == .Some("1111111111111111")
+    assert find_field_str(recs[2], "query_cache") == .Some("hit")
+    ring.close()
+}
+
+test "filter_spec_from_env checks VEIN_LOG then BLOOD_LOG" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOOD_LOG", "warn")
+        let s1 = filter_spec_from_env()
+        assert s1.default_level == .Warn
+
+        std.sys.Env.Test.set("VEIN_LOG", "debug")
+        let s2 = filter_spec_from_env()
+        assert s2.default_level == .Debug
+    }
+}
+
+priv fn count_occurrences(haystack: str, needle: str) -> u64 {
+    let count: u64 = 0u64
+    let pos: u64 = 0u64
+    loop {
+        match try haystack.find_from(needle, pos) {
+            .Ok(found) => {
+                count += 1u64
+                pos = found + needle.len()
+                continue
+            },
+            .Err(_) => break,
+        }
+    }
+    count
+}
+
+test "Sink emits CRI-safe JSONL, PrettyDev, min_level filtering, spans, and deduplicates trace fields" {
+    let lock = std.sync.Shared.new_mutex<u64>(0u64)
+    defer std.sync.Shared.release_mutex(move lock)
+    let lock_json = lock.share()
+    defer std.sync.Shared.release_mutex(move lock_json)
+    let lock_err = lock.share()
+    defer std.sync.Shared.release_mutex(move lock_err)
+    let lock_pretty = lock.share()
+    defer std.sync.Shared.release_mutex(move lock_pretty)
+
+    let tid = std.log.TraceId.from_u64s(0x4bf92f3577b34da6u64, 0xa3ce929d0e0e4736u64)
+    let sid = std.log.SpanId.from_u64(0x00f067aa0ba902b7u64)
+    let sc: Option<std.log.SpanContext> = match (tid, sid) {
+        (.Some(tv), .Some(sv)) => .Some(std.log.SpanContext { trace_id: tv, span_id: sv, flags: 1u8 }),
+        _ => .None,
+    }
+    assert sc.is_some()
+
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        // 1. OtelJson on Stdout: drops Debug, deduplicates trace envelope fields, emits SpanBegin + SpanEnd.
+        provide { Sink(Config { output: .Stdout, format: .OtelJson, min_level: .Info }, lock_json) } {
+            std.Log.debug("dropped", [])
+            std.Log.log(.Info, "vein.access", "req", [
+                std.log.Field.Str("trace_id", "dup_should_drop"),
+                std.log.Field.Str("span_id", "dup_should_drop"),
+                std.log.Field.Bool("trace_sampled", false),
+                std.log.Field.Str("route", "/notes"),
+            ], sc)
+            let sp = std.Log.span_at(.Info, "vein.work", sc, "db.query", [std.log.Field.Uint("rows", 3u64)])
+            sp.end_with(.Ok, [std.log.Field.Bool("ok", true)])
+        }
+        let stdout = std.sys.Stdio.Capture.stdout_text()?
+        assert !stdout.contains("dropped")
+        let lines = stdout.lines()
+        assert lines.len() == 3u64
+        assert count_occurrences(lines[0], "\"trace_id\"") == 1u64
+        assert !lines[0].contains("dup_should_drop")
+        let c0 = std.json.Cursor.new(std.bytes.of_str(lines[0]).view_of())
+        assert c0.field("trace_id")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
+        assert c0.field("trace_sampled")?.as_bool()?
+        let c2 = std.json.Cursor.new(std.bytes.of_str(lines[2]).view_of())
+        assert c2.field("msg")?.as_str()? == "span.end"
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // 2. Stderr routing.
+        provide { Sink(Config { output: .Stderr, format: .OtelJson, min_level: .Warn }, lock_err) } {
+            std.Log.info("skip", [])
+            std.Log.warn("stderr_msg", [])
+        }
+        let stderr = std.sys.Stdio.Capture.stderr_text()?
+        assert !stderr.contains("skip")
+        assert stderr.contains("stderr_msg")
+
+        // 3. PrettyDev formatting.
+        provide { Sink(Config { output: .Stdout, format: .PrettyDev, min_level: .Info }, lock_pretty) } {
+            std.Log.info("hello", [std.log.Field.Str("k", "v"), std.log.Field.Int("n", -2i64), std.log.Field.Bool("ok", true)])
+        }
+        let pretty = std.sys.Stdio.Capture.stdout_text()?
+        assert pretty.contains("[info]")
+        assert pretty.contains("k=v")
+        assert pretty.contains("n=-2")
+        assert pretty.contains("ok=true")
+    }
+}

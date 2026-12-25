@@ -1,0 +1,136 @@
+namespace vein.cli
+
+/// Surgically checks a single `.blood` source or manifest for unaudited crypto/TLS usage.
+/// Explicitly EXCLUDES `std.crypto.SipKey`, `std.crypto.Secret`, and `std.crypto.SecretBytes`.
+pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diagnostic> {
+    let diags: Vec<Diagnostic> = []
+    let lines = content.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("//") { continue }
+
+        // Check unaudited packages in package.blood `deps:` entries.
+        if path.ends_with("package.blood") {
+            let banned: [str] = ["\"tls\"", "\"tls.io\"", "\"http.tls\"", "\"jwt\"", "\"bls\"", "\"kzg\"", "\"merkle\"", "\"secp256k1\""]
+            for j in 0..banned.len() {
+                if line.contains("name: ${banned[j]}") {
+                    diags.push(Diagnostic {
+                        severity: severity.clone(),
+                        code: "unaudited_dep",
+                        message: "unaudited crypto/TLS package ${banned[j]} on line ${i + 1u64}; terminate TLS externally",
+                        path: path.clone(),
+                    })
+                }
+            }
+        } else if line.contains("std.crypto.") {
+            // Surgical exclusion: HashDoS SipKey and zeroization Secret/SecretBytes are safe.
+            let is_safe = line.contains("std.crypto.SipKey")
+                || line.contains("std.crypto.Secret")
+                || line.contains("std.crypto.SecretBytes")
+                || line.contains("std.crypto.Wipe")
+            if !is_safe {
+                diags.push(Diagnostic {
+                    severity: severity.clone(),
+                    code: "unaudited_crypto",
+                    message: "unaudited std.crypto primitive on line ${i + 1u64}: '$line'",
+                    path: path.clone(),
+                })
+            }
+        }
+    }
+    diags
+}
+
+priv fn collect_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let name = e.name
+        if name.starts_with(".") || name == "target" { continue }
+        let full = std.path.join(dir, name)
+        if e.kind == .Dir {
+            collect_files(full, mut out)
+        } else if name.ends_with(".blood") || name == "blood-lint.json" {
+            out.push(full)
+        }
+    }
+}
+
+pub fn cmd_doctor(args: [str], as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let root = find_flag_value(args, "--root") ?? "."
+    let strict = has_flag(args, "--strict")
+    let sev = if strict { "error" } else { "warning" }
+
+    let diags: Vec<Diagnostic> = []
+    let lint_path = std.path.join(root, "blood-lint.json")
+    match read_text_opt(lint_path) {
+        .Some(txt) => {
+            if !txt.contains("\"lexicon\"") || !txt.contains("true") {
+                diags.push(Diagnostic {
+                    severity: sev.clone(),
+                    code: "missing_lexicon_lint",
+                    message: "blood-lint.json should enable {\"lexicon\": true}",
+                    path: lint_path,
+                })
+            }
+        },
+        .None => {
+            diags.push(Diagnostic {
+                severity: sev.clone(),
+                code: "missing_blood_lint",
+                message: "blood-lint.json not found",
+                path: lint_path,
+            })
+        },
+    }
+
+    let files: Vec<str> = []
+    collect_files(root, mut files)
+    for i in 0..files.len() {
+        let path = files[i]
+        if path.ends_with("package.blood") {
+            match read_text_opt(path) {
+                .Some(txt) => {
+                    if !txt.contains("caps:") {
+                        diags.push(Diagnostic {
+                            severity: sev.clone(),
+                            code: "missing_caps",
+                            message: "package.blood omits explicit `caps:` ceiling",
+                            path: path.clone(),
+                        })
+                    }
+                    let found = scan_unaudited_crypto(path, txt, sev)
+                    for j in 0..found.len() {
+                        diags.push(found[j].clone())
+                    }
+                },
+                .None => (),
+            }
+        } else if path.ends_with(".blood") && !path.ends_with("doctor.blood") && !path.ends_with("cli_tests.blood") {
+            match read_text_opt(path) {
+                .Some(txt) => {
+                    let found = scan_unaudited_crypto(path, txt, sev)
+                    for j in 0..found.len() {
+                        diags.push(found[j].clone())
+                    }
+                },
+                .None => (),
+            }
+        }
+    }
+
+    let has_error: bool = false
+    for i in 0..diags.len() {
+        if diags[i].severity == "error" {
+            has_error = true
+        }
+    }
+    let ok = !has_error
+    let code = if has_error { EXIT_USAGE_OR_DRIFT } else { EXIT_OK }
+    emit_result(Envelope {
+        ok,
+        command: "doctor",
+        diagnostics: diags,
+        data_json: .Some("{\"strict\":${if strict { "true" } else { "false" }},\"files_scanned\":${files.len()}}"),
+    }, as_json, code)
+}

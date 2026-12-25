@@ -1,0 +1,154 @@
+namespace vein.log
+
+pub struct RedactConfig {
+    pub log_query_bodies: bool = false
+    pub extra_sensitive_keys: Vec<str> = []
+}
+
+/// Strips ANSI escape sequences (CSI/OSC) and C0/DEL control bytes (log-injection defense).
+pub fn sanitize_str(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let raw = std.bytes.of_str(s)
+    let bs = raw.view_of()
+    let i: u64 = 0u64
+    let n = bs.len()
+    loop (idx: u64 = i) {
+        if idx >= n { break }
+        let b = bs[idx]
+        if b == 0x1bu8 {
+            // Skip ESC sequence.
+            let next = idx + 1u64
+            if next < n && bs[next] == '[' {
+                // CSI: ESC [ ... final byte 0x40..=0x7e
+                let end = loop (j: u64 = next + 1u64) {
+                    if j >= n { break n }
+                    let cb = bs[j]
+                    if cb >= 0x40u8 && cb <= 0x7eu8 { break j + 1u64 }
+                    continue(j + 1u64)
+                }
+                continue(end)
+            } else if next < n && bs[next] == ']' {
+                // OSC: ESC ] ... BEL (0x07) or ST (ESC \)
+                let end = loop (j: u64 = next + 1u64) {
+                    if j >= n { break n }
+                    if bs[j] == 0x07u8 { break j + 1u64 }
+                    if bs[j] == 0x1bu8 && j + 1u64 < n && bs[j + 1u64] == '\\' { break j + 2u64 }
+                    continue(j + 1u64)
+                }
+                continue(end)
+            } else {
+                continue(next + 1u64)
+            }
+        } else if b < 0x20u8 || b == 0x7fu8 {
+            // Replace control chars with space for single-line safety.
+            out.push_byte(' ')
+            continue(idx + 1u64)
+        } else {
+            out.push_byte(b)
+            continue(idx + 1u64)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn is_sensitive_key(key: str, extra: [str]) -> bool {
+    let k = key.lower()
+    if k == "authorization"
+        || k == "cookie"
+        || k == "set-cookie"
+        || k == "x-api-key"
+        || k == "password"
+        || k == "token"
+        || k == "secret"
+        || k == "refresh_token"
+        || k == "client_secret" {
+        return true
+    }
+    for i in 0..extra.len() {
+        if k == extra[i].lower() {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_query_body_key(key: str) -> bool {
+    let k = key.lower()
+    k == "query_body" || k == "raw_query_body" || k == "request_body_query"
+}
+
+priv fn collect_clean_strs(fields: [std.log.Field], config: RedactConfig) -> (Vec<str>, Vec<Option<u64>>) {
+    let kept: Vec<str> = []
+    let indices: Vec<Option<u64>> = []
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let key = f.key()
+        if is_sensitive_key(key.to_owned(), config.extra_sensitive_keys.view_of())
+            || (!config.log_query_bodies && is_query_body_key(key.to_owned())) {
+            indices.push(.None)
+        } else {
+            match f {
+                .Str(_k, v) => {
+                    let idx = kept.len()
+                    kept.push(sanitize_str(v.to_owned()))
+                    indices.push(.Some(idx))
+                },
+                _ => indices.push(.None),
+            }
+        }
+    }
+    (kept, indices)
+}
+
+priv fn build_redacted_fields(fields: [std.log.Field], config: RedactConfig, kept: Vec<str>, indices: [Option<u64>]) -> Vec<std.log.Field> {
+    let out: Vec<std.log.Field> = []
+    for i in 0..fields.len() {
+        let f = fields[i]
+        let key = f.key()
+        if is_sensitive_key(key.to_owned(), config.extra_sensitive_keys.view_of()) {
+            out.push(std.log.Field.Str(key, "[REDACTED]"))
+        } else if !config.log_query_bodies && is_query_body_key(key.to_owned()) {
+            out.push(std.log.Field.Str(key, "[OMITTED_QUERY_BODY]"))
+        } else {
+            match (f, indices[i]) {
+                (.Str(k, v), .Some(idx)) => {
+                    match kept.get_view(idx) {
+                        .Some(cv) => out.push(std.log.Field.Str(k, cv)),
+                        .None => out.push(std.log.Field.Str(k, v)),
+                    }
+                },
+                (.Str(k, v), .None) => out.push(std.log.Field.Str(k, v)),
+                (.Int(k, v), _) => out.push(std.log.Field.Int(k, v)),
+                (.Uint(k, v), _) => out.push(std.log.Field.Uint(k, v)),
+                (.Float(k, v), _) => out.push(std.log.Field.Float(k, v)),
+                (.Bool(k, v), _) => out.push(std.log.Field.Bool(k, v)),
+            }
+        }
+    }
+    out
+}
+
+/// Wrapping `std.Log` layer: scrubs sensitive keys, strips ANSI/control chars,
+/// and enforces RFC 10008 QUERY body privacy by default.
+pub layer Redactor(config: RedactConfig): std.Log needs { std.Log } {
+    fn enabled(level: std.log.Level, target: str) -> bool {
+        std.Log.enabled(level, target)
+    }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let clean_msg = sanitize_str(msg)
+        let (kept, indices) = collect_clean_strs(fields, config)
+        let clean_fields = build_redacted_fields(fields, config, kept, indices.view_of())
+        std.Log.emit(level, target, ctx, clean_msg, clean_fields.view_of())
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        let clean_name = sanitize_str(name)
+        let (kept, indices) = collect_clean_strs(fields, config)
+        let clean_fields = build_redacted_fields(fields, config, kept, indices.view_of())
+        std.Log.begin_span(level, target, parent, clean_name, clean_fields.view_of())
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        let (kept, indices) = collect_clean_strs(fields, config)
+        let clean_fields = build_redacted_fields(fields, config, kept, indices.view_of())
+        std.Log.end_span(move open, status, clean_fields.view_of())
+    }
+}

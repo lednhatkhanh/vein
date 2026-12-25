@@ -1,0 +1,123 @@
+namespace vein.http
+
+/// Exhaustive HTTP status mapping for all 13 `vein.core.Error` variants.
+pub fn error_status(err: vein.core.Error) -> u16 {
+    match err {
+        .InvalidInput { .. } => 400u16,
+        .UnsupportedMediaType { .. } => 415u16,
+        .Unprocessable { .. } => 422u16,
+        .NotAcceptable { .. } => 406u16,
+        .Unauthenticated { .. } => 401u16,
+        .Forbidden { .. } => 403u16,
+        .NotFound { .. } => 404u16,
+        .Conflict { .. } => 409u16,
+        .PreconditionFailed { .. } => 412u16,
+        .RateLimited { .. } => 429u16,
+        .Timeout { .. } => 504u16,
+        .Unavailable { .. } => 503u16,
+        .Internal { .. } => 500u16,
+    }
+}
+
+priv fn status_title(status: u16) -> str {
+    match status {
+        400u16 => "Bad Request",
+        401u16 => "Unauthorized",
+        403u16 => "Forbidden",
+        404u16 => "Not Found",
+        406u16 => "Not Acceptable",
+        409u16 => "Conflict",
+        412u16 => "Precondition Failed",
+        415u16 => "Unsupported Media Type",
+        422u16 => "Unprocessable Content",
+        429u16 => "Too Many Requests",
+        503u16 => "Service Unavailable",
+        504u16 => "Gateway Timeout",
+        _ => "Internal Server Error",
+    }
+}
+
+priv fn push_violations_json(mut out: std.bytes.Bytes, fields: [vein.core.FieldViolation]) {
+    out.push_byte('[')
+    for i in 0..fields.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let fv = fields[i]
+        out.push_str("{\"path\":")
+        std.json.push_str(mut out, fv.path)
+        out.push_str(",\"code\":")
+        std.json.push_str(mut out, fv.code)
+        out.push_str(",\"message\":")
+        std.json.push_str(mut out, fv.message)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+/// Converts `vein.core.Error` into an RFC 9457 `application/problem+json` response,
+/// respecting `http.ProblemPolicy` and embedding `request_id` + `trace_id`.
+pub fn error_to_response(err: vein.core.Error, policy: http.ProblemPolicy, ctx: vein.core.Context) -> http.Response {
+    let status = error_status(err)
+    let code = err.code()
+    let expose = policy.exposes_details()
+    let detail: str = match err {
+        .Internal { .. } if !expose => "an unexpected error occurred",
+        .Internal { trace_id, .. } => "internal error (trace_id=$trace_id)",
+        _ => err.message(),
+    }
+    let trace_id = match err {
+        .Internal { trace_id, .. } if !trace_id.is_empty() => trace_id.clone(),
+        _ => ctx.trace_id_hex() ?? "",
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"type\":")
+    std.json.push_str(mut out, "https://vein.dev/problems/$code")
+    out.push_str(",\"title\":")
+    std.json.push_str(mut out, status_title(status))
+    out.push_str(",\"status\":")
+    out.push_u64(status.to_u64())
+    out.push_str(",\"code\":")
+    std.json.push_str(mut out, code)
+    out.push_str(",\"detail\":")
+    std.json.push_str(mut out, detail)
+    out.push_str(",\"request_id\":")
+    std.json.push_str(mut out, ctx.request_id)
+    if !trace_id.is_empty() {
+        out.push_str(",\"trace_id\":")
+        std.json.push_str(mut out, trace_id)
+    }
+    match err {
+        .InvalidInput { fields, .. } if fields.len() > 0u64 => {
+            out.push_str(",\"errors\":")
+            push_violations_json(mut out, fields.view_of())
+        },
+        .Unprocessable { fields, .. } if fields.len() > 0u64 => {
+            out.push_str(",\"errors\":")
+            push_violations_json(mut out, fields.view_of())
+        },
+        _ => (),
+    }
+    out.push_byte('}')
+
+    let body = out.to_str() ?? "{\"status\":500,\"code\":\"internal\"}"
+    let res = http.Response {
+        status,
+        content_type: http.PROBLEM_MEDIA_TYPE,
+        headers: "",
+        body: http.Body.Text(body),
+    }
+    let res2 = match err {
+        .UnsupportedMediaType { accepted, .. } if accepted.len() > 0u64 => {
+            res.with_header("Accept-Query", format_accept_query(accepted.view_of()))
+        },
+        .RateLimited { retry_after_secs, .. } => {
+            res.with_header("Retry-After", std.text.show(retry_after_secs))
+        },
+        _ => res,
+    }
+    if !ctx.request_id.is_empty() {
+        res2.with_header(vein.trace.REQUEST_ID_HEADER, ctx.request_id)
+    } else {
+        res2
+    }
+}

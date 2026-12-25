@@ -1,0 +1,130 @@
+namespace vein.http
+
+/// Explicit media-type codec registry (zero content sniffing).
+pub struct CodecRegistry {
+    pub accepted: Vec<str> = ["application/json"]
+    pub produced: Vec<str> = ["application/json"]
+}
+
+pub fn CodecRegistry.validate_content_type(reg: CodecRegistry, header: Option<str>) -> str fails { vein.core.Error } {
+    validate_content_type(header, reg.accepted.view_of())?
+}
+
+pub fn CodecRegistry.negotiate_accept(reg: CodecRegistry, header: Option<str>) -> str fails { vein.core.Error } {
+    negotiate_accept(header, reg.produced.view_of())?
+}
+
+/// Extracts lowercased `type/subtype` stripping parameters (e.g., `; charset=utf-8`).
+pub fn parse_media_type(raw: str) -> str {
+    let base = match try raw.find(";") {
+        .Ok(pos) => raw[0..pos].trim(),
+        .Err(_) => raw.trim(),
+    }
+    base.lower()
+}
+
+priv fn contains_media_type(allowed: [str], target: str) -> bool {
+    for i in 0..allowed.len() {
+        if parse_media_type(allowed[i]) == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Strict no-sniff Content-Type validation: missing -> 400, unsupported -> 415.
+pub fn validate_content_type(header: Option<str>, accepted: [str]) -> str fails { vein.core.Error } {
+    let raw = match header {
+        .Some(v) => v.trim(),
+        .None => fail vein.core.invalid_input("missing_content_type", "Content-Type header is required for this request"),
+    }
+    if raw.is_empty() {
+        fail vein.core.invalid_input("missing_content_type", "Content-Type header must not be empty")
+    }
+    let mt = parse_media_type(raw)
+    if !mt.contains("/") {
+        fail vein.core.invalid_input("invalid_content_type", "malformed Content-Type header '$raw'")
+    }
+    if !contains_media_type(accepted, mt) {
+        let copy: Vec<str> = []
+        for i in 0..accepted.len() {
+            copy.push(accepted[i].clone())
+        }
+        fail vein.core.unsupported_media_type("media type '$mt' is not supported", copy)
+    }
+    mt
+}
+
+priv fn media_matches(pattern: str, candidate: str) -> bool {
+    let p = pattern.lower()
+    if p == "*/*" || p == candidate {
+        return true
+    }
+    if p.ends_with("/*") {
+        let prefix = p[0..(p.len() - 1u64)]
+        return candidate.starts_with(prefix)
+    }
+    false
+}
+
+priv fn is_zero_q(item: str) -> bool {
+    let params = item.split(";")
+    for i in 1u64..params.len() {
+        let param = params[i].trim()
+        match try param.find("=") {
+            .Ok(eq) => {
+                let name = param[0..eq].trim().lower()
+                if name == "q" {
+                    let val = param[(eq + 1u64)..param.len()].trim()
+                    if val == "0" {
+                        return true
+                    }
+                    if val.starts_with("0.") && val.len() > 2u64 {
+                        let all_zero = for j in 2u64..val.len() {
+                            if val.byte(j) != '0' {
+                                break false
+                            }
+                        } else {
+                            true
+                        }
+                        if all_zero {
+                            return true
+                        }
+                    }
+                }
+            },
+            .Err(_) => (),
+        }
+    }
+    false
+}
+
+/// Explicit `Accept` header negotiation; unsatisfiable -> 406 Not Acceptable.
+pub fn negotiate_accept(header: Option<str>, produced: [str]) -> str fails { vein.core.Error } {
+    if produced.len() == 0u64 {
+        fail vein.core.not_acceptable("no response media types configured")
+    }
+    let raw = match header {
+        .Some(v) => v.trim(),
+        .None => return produced[0].clone(),
+    }
+    if raw.is_empty() {
+        return produced[0].clone()
+    }
+    let parts = raw.split(",")
+    for i in 0..parts.len() {
+        let item = parts[i].trim()
+        // Skip explicit RFC 9110 `q=0` / `q=0.0*` exclusions (including whitespace around `;`).
+        if is_zero_q(item) {
+            continue
+        }
+        let pat = parse_media_type(item)
+        for j in 0..produced.len() {
+            let cand = parse_media_type(produced[j])
+            if media_matches(pat, cand) {
+                return cand
+            }
+        }
+    }
+    fail vein.core.not_acceptable("Accept header '$raw' cannot be satisfied")
+}

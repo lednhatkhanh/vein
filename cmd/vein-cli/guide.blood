@@ -1,0 +1,39 @@
+namespace vein.cli
+
+priv fn guide_text(topic: str) -> Option<str> {
+    match topic {
+        "list" => .Some("Topics: core, http-query, logging, tracing, middleware, testing, deploy, traps"),
+        "core" => .Some("vein.core (caps: []): zero-cap SchemaIR (InputObject/OutputObject, 4-way List nullability), Context (request_id/trace/parent_span_id/baggage, NO CancelToken), 13-variant Error, pure ResponseTransform, Registry + describe_json."),
+        "http-query" => .Some("RFC 10008 QUERY: no-sniff Content-Type (400), Accept-Query on 415/OPTIONS/HEAD, Accept (406), Cache-Control: private default, type-separated Location vs Content-Location opaque handles, SipHash QueryCache, opt-in compat_post_fallback with Deprecation+Sunset."),
+        "logging" => .Some("vein.log: CRI-safe atomic single-line JSONL (<=14 KiB cap, truncated:true), layer Redactor (secrets, ANSI/control strip, QUERY bodies), VEIN_LOG/BLOOD_LOG filter, AccessRecord with 2xx probe demotion to Debug."),
+        "tracing" => .Some("vein.trace: RequestIdPolicy (TrustIncoming <=128 ASCII | AlwaysGenerate), W3C traceparent/tracestate + allowlisted baggage, non-zero SpanContext bridge, start_server_span, in_span/in_span_result, ClientPropagator layer, MemoryCollector."),
+        "middleware" => .Some("3 mechanisms: (1) wrapping layers for service-wide concerns, (2) vein gen static per-route-group wrappers for exact needs/fails unions, (3) pure ResponseTransform for zero-effect transforms."),
+        "testing" => .Some("vein.test: Harness + Harness.Runtime + with_app encapsulate Clock.Test, redacted log.Ring, MemoryCollector, seeded Tracer, and TestExchange (runs BOTH Inline and Worker lanes; http.TestServer alone skips WorkerHandler). Use non-trapping expect_* helpers."),
+        "deploy" => .Some("Terminate TLS + HTTP/2/3 externally (Caddy, Envoy v1.40+, nginx). Forward HTTP/1.1 + X-Request-Id + traceparent over local TCP or Unix socket (BoundServer.bind_unix). Never ship unaudited pkg/tls or pkg/jwt."),
+        "traps" => .Some("Blood v0.0.23 traps: std.time.millis takes i64; no let mut; no @derive(Clone); FlightId.new(0u64); CancelToken is not Portable (use CancelSource.share()); keep macOS Unix socket paths short under /tmp; use $$$$ref for literal JSON $$ref."),
+        _ => .None,
+    }
+}
+
+pub fn cmd_guide(args: [str], as_json: bool) -> u8 needs { std.sys.Stdio } {
+    let topic: str = "list"
+    for i in 0..args.len() {
+        if !args[i].starts_with("-") {
+            topic = args[i].clone()
+            break
+        }
+    }
+    match guide_text(topic) {
+        .Some(txt) => emit_result(Envelope {
+            ok: true,
+            command: "guide",
+            diagnostics: [Diagnostic { severity: "info", code: "guide", message: txt }],
+            data_json: .Some("{\"topic\":\"$topic\"}"),
+        }, as_json, EXIT_OK),
+        .None => emit_result(Envelope {
+            ok: false,
+            command: "guide",
+            diagnostics: [Diagnostic { severity: "error", code: "unknown_topic", message: "unknown guide topic '$topic'; run `vein guide list`" }],
+        }, as_json, EXIT_USAGE_OR_DRIFT),
+    }
+}

@@ -1,0 +1,213 @@
+namespace vein.test
+
+/// Non-trapping assertion failure so resource-cleanup `defer`s always execute.
+@derive(Eq, Show)
+pub struct Failure {
+    pub message: str
+}
+
+priv fn fail_assert(message: str) fails { Failure } {
+    fail Failure { message: message.clone() }
+}
+
+pub fn expect_status(res: http.TestRes, want: u16) fails { Failure } {
+    if res.status != want {
+        fail_assert("expected status $want, got ${res.status}")?
+    }
+}
+
+pub fn expect_header(res: http.TestRes, name: str, want: str) fails { Failure } {
+    match res.header(name) {
+        .Some(v) => {
+            if v.to_owned() != want {
+                fail_assert("header '$name': expected '$want', got '$v'")?
+            }
+        },
+        .None => fail_assert("missing header '$name' (expected '$want')")?,
+    }
+}
+
+pub fn expect_accept_query(res: http.TestRes, media_type: str) fails { Failure } {
+    match res.header("accept-query") {
+        .Some(v) => {
+            if !v.to_owned().contains(media_type) {
+                fail_assert("Accept-Query '$v' does not advertise '$media_type'")?
+            }
+        },
+        .None => fail_assert("missing Accept-Query header")?,
+    }
+}
+
+pub fn expect_problem(res: http.TestRes, status: u16, code: str) fails { Failure } {
+    expect_status(res, status)?
+    match res.content_type() {
+        .Some(ct) => {
+            if !ct.to_owned().contains(http.PROBLEM_MEDIA_TYPE) {
+                fail_assert("expected Content-Type containing '${http.PROBLEM_MEDIA_TYPE}', got '$ct'")?
+            }
+        },
+        .None => fail_assert("missing Content-Type on Problem Details response")?,
+    }
+    let body = try res.body_text()
+    match body {
+        .Ok(txt) => {
+            let cur = std.json.Cursor.new(std.bytes.of_str(txt).view_of())
+            let got_code = try { cur.field("code")?.as_str()? } catch {
+                std.json.Bad { .. } => fail Failure { message: "Problem Details missing string field 'code'" },
+            }
+            if got_code != code {
+                fail_assert("Problem Details code: expected '$code', got '$got_code'")?
+            }
+        },
+        .Err(_) => fail_assert("Problem Details body is not valid UTF-8")?,
+    }
+}
+
+pub fn expect_private_cache(res: http.TestRes) fails { Failure } {
+    match res.header("cache-control") {
+        .Some(v) => {
+            let s = v.to_owned().lower()
+            if !s.contains("private") && !s.contains("no-store") {
+                fail_assert("expected private or no-store Cache-Control, got '$v'")?
+            }
+        },
+        .None => fail_assert("missing Cache-Control header on QUERY response")?,
+    }
+}
+
+/// Follows the `Location` URI on a `QUERY` response with a companion `GET` and asserts `200 OK`.
+pub fn expect_location_roundtrip(client: Client, query_res: http.TestRes) -> http.TestRes needs { http.Exchange } fails { Failure } {
+    let loc = match query_res.header("location") {
+        .Some(v) => v.to_owned(),
+        .None => {
+            fail_assert("missing Location header for round-trip")?
+            ""
+        },
+    }
+    let follow = client.get(loc)
+    expect_status(follow, 200u16)?
+    follow
+}
+
+pub fn expect_log(records: [log.OwnedRecord], needle: str) fails { Failure } {
+    for i in 0..records.len() {
+        let r = records[i]
+        if r.msg.contains(needle) {
+            return
+        }
+        for j in 0..r.fields.len() {
+            match r.fields[j].value {
+                .Str(v) if v.contains(needle) => return,
+                _ => (),
+            }
+        }
+    }
+    fail_assert("no log record contained '$needle'")?
+}
+
+pub fn expect_redacted(records: [log.OwnedRecord], secret: str) fails { Failure } {
+    for i in 0..records.len() {
+        let r = records[i]
+        if r.msg.contains(secret) {
+            fail_assert("secret leaked in log message '${r.msg}'")?
+        }
+        for j in 0..r.fields.len() {
+            match r.fields[j].value {
+                .Str(v) if v.contains(secret) => {
+                    fail_assert("secret leaked in log field '${r.fields[j].key}'")?
+                },
+                _ => (),
+            }
+        }
+    }
+}
+
+priv fn has_access_request_id(records: [log.OwnedRecord], expected_id: str) -> (bool, str) {
+    let last_seen: str = ""
+    for i in 0..records.len() {
+        let r = records[i]
+        if r.target == "vein.access" {
+            for j in 0..r.fields.len() {
+                if r.fields[j].key == "request_id" {
+                    match r.fields[j].value {
+                        .Str(v) => {
+                            if v == expected_id {
+                                return (true, v.clone())
+                            }
+                            last_seen = v.clone()
+                        },
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
+    (false, last_seen)
+}
+
+/// Asserts unbroken `request_id` chain across HTTP response header, access log, and collected spans.
+pub fn expect_request_id_chain(
+    res: http.TestRes,
+    records: [log.OwnedRecord],
+    spans: [otel.SpanData],
+    expected_id: str,
+) fails { Failure } {
+    expect_header(res, "x-request-id", expected_id)?
+    let (found, last_seen) = has_access_request_id(records, expected_id)
+    if !found {
+        if last_seen.is_empty() {
+            fail_assert("missing vein.access log record with request_id")?
+        } else {
+            fail_assert("access log request_id: expected '$expected_id', last seen '$last_seen'")?
+        }
+    }
+    if spans.len() == 0u64 {
+        fail_assert("expected at least one span in MemoryCollector")?
+    }
+    let trace_id = spans[0].context.trace_id.to_hex()
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        if sp.context.trace_id.to_hex() != trace_id {
+            fail_assert("span '${sp.name}' broke trace_id chain")?
+        }
+        let saw_rid: bool = false
+        for j in 0..sp.attributes.len() {
+            let a = sp.attributes[j]
+            if a.key == "vein.request_id" {
+                match a.value {
+                    .Str(v) if v == expected_id => { saw_rid = true },
+                    _ => (),
+                }
+            }
+        }
+        if !saw_rid {
+            fail_assert("span '${sp.name}' missing vein.request_id='$expected_id'")?
+        }
+    }
+}
+
+/// Asserts `child_name` is a direct child of `parent_name` sharing the same `trace_id`.
+pub fn expect_span_tree(spans: [otel.SpanData], parent_name: str, child_name: str) fails { Failure } {
+    let parent_opt: Option<otel.SpanData> = .None
+    let child_opt: Option<otel.SpanData> = .None
+    for i in 0..spans.len() {
+        if spans[i].name == parent_name {
+            parent_opt = .Some(spans[i].clone())
+        }
+        if spans[i].name == child_name {
+            child_opt = .Some(spans[i].clone())
+        }
+    }
+    match (parent_opt, child_opt) {
+        (.Some(p), .Some(c)) => {
+            if c.context.trace_id.to_hex() != p.context.trace_id.to_hex() {
+                fail_assert("child span '$child_name' trace_id does not match parent '$parent_name'")?
+            }
+            if c.parent_span_id.to_hex() != p.context.span_id.to_hex() {
+                fail_assert("child span '$child_name' parent_span_id does not match '$parent_name'")?
+            }
+        },
+        (.None, _) => fail_assert("parent span '$parent_name' not found")?,
+        (_, .None) => fail_assert("child span '$child_name' not found")?,
+    }
+}

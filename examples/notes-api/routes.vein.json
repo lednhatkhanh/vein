@@ -1,0 +1,10 @@
+{
+  "namespace": "notes_api",
+  "groups": [
+    {
+      "name": "notes",
+      "needs": ["std.Log"],
+      "steps": ["mw_log_route", "mw_tag_principal"]
+    }
+  ]
+}

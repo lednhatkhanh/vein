@@ -1,0 +1,147 @@
+namespace vein.core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ScalarKind {
+    Str
+    Bool
+    Int32
+    Int64
+    Float64
+    Id
+    Uuid
+    DateTime
+    Decimal
+    Json
+    Bytes
+}
+
+pub fn ScalarKind.as_str(kind: ScalarKind) -> str {
+    match kind {
+        .Str => "str",
+        .Bool => "bool",
+        .Int32 => "int32",
+        .Int64 => "int64",
+        .Float64 => "float64",
+        .Id => "id",
+        .Uuid => "uuid",
+        .DateTime => "datetime",
+        .Decimal => "decimal",
+        .Json => "json",
+        .Bytes => "bytes",
+    }
+}
+
+/// Type reference preserving explicit list AND element nullability (Phase 3 GraphQL seam).
+@derive(Eq, Show)
+pub enum TypeRef {
+    Scalar { kind: ScalarKind, non_null: bool = true }
+    Named { name: str, non_null: bool = true }
+    List { item: std.Box<TypeRef>, item_non_null: bool = true, list_non_null: bool = true }
+}
+
+pub fn scalar_ref(kind: ScalarKind, non_null: bool = true) -> TypeRef {
+    .Scalar { kind, non_null }
+}
+
+pub fn named_ref(name: str, non_null: bool = true) -> TypeRef {
+    .Named { name: name.clone(), non_null }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ListNullability {
+    pub item_non_null: bool = true
+    pub list_non_null: bool = true
+}
+
+pub fn list_ref(move item: TypeRef, nullability: ListNullability = ListNullability {}) -> TypeRef {
+    .List { item: std.Box.new(move item), item_non_null: nullability.item_non_null, list_non_null: nullability.list_non_null }
+}
+
+pub fn TypeRef.is_non_null(t: TypeRef) -> bool {
+    match t {
+        .Scalar { non_null, .. } => non_null,
+        .Named { non_null, .. } => non_null,
+        .List { list_non_null, .. } => list_non_null,
+    }
+}
+
+/// GraphQL-style signature notation (e.g., `[String!]!`, `[Note]`).
+pub fn TypeRef.format_sdl(t: TypeRef) -> str {
+    match t {
+        .Scalar { kind, non_null } => {
+            let base = match kind {
+                .Str => "String",
+                .Bool => "Boolean",
+                .Int32 => "Int",
+                .Int64 => "Int64",
+                .Float64 => "Float",
+                .Id => "ID",
+                .Uuid => "UUID",
+                .DateTime => "DateTime",
+                .Decimal => "Decimal",
+                .Json => "JSON",
+                .Bytes => "Bytes",
+            }
+            if non_null { "$base!" } else { base }
+        },
+        .Named { name, non_null } => {
+            if non_null { "$name!" } else { name.clone() }
+        },
+        .List { item, item_non_null, list_non_null } => {
+            let inner_raw = item.view().clone()
+            let inner_name = match inner_raw {
+                .Scalar { kind, .. } => TypeRef.format_sdl(.Scalar { kind, non_null: item_non_null }),
+                .Named { name, .. } => TypeRef.format_sdl(.Named { name: name.clone(), non_null: item_non_null }),
+                .List { .. } => TypeRef.format_sdl(inner_raw),
+            }
+            if list_non_null { "[$inner_name]!" } else { "[$inner_name]" }
+        },
+    }
+}
+
+@derive(Eq, Show)
+pub struct ArgDef {
+    pub name: str
+    pub kind: TypeRef
+    pub doc: str = ""
+    pub default_json: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct EntityKeyRef {
+    pub type_name: str
+    pub key_field: str
+}
+
+@derive(Eq, Show)
+pub struct FieldDef {
+    pub name: str
+    pub kind: TypeRef
+    pub doc: str = ""
+    pub deprecated: Option<str> = .None
+    pub args: Vec<ArgDef> = []
+    pub entity_key: Option<EntityKeyRef> = .None
+}
+
+/// Distinct InputObject vs OutputObject (Phase 3 GraphQL seam).
+@derive(Eq, Show)
+pub enum TypeKind {
+    InputObject { fields: Vec<FieldDef> }
+    OutputObject { fields: Vec<FieldDef> }
+    Enum { values: Vec<str> }
+}
+
+@derive(Eq, Show)
+pub struct TypeDef {
+    pub name: str
+    pub doc: str = ""
+    pub kind: TypeKind
+}
+
+pub fn TypeKind.as_str(kind: TypeKind) -> str {
+    match kind {
+        .InputObject { .. } => "input_object",
+        .OutputObject { .. } => "output_object",
+        .Enum { .. } => "enum",
+    }
+}

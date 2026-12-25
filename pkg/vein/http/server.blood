@@ -1,0 +1,226 @@
+namespace vein.http
+
+pub struct ServeConfig {
+    pub host: u32 = http.LOOPBACK
+    pub port: u16 = 8080u16
+    pub workers: u64 = 4u64
+    pub max_in_flight: u64 = 128u64
+    pub retry_after_secs: Option<u64> = .Some(5u64)
+    pub drain_ms: u64 = 5000u64
+    pub options: ServerOptions = ServerOptions {}
+}
+
+priv fn make_pool(config: ServeConfig) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
+    http.WorkerPool.new(http.WorkerConfig {
+        offload: http.OffloadOptions {
+            max_in_flight: config.max_in_flight,
+            retry_after_secs: config.retry_after_secs,
+        },
+        workers: config.workers,
+    })?
+}
+
+/// Serves `Dispatcher` over TCP with explicit `WorkerPool`, structured startup/shutdown logs,
+/// and graceful signal drain (`SIGINT`/`SIGTERM`).
+pub fn serve_tcp_on_signals(
+    config: ServeConfig,
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let pool = match try make_pool(config) {
+        .Ok(p) => p,
+        .Err(_) => {
+            std.sys.Stdio.eprintln("vein.http: failed to create WorkerPool (worker limit exceeded)")
+            return 1u8
+        },
+    }
+    let pool_run = pool.share()
+    let srv_cfg = http.ServerConfig {
+        addr: config.host,
+        port: config.port,
+        drain_ms: config.drain_ms,
+    }
+    match try http.BoundServer.bind(srv_cfg) {
+        .Err(e) => {
+            pool_run.release()
+            pool.release()
+            std.sys.Stdio.eprintln("vein.http: bind tcp failed: $e")
+            return 1u8
+        },
+        .Ok((server, handle)) => {
+            let port = handle.port()
+            match try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) {
+                .Err(e) => {
+                    server.close()
+                    handle.release()
+                    pool_run.release()
+                    pool.release()
+                    std.sys.Stdio.eprintln("vein.http: failed to open signal watcher: $e")
+                    return 1u8
+                },
+                .Ok(sig) => {
+                    std.Log.info("vein.http listening", [
+                        std.log.Field.Str("transport", "tcp"),
+                        std.log.Field.Uint("port", port.to_u64()),
+                        std.log.Field.Uint("workers", config.workers),
+                    ])
+                    let ok: bool = provide {
+                        http.Ticker.None,
+                        http.PipeLane.None,
+                        http.SseHub.None,
+                        AdapterExchange(config.options),
+                        AdapterWorker(config.options),
+                        http.WorkerLane.FromPool(pool),
+                    } {
+                        scope {
+                            let pool_ch = std.sync.Channel.new<http.WorkerPool>(1u64)
+                            match pool_ch.try_send(move pool_run) {
+                                .Ok(()) => (),
+                                .Err(.Full { item }) => item.release(),
+                                .Err(.Closed { item }) => item.release(),
+                            }
+                            std.sync.Channel.close(pool_ch)
+                            let wt = fork {
+                                match try pool_ch.recv() {
+                                    .Ok(pp) => {
+                                        let ps = pp.share()
+                                        ps.run()
+                                        ps.release()
+                                        pp.release()
+                                    },
+                                    .Err(_) => (),
+                                }
+                            }
+                            let ran_ok = try {
+                                server.run_on_signals(sig)?
+                                true
+                            } catch {
+                                std.sys.IoError { .. } => {
+                                    std.sys.Stdio.eprintln("vein.http: tcp server io error")
+                                    false
+                                },
+                                http.RouteConflict.Duplicate => {
+                                    std.sys.Stdio.eprintln("vein.http: duplicate route conflict")
+                                    false
+                                },
+                                _ => {
+                                    std.sys.Stdio.eprintln("vein.http: route conflict during startup")
+                                    false
+                                },
+                            }
+                            pool.close()
+                            std.tasks.Task.join_ok(move wt)
+                            std.sync.Channel.close_drain(move pool_ch) { move p => p.release() }
+                            ran_ok
+                        }
+                    }
+                    match try std.sys.Signals.close(move sig) {
+                        .Ok(()) => (),
+                        .Err(e) => std.sys.Stdio.eprintln("vein.http: failed to close signal watcher: $e"),
+                    }
+                    handle.release()
+                    pool.release()
+                    if ok { 0u8 } else { 1u8 }
+                },
+            }
+        },
+    }
+}
+
+/// Serves `Dispatcher` over a Unix domain socket (`BoundServer.bind_unix`) with graceful signal drain.
+pub fn serve_unix_on_signals(
+    sock_path: str,
+    config: ServeConfig,
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let pool = match try make_pool(config) {
+        .Ok(p) => p,
+        .Err(_) => {
+            std.sys.Stdio.eprintln("vein.http: failed to create WorkerPool (worker limit exceeded)")
+            return 1u8
+        },
+    }
+    let pool_run = pool.share()
+    let srv_cfg = http.ServerConfig { drain_ms: config.drain_ms }
+    match try http.BoundServer.bind_unix(sock_path, srv_cfg) {
+        .Err(e) => {
+            pool_run.release()
+            pool.release()
+            std.sys.Stdio.eprintln("vein.http: bind_unix '$sock_path' failed: $e")
+            return 1u8
+        },
+        .Ok((server, handle)) => {
+            match try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) {
+                .Err(e) => {
+                    server.close()
+                    handle.release()
+                    pool_run.release()
+                    pool.release()
+                    std.sys.Stdio.eprintln("vein.http: failed to open signal watcher: $e")
+                    return 1u8
+                },
+                .Ok(sig) => {
+                    std.Log.info("vein.http listening", [
+                        std.log.Field.Str("transport", "unix"),
+                        std.log.Field.Str("socket", sock_path),
+                        std.log.Field.Uint("workers", config.workers),
+                    ])
+                    let ok: bool = provide {
+                        http.Ticker.None,
+                        http.PipeLane.None,
+                        http.SseHub.None,
+                        AdapterExchange(config.options),
+                        AdapterWorker(config.options),
+                        http.WorkerLane.FromPool(pool),
+                    } {
+                        scope {
+                            let pool_ch = std.sync.Channel.new<http.WorkerPool>(1u64)
+                            match pool_ch.try_send(move pool_run) {
+                                .Ok(()) => (),
+                                .Err(.Full { item }) => item.release(),
+                                .Err(.Closed { item }) => item.release(),
+                            }
+                            std.sync.Channel.close(pool_ch)
+                            let wt = fork {
+                                match try pool_ch.recv() {
+                                    .Ok(pp) => {
+                                        let ps = pp.share()
+                                        ps.run()
+                                        ps.release()
+                                        pp.release()
+                                    },
+                                    .Err(_) => (),
+                                }
+                            }
+                            let ran_ok = try {
+                                server.run_unix_on_signals(sig)?
+                                true
+                            } catch {
+                                std.sys.IoError { .. } => {
+                                    std.sys.Stdio.eprintln("vein.http: unix server io error")
+                                    false
+                                },
+                                http.RouteConflict.Duplicate => {
+                                    std.sys.Stdio.eprintln("vein.http: duplicate route conflict")
+                                    false
+                                },
+                                _ => {
+                                    std.sys.Stdio.eprintln("vein.http: route conflict during startup")
+                                    false
+                                },
+                            }
+                            pool.close()
+                            std.tasks.Task.join_ok(move wt)
+                            std.sync.Channel.close_drain(move pool_ch) { move p => p.release() }
+                            ran_ok
+                        }
+                    }
+                    match try std.sys.Signals.close(move sig) {
+                        .Ok(()) => (),
+                        .Err(e) => std.sys.Stdio.eprintln("vein.http: failed to close signal watcher: $e"),
+                    }
+                    handle.release()
+                    pool.release()
+                    if ok { 0u8 } else { 1u8 }
+                },
+            }
+        },
+    }
+}

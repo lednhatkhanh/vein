@@ -1,0 +1,249 @@
+namespace vein.cli
+
+priv struct CliOpEntry {
+    pub name: str
+    pub method: str
+    pub path: str
+    pub input_t: Option<str>
+    pub output_t: str
+    pub fallback: bool
+    pub eq_uri: bool
+    pub snap_uri: bool
+    pub sunset: str
+}
+
+priv fn render_openapi_from_registry_json(reg_json: str) -> Result<str, str> {
+    let cur = std.json.Cursor.new(std.bytes.of_str(reg_json).view_of())
+    let title = try { cur.str_or("service_name", "vein-service")? } catch { std.json.Bad { .. } => return .Err("invalid registry JSON") }
+    let ver = try { cur.str_or("version", "0.1.0")? } catch { std.json.Bad { .. } => return .Err("invalid registry JSON") }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"openapi\":\"3.2.0\",\"info\":{\"title\":")
+    std.json.push_str(mut out, title)
+    out.push_str(",\"version\":")
+    std.json.push_str(mut out, ver)
+    out.push_str("},\"paths\":{")
+
+    let entries: Vec<CliOpEntry> = []
+    let unique_paths: Vec<str> = []
+    let ops_opt = try { cur.get_field("ops")? } catch { std.json.Bad { .. } => return .Err("invalid ops field") }
+    match ops_opt {
+        .Some(ops_cur) => {
+            let iter = ops_cur
+            loop {
+                let el = try { iter.next_elem()? } catch { std.json.Bad { .. } => .None }
+                match el {
+                    .Some(op) => {
+                        let http_opt = try { op.get_field("http")? } catch { std.json.Bad { .. } => .None }
+                        match http_opt {
+                            .Some(hb) => {
+                                let path = json_str_or(hb, "path", "/")
+                                let seen = for j in 0..unique_paths.len() {
+                                    if unique_paths[j] == path {
+                                        break true
+                                    }
+                                } else {
+                                    false
+                                }
+                                if !seen {
+                                    unique_paths.push(path.clone())
+                                }
+                                entries.push(CliOpEntry {
+                                    name: json_str_or(op, "name", ""),
+                                    method: json_str_or(hb, "method", "GET"),
+                                    path,
+                                    input_t: json_opt_str(op, "input_type"),
+                                    output_t: json_str_or(op, "output_type", "Empty"),
+                                    fallback: json_bool_or(hb, "compat_post_fallback", false),
+                                    eq_uri: json_bool_or(hb, "supports_equivalent_uri", false),
+                                    snap_uri: json_bool_or(hb, "supports_snapshot_uri", false),
+                                    sunset: json_str_or(hb, "sunset", ""),
+                                })
+                            },
+                            .None => (),
+                        }
+                        continue
+                    },
+                    .None => break,
+                }
+            }
+        },
+        .None => (),
+    }
+
+    for p_idx in 0..unique_paths.len() {
+        if p_idx > 0u64 { out.push_byte(',') }
+        let path = unique_paths[p_idx]
+        std.json.push_str(mut out, path)
+        out.push_str(":{")
+        let first_method: bool = true
+        for i in 0..entries.len() {
+            let e = entries[i]
+            if e.path == path {
+                if !first_method { out.push_byte(',') }
+                first_method = false
+                if e.method == "QUERY" {
+                    out.push_str("\"query\":")
+                    push_cli_op(mut out, e.name, e.method, e.input_t, e.output_t, e.eq_uri, e.snap_uri, false, e.sunset)
+                    if e.fallback {
+                        out.push_str(",\"post\":")
+                        push_cli_op(mut out, e.name, e.method, e.input_t, e.output_t, e.eq_uri, e.snap_uri, true, e.sunset)
+                    }
+                } else {
+                    std.json.push_str(mut out, e.method.lower())
+                    out.push_byte(':')
+                    push_cli_op(mut out, e.name, e.method, e.input_t, e.output_t, e.eq_uri, e.snap_uri, false, e.sunset)
+                }
+            }
+        }
+        out.push_byte('}')
+    }
+
+    out.push_str("},\"components\":{\"schemas\":{\"ProblemDetails\":{\"type\":\"object\",\"required\":[\"type\",\"title\",\"status\",\"code\",\"detail\",\"request_id\"],\"properties\":{\"type\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"code\":{\"type\":\"string\"},\"detail\":{\"type\":\"string\"},\"request_id\":{\"type\":\"string\"},\"trace_id\":{\"type\":\"string\"}}}")
+    let types_opt = try { cur.get_field("types")? } catch { std.json.Bad { .. } => .None }
+    match types_opt {
+        .Some(tc) => {
+            let iter = tc
+            loop {
+                let el = try { iter.next_elem()? } catch { std.json.Bad { .. } => .None }
+                match el {
+                    .Some(td) => {
+                        let tname = json_str_or(td, "name", "")
+                        if !tname.is_empty() {
+                            out.push_byte(',')
+                            std.json.push_str(mut out, tname)
+                            out.push_str(":{\"type\":\"object\"}")
+                        }
+                        continue
+                    },
+                    .None => break,
+                }
+            }
+        },
+        .None => (),
+    }
+    out.push_str("}}}")
+    .Ok(out.to_str() ?? "{}")
+}
+
+priv fn push_cli_op(
+    mut out: std.bytes.Bytes,
+    op_name: str,
+    method: str,
+    input_t: Option<str>,
+    output_t: str,
+    eq_uri: bool,
+    snap_uri: bool,
+    deprecated: bool,
+    sunset: str,
+) {
+    out.push_str("{\"operationId\":")
+    std.json.push_str(mut out, op_name)
+    if deprecated {
+        out.push_str(",\"deprecated\":true")
+    }
+    match input_t {
+        .Some(it) => {
+            out.push_str(",\"requestBody\":{\"required\":true,\"content\":{\"application/json\":{\"schema\":{\"$$ref\":")
+            std.json.push_str(mut out, "#/components/schemas/$it")
+            out.push_str("}}}}")
+        },
+        .None => (),
+    }
+    out.push_str(",\"responses\":{\"200\":{\"description\":\"OK\",\"headers\":{\"X-Request-Id\":{\"schema\":{\"type\":\"string\"}}")
+    if method == "QUERY" {
+        out.push_str(",\"Accept-Query\":{\"schema\":{\"type\":\"string\"}}")
+        if eq_uri { out.push_str(",\"Location\":{\"schema\":{\"type\":\"string\",\"format\":\"uri-reference\"}}") }
+        if snap_uri { out.push_str(",\"Content-Location\":{\"schema\":{\"type\":\"string\",\"format\":\"uri-reference\"}}") }
+    }
+    if deprecated {
+        out.push_str(",\"Deprecation\":{\"schema\":{\"type\":\"string\"}}")
+        if !sunset.is_empty() { out.push_str(",\"Sunset\":{\"schema\":{\"type\":\"string\"}}") }
+    }
+    out.push_str("},\"content\":{\"application/json\":{\"schema\":{\"$$ref\":")
+    std.json.push_str(mut out, "#/components/schemas/$output_t")
+    out.push_str("}}}},\"400\":{\"description\":\"Bad Request\",\"content\":{\"application/problem+json\":{\"schema\":{\"$$ref\":\"#/components/schemas/ProblemDetails\"}}}}}}")
+}
+
+pub fn cmd_openapi(args: [str], as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let reg_path = find_flag_value(args, "--registry-json") ?? "registry.json"
+    let out_path = find_flag_value(args, "--out") ?? "openapi.json"
+    let check_only = has_flag(args, "--check")
+    let dry_run = has_flag(args, "--dry-run")
+
+    let reg_json = match read_text_opt(reg_path) {
+        .Some(s) => s,
+        .None => {
+            return emit_result(Envelope {
+                ok: false,
+                command: "openapi",
+                diagnostics: [Diagnostic { severity: "error", code: "missing_registry", message: "could not read '$reg_path'", path: reg_path }],
+            }, as_json, EXIT_USAGE_OR_DRIFT)
+        },
+    }
+    let rendered = match render_openapi_from_registry_json(reg_json) {
+        .Ok(s) => s,
+        .Err(msg) => {
+            return emit_result(Envelope {
+                ok: false,
+                command: "openapi",
+                diagnostics: [Diagnostic { severity: "error", code: "bad_registry", message: msg, path: reg_path }],
+            }, as_json, EXIT_USAGE_OR_DRIFT)
+        },
+    }
+
+    if check_only {
+        let existing = try { std.sys.Fs.read_text(out_path)? } catch {
+            std.sys.IoError { .. } => {
+                return emit_result(Envelope {
+                    ok: false,
+                    command: "openapi",
+                    diagnostics: [Diagnostic { severity: "error", code: "drift_missing", message: "OpenAPI output '$out_path' does not exist", path: out_path }],
+                }, as_json, EXIT_USAGE_OR_DRIFT)
+            },
+            std.Malformed { .. } => {
+                return emit_result(Envelope {
+                    ok: false,
+                    command: "openapi",
+                    diagnostics: [Diagnostic { severity: "error", code: "invalid_utf8", message: "OpenAPI output '$out_path' is not valid UTF-8", path: out_path }],
+                }, as_json, EXIT_USAGE_OR_DRIFT)
+            },
+        }
+        if existing != rendered {
+            return emit_result(Envelope {
+                ok: false,
+                command: "openapi",
+                diagnostics: [Diagnostic { severity: "error", code: "spec_drift", message: "OpenAPI spec drift detected in '$out_path'", path: out_path }],
+            }, as_json, EXIT_USAGE_OR_DRIFT)
+        }
+        return emit_result(Envelope {
+            ok: true,
+            command: "openapi",
+            artifacts: [out_path],
+            data_json: .Some("{\"drift\":false,\"spec\":\"3.2\"}"),
+        }, as_json, EXIT_OK)
+    }
+
+    if dry_run {
+        return emit_result(Envelope {
+            ok: true,
+            command: "openapi",
+            dry_run: true,
+            plan: ["write $out_path (OpenAPI 3.2, ${rendered.len()} bytes)"],
+        }, as_json, EXIT_OK)
+    }
+
+    match try std.sys.write_text(out_path, rendered) {
+        .Ok(()) => emit_result(Envelope {
+            ok: true,
+            command: "openapi",
+            artifacts: [out_path],
+            data_json: .Some("{\"spec\":\"3.2\",\"bytes\":${rendered.len()}}"),
+        }, as_json, EXIT_OK),
+        .Err(_) => emit_result(Envelope {
+            ok: false,
+            command: "openapi",
+            diagnostics: [Diagnostic { severity: "error", code: "write_failed", message: "failed to write '$out_path'", path: out_path }],
+        }, as_json, EXIT_ERROR),
+    }
+}

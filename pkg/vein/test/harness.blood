@@ -1,0 +1,158 @@
+namespace vein.test
+
+pub struct HarnessConfig {
+    pub server: vein.http.ServerOptions = vein.http.ServerOptions {}
+    pub ring_capacity: u64 = 64u64
+    pub tracer_seed: u64 = 42u64
+    pub id_seed: u64 = 7u64
+    pub redact: vein.log.RedactConfig = vein.log.RedactConfig {}
+}
+
+/// Single-call ergonomic test harness encapsulating `log.Ring`, `vein.log.Redactor`,
+/// `vein.trace.MemoryCollector`, seeded `otel.Tracer` / `otel.IdGenerator`, and deterministic teardown.
+pub struct Harness {
+    pub config: HarnessConfig
+    priv ring: log.Ring.Buffer
+    priv collector: vein.trace.MemoryCollector
+    priv tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>
+    priv id_state: std.sync.Shared<std.sync.Mutex<otel.IdGenerator>>
+}
+
+pub fn Harness.new(config: HarnessConfig = HarnessConfig {}) -> Harness {
+    Harness {
+        config: config.clone(),
+        ring: log.Ring.Buffer.new(config.ring_capacity),
+        collector: vein.trace.MemoryCollector.new(),
+        tracer_state: std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, config.tracer_seed)),
+        id_state: std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(config.id_seed)),
+    }
+}
+
+pub fn Harness.close(move h: Harness) {
+    h.collector.release()
+    std.sync.Shared.release_mutex(move h.tracer_state)
+    std.sync.Shared.release_mutex(move h.id_state)
+    h.ring.close()
+}
+
+pub fn Harness.logs(h: Harness) -> Vec<log.OwnedRecord> {
+    h.ring.snapshot()
+}
+
+pub fn Harness.drain_logs(h: Harness) -> Vec<log.OwnedRecord> {
+    h.ring.drain()
+}
+
+pub fn Harness.spans(h: Harness) -> Vec<otel.SpanData> {
+    h.collector.spans()
+}
+
+pub fn Harness.drain_spans(h: Harness) -> Vec<otel.SpanData> {
+    h.collector.drain()
+}
+
+pub fn Harness.clear(h: Harness) {
+    h.ring.clear()
+    h.collector.clear()
+}
+
+/// Combined observability layer providing redacted `log.Ring` logging and deterministic
+/// `MemoryCollector`-backed `vein.trace.Tracer`.
+pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer needs { std.sys.Clock } {
+    fn enabled(level: std.log.Level, target: str) -> bool {
+        provide { std.Log.Null, log.Ring(h.ring), vein.log.Redactor(h.config.redact) } {
+            std.Log.enabled(level, target)
+        }
+    }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        provide { std.Log.Null, log.Ring(h.ring), vein.log.Redactor(h.config.redact) } {
+            std.Log.emit(level, target, ctx, msg, fields)
+        }
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        provide { std.Log.Null, log.Ring(h.ring), vein.log.Redactor(h.config.redact) } {
+            std.Log.begin_span(level, target, parent, name, fields)
+        }
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        provide { std.Log.Null, log.Ring(h.ring), vein.log.Redactor(h.config.redact) } {
+            std.Log.end_span(move open, status, fields)
+        }
+    }
+    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
+        let now_ns = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(h.tracer_state) { mut t =>
+            t.start_span(name, kind, parent, now_ns)
+        }
+    }
+    fn finish_span(move span: otel.Span) {
+        let now_ns = std.sys.Clock.now()
+        match span.finish(now_ns) {
+            .Some(data) => h.collector.record(move data),
+            .None => (),
+        }
+    }
+    fn next_request_id() -> str {
+        std.sync.Shared.with_mutex(h.id_state) { mut g =>
+            vein.trace.generate_request_id_from_ids(mut g)
+        }
+    }
+}
+
+/// Socket-free application client bound to a `Harness`'s `TestExchange`.
+pub struct App {
+    pub config: HarnessConfig
+    priv client: Client
+}
+
+pub fn App.call(app: App, req: http.TestReq) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    provide { TestExchange(app.config.server) } {
+        app.client.call(req)
+    }
+}
+
+pub fn App.get(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    provide { TestExchange(app.config.server) } {
+        app.client.get(target)
+    }
+}
+
+pub fn App.post_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    provide { TestExchange(app.config.server) } {
+        app.client.post_json(target, body)
+    }
+}
+
+pub fn App.query_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    provide { TestExchange(app.config.server) } {
+        app.client.query_json(target, body)
+    }
+}
+
+pub fn App.expect_location_roundtrip(app: App, query_res: http.TestRes) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } fails { Failure } {
+    provide { TestExchange(app.config.server) } {
+        expect_location_roundtrip(app.client, query_res)?
+    }
+}
+
+/// Compiles `Client` under `TestExchange(h.config.server)` and invokes `body(app)`.
+pub fn with_app<R: ?Discard>(
+    h: Harness,
+    body: App -> R fails E,
+) -> R needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } fails { http.RouteConflict, E } {
+    let client = provide { TestExchange(h.config.server) } {
+        Client.new()?
+    }
+    let app = App { config: h.config.clone(), client }
+    body(app)?
+}
+
+/// Creates a `Harness`, ensures deterministic linear teardown via `defer`, and invokes `body(h)`.
+pub fn with_harness<R: ?Discard>(
+    config: HarnessConfig,
+    body: Harness -> R fails E,
+) -> R fails E {
+    let h = Harness.new(config)
+    defer h.close()
+    body(h)?
+}

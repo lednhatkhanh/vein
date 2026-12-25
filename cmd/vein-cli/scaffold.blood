@@ -1,0 +1,92 @@
+namespace vein.cli
+
+pub fn cmd_new(args: [str], as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let name: str = ""
+    for i in 0..args.len() {
+        if !args[i].starts_with("-") {
+            name = args[i].clone()
+            break
+        }
+    }
+    if name.is_empty() {
+        return emit_result(Envelope {
+            ok: false,
+            command: "new",
+            diagnostics: [Diagnostic { severity: "error", code: "missing_name", message: "usage: vein new <name> [--dir <path>] [--dry-run] [--diff] [--force] [--json]" }],
+        }, as_json, EXIT_USAGE_OR_DRIFT)
+    }
+
+    let dir = find_flag_value(args, "--dir") ?? name
+    let dry_run = has_flag(args, "--dry-run")
+    let show_diff = has_flag(args, "--diff")
+    let force = has_flag(args, "--force")
+
+    let ns = name.replace("-", "_")
+    let pkg_path = std.path.join(dir, "package.blood")
+    let lint_path = std.path.join(dir, "blood-lint.json")
+    let main_path = std.path.join(dir, "main.blood")
+
+    let pkg_content = "Package {\n    name: \"$name\"\n    entry: \"$ns.main\"\n    caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    deps: []\n}\n"
+    let lint_content = "{\n  \"lexicon\": true\n}\n"
+    let main_content = "namespace $ns\n\npub fn main() -> u8 needs { std.sys.Stdio } {\n    match try std.sys.Stdio.write_out(\"hello from $name\\n\") {\n        .Ok(()) => 0u8,\n        .Err(e) => {\n            std.sys.Stdio.eprintln(\"$name: $$e\")\n            1u8\n        },\n    }\n}\n"
+
+    if file_exists(pkg_path) && !force && !dry_run {
+        return emit_result(Envelope {
+            ok: false,
+            command: "new",
+            diagnostics: [Diagnostic {
+                severity: "error",
+                code: "target_exists",
+                message: "'$pkg_path' already exists; pass --force to overwrite",
+                path: pkg_path,
+            }],
+        }, as_json, EXIT_REFUSED)
+    }
+
+    let plan: Vec<str> = [
+        "create $pkg_path",
+        "create $lint_path",
+        "create $main_path",
+    ]
+    if dry_run || show_diff {
+        if show_diff && !as_json {
+            write_out_best_effort("--- /dev/null\n+++ $pkg_path\n$pkg_content")
+            write_out_best_effort("--- /dev/null\n+++ $lint_path\n$lint_content")
+            write_out_best_effort("--- /dev/null\n+++ $main_path\n$main_content")
+        }
+        return emit_result(Envelope {
+            ok: true,
+            command: "new",
+            dry_run: true,
+            plan,
+        }, as_json, EXIT_OK)
+    }
+
+    let mk_res = try std.sys.Fs.make_dir_all(dir)
+    match mk_res {
+        .Ok(()) => (),
+        .Err(_) => {
+            return emit_result(Envelope {
+                ok: false,
+                command: "new",
+                diagnostics: [Diagnostic { severity: "error", code: "mkdir_failed", message: "could not create '$dir'", path: dir }],
+            }, as_json, EXIT_ERROR)
+        },
+    }
+    let w1 = try std.sys.write_text(pkg_path, pkg_content)
+    let w2 = try std.sys.write_text(lint_path, lint_content)
+    let w3 = try std.sys.write_text(main_path, main_content)
+    match (w1, w2, w3) {
+        (.Ok(()), .Ok(()), .Ok(())) => emit_result(Envelope {
+            ok: true,
+            command: "new",
+            plan,
+            artifacts: [pkg_path, lint_path, main_path],
+        }, as_json, EXIT_OK),
+        _ => emit_result(Envelope {
+            ok: false,
+            command: "new",
+            diagnostics: [Diagnostic { severity: "error", code: "write_failed", message: "failed writing scaffold files in '$dir'", path: dir }],
+        }, as_json, EXIT_ERROR),
+    }
+}

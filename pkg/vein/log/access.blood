@@ -1,0 +1,66 @@
+namespace vein.log
+
+/// Protocol-agnostic wide-event access record (zero `pkg/http` dependency).
+pub struct AccessRecord {
+    pub protocol: vein.core.ProtocolTag
+    pub method: str
+    pub route: str
+    pub status: u16
+    pub duration_ms: u64
+    pub lane: str
+    pub principal: str = ""
+    pub query_cache: str = ""
+    pub error_code: str = ""
+    pub bytes_in: u64 = 0u64
+    pub bytes_out: u64 = 0u64
+    pub is_probe: bool = false
+}
+
+/// Computes emission level: demotes `2xx` probes to `Debug`, logs non-`2xx` probes at `Warn`/`Error`.
+pub fn access_level(status: u16, is_probe: bool) -> std.log.Level {
+    if is_probe {
+        if status >= 200u16 && status < 300u16 {
+            .Debug
+        } else if status >= 500u16 {
+            .Error
+        } else {
+            .Warn
+        }
+    } else if status >= 500u16 {
+        .Error
+    } else if status >= 400u16 {
+        .Warn
+    } else {
+        .Info
+    }
+}
+
+/// Emits one correlated wide-event access log carrying full `request_id` / trace fields.
+pub fn emit_access(ctx: vein.core.Context, rec: AccessRecord) needs { std.Log } {
+    let level = access_level(rec.status, rec.is_probe)
+    let proto_s = rec.protocol.as_str()
+    let trace_id = ctx.trace_id_hex() ?? ""
+    let span_id = ctx.span_id_hex() ?? ""
+    let parent_span_id = ctx.parent_span_id_hex() ?? ""
+    let sampled = ctx.is_sampled()
+    let fields: [std.log.Field] = [
+        .Str("protocol", proto_s),
+        .Str("method", rec.method),
+        .Str("route", rec.route),
+        .Uint("status", rec.status.to_u64()),
+        .Uint("duration_ms", rec.duration_ms),
+        .Str("lane", rec.lane),
+        .Str("request_id", ctx.request_id),
+        .Str("trace_id", trace_id),
+        .Str("span_id", span_id),
+        .Str("parent_span_id", parent_span_id),
+        .Bool("trace_sampled", sampled),
+        .Str("principal", rec.principal),
+        .Str("query_cache", rec.query_cache),
+        .Str("error_code", rec.error_code),
+        .Uint("bytes_in", rec.bytes_in),
+        .Uint("bytes_out", rec.bytes_out),
+        .Bool("is_probe", rec.is_probe),
+    ]
+    std.Log.log(level, "vein.access", "request", fields, ctx.trace)
+}

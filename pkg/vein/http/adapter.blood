@@ -1,0 +1,281 @@
+namespace vein.http
+
+/// Explicit route declaration — no magic discovery, no hidden thread switching, no implicit fallbacks.
+pub struct RouteSpec {
+    pub id: u32
+    pub method: http.Method
+    pub path: str
+    pub lane: vein.core.ExecutionLane = .Worker
+    pub body_plan: http.BodyPlan = http.BodyPlan.Worker {}
+    pub max_body: u64 = 1_048_576u64
+    pub accepted_media_types: Vec<str> = ["application/json"]
+    pub middleware_group: str = "default"
+    pub op_name: str = ""
+    pub is_probe: bool = false
+    pub compat_post_fallback: bool = false
+    pub sunset: str = ""
+    pub handle_prefix: Option<str> = .None
+}
+
+/// Companion route ID offset for opt-in `compat_post_fallback` POST bindings.
+pub const FALLBACK_POST_OFFSET: u32 = 100_000u32
+/// Companion route ID offset for auto-registered `GET <handle_prefix>/{id}` routes.
+pub const HANDLE_GET_OFFSET: u32 = 200_000u32
+
+pub struct ServerOptions {
+    pub problem_policy: http.ProblemPolicy = .Redact
+    pub propagation: vein.trace.PropagationConfig = vein.trace.PropagationConfig {}
+    pub cors_origins: Vec<str> = []
+    pub cors_allow_headers: str = "Content-Type, Authorization, X-Request-Id, traceparent, tracestate, baggage"
+}
+
+/// Application-implemented, shareable route dispatcher consumed by `AdapterExchange`,
+/// `AdapterWorker`, and `vein.test.TestExchange`.
+pub shareable service Dispatcher {
+    fn routes() -> Vec<RouteSpec>
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error }
+}
+
+/// Registers every `RouteSpec` onto `http.RouterBuilder` with fail-fast `RouteConflict` checks.
+/// Automatically registers:
+/// - Opt-in `POST` fallback route (identical `max_body` and `BodyPlan`) when `compat_post_fallback: true` on `.Query`.
+/// - Companion `GET <handle_prefix>/{id}` route when `handle_prefix` is set so advertised URIs never return `405`.
+pub fn register_routes(mut b: http.RouterBuilder, routes: [RouteSpec]) fails { http.RouteConflict } {
+    for i in 0..routes.len() {
+        let r = routes[i]
+        let eff_plan: http.BodyPlan = match r.body_plan {
+            .Discard => .Discard,
+            .Buffer { .. } => .Buffer { max_bytes: .Some(r.max_body) },
+            .Spool { .. } => .Spool { max_bytes: r.max_body },
+            .Pipe => .Pipe,
+            .Worker { .. } => .Worker { max_bytes: .Some(r.max_body) },
+        }
+        b.add_with_plan(r.method, r.path, r.id, eff_plan)?
+        if r.compat_post_fallback && r.method == .Query {
+            b.add_with_plan(.Post, r.path, r.id + FALLBACK_POST_OFFSET, eff_plan)?
+        }
+        match r.handle_prefix {
+            .Some(prefix) => {
+                b.add_with_plan(.Get, "$prefix/{id}", r.id + HANDLE_GET_OFFSET, .Worker { max_bytes: .Some(r.max_body) })?
+            },
+            .None => (),
+        }
+    }
+}
+
+pub fn find_route(routes: [RouteSpec], route_id: u32) -> Option<RouteSpec> {
+    let base_id = if route_id >= HANDLE_GET_OFFSET {
+        route_id - HANDLE_GET_OFFSET
+    } else if route_id >= FALLBACK_POST_OFFSET {
+        route_id - FALLBACK_POST_OFFSET
+    } else {
+        route_id
+    }
+    for i in 0..routes.len() {
+        if routes[i].id == base_id {
+            return .Some(routes[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn copy_header_if_present(req: http.Request, mut headers: http.ClientHeaders, name: str) {
+    match req.header(name) {
+        .Some(v) => {
+            if (try headers.set(name, v)).is_err() {
+                return
+            }
+        },
+        .None => (),
+    }
+}
+
+priv fn req_to_client_headers(req: http.Request) -> http.ClientHeaders {
+    let h = http.ClientHeaders.new()
+    copy_header_if_present(req, mut h, "traceparent")
+    copy_header_if_present(req, mut h, "tracestate")
+    copy_header_if_present(req, mut h, "baggage")
+    h
+}
+
+/// Shared execution envelope used by `AdapterExchange`, `AdapterWorker`, and `vein.test.TestExchange`.
+/// Initializes `request_id` + W3C trace context, opens root `SpanKind.Server` span, invokes dispatch,
+/// maps `vein.core.Error` to RFC 9457 Problem Details, echoes `X-Request-Id` (and optional `traceparent`),
+/// applies CORS, and emits one correlated `vein.log.AccessRecord`.
+pub fn execute_request(
+    meta: http.RequestMeta,
+    mut req: http.Request,
+    config: ServerOptions,
+    routes: [RouteSpec],
+    use_worker_lane: bool,
+) -> http.Outcome needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    let start_ns = std.sys.Clock.now()
+    let incoming_rid = req.header(vein.trace.REQUEST_ID_HEADER)
+    let rid: str = match config.propagation.request_id_policy {
+        .AlwaysGenerate => vein.trace.Tracer.next_request_id(),
+        .TrustIncoming => match incoming_rid {
+            .Some(raw) if vein.trace.validate_request_id(raw) => raw.clone(),
+            _ => vein.trace.Tracer.next_request_id(),
+        },
+    }
+
+    let ctx = vein.core.Context.new(rid, .Http)
+    ctx.cancelled = meta.cancelled
+    let hdrs = req_to_client_headers(req)
+    let parent = vein.trace.apply_incoming_headers(mut ctx, hdrs, config.propagation)
+
+    let route_opt = find_route(routes, meta.route_id)
+    let route_path: str = match route_opt {
+        .Some(r) => r.path.clone(),
+        .None => match req.route_pattern() {
+            .Some(p) => p.to_owned(),
+            .None => http.method_name(req.method()),
+        },
+    }
+    let is_probe = match route_opt {
+        .Some(r) => r.is_probe,
+        .None => false,
+    }
+    let method_name = http.method_name(req.method())
+    let lane_name = if use_worker_lane { "worker" } else { "inline" }
+    let bytes_in = req.body_bytes().len()
+
+    let root_span = vein.trace.start_server_span(mut ctx, "$method_name $route_path", parent)
+    root_span.set_str("http.request.method", method_name)
+    root_span.set_str("http.route", route_path)
+
+    let cors_cfg = cors_config_for_routes(config.cors_origins, config.cors_allow_headers, routes)
+    let error_code: str = ""
+    let res: http.Response = if req.method() == .Options {
+        match req.cors_preflight(cors_cfg) {
+            .Some(pre) => move pre,
+            .None => build_discovery_response("GET, POST, PUT, PATCH, DELETE, OPTIONS, QUERY", ["application/json"], false),
+        }
+    } else {
+        try {
+            if use_worker_lane {
+                Dispatcher.dispatch_worker(meta.route_id, mut ctx, mut req)?
+            } else {
+                Dispatcher.dispatch_inline(meta.route_id, mut ctx, mut req)?
+            }
+        } catch {
+            e => {
+                error_code = e.code()
+                error_to_response(e, config.problem_policy, ctx)
+            },
+        }
+    }
+
+    // Echo X-Request-Id on EVERY response (including 4xx/5xx Problem Details and QUERY).
+    let res2 = if res.headers.contains(vein.trace.REQUEST_ID_HEADER) {
+        move res
+    } else {
+        res.with_header(vein.trace.REQUEST_ID_HEADER, ctx.request_id)
+    }
+    let res3 = if config.propagation.expose_traceparent {
+        match ctx.trace {
+            .Some(sc) => res2.with_header("traceparent", sc.to_traceparent()),
+            .None => move res2,
+        }
+    } else {
+        move res2
+    }
+    if config.cors_origins.len() > 0u64 && req.method() != .Options {
+        req.apply_cors(mut res3, cors_cfg)
+    }
+
+    let status = res3.status
+    let bytes_out: u64 = match res3.body {
+        .Empty => 0u64,
+        .SizedEmpty { .. } => 0u64,
+        .Text(s) => s.len(),
+        .Bytes(bs) => bs.len(),
+    }
+    let end_ns = std.sys.Clock.now()
+    let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+
+    root_span.set_int("http.response.status_code", status.to_i64())
+    if status >= 500u16 {
+        root_span.set_status(.Error, "http_5xx")
+    } else {
+        root_span.set_status(.Ok)
+    }
+    vein.trace.Tracer.finish_span(move root_span)
+
+    let principal_sub = match ctx.principal {
+        .Some(p) => p.subject.clone(),
+        .None => "",
+    }
+    let cache_status = ""
+    vein.log.emit_access(ctx, vein.log.AccessRecord {
+        protocol: .Http,
+        method: method_name,
+        route: route_path,
+        status,
+        duration_ms,
+        lane: lane_name,
+        principal: principal_sub,
+        query_cache: cache_status,
+        error_code,
+        bytes_in,
+        bytes_out,
+        is_probe,
+    })
+
+    http.Outcome.Reply(move res3)
+}
+
+/// Isolated `http.Exchange` adapter: registers routes, enforces early `check_head` body/media checks,
+/// and serves `Inline` routes on the reactor.
+pub layer AdapterExchange(config: ServerOptions): http.Exchange needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut b, Dispatcher.routes().view_of())?
+    }
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let all_routes = Dispatcher.routes()
+        match find_route(all_routes.view_of(), meta.route_id) {
+            .Some(r) => {
+                if req.method() == .Query {
+                    match try validate_content_type(req.header("content-type"), r.accepted_media_types.view_of()) {
+                        .Ok(_) => .Proceed,
+                        .Err(e) => {
+                            let rid = match req.header(vein.trace.REQUEST_ID_HEADER) {
+                                .Some(raw) if vein.trace.validate_request_id(raw) => raw.clone(),
+                                _ => vein.trace.Tracer.next_request_id(),
+                            }
+                            let ctx = vein.core.Context.new(rid, .Http)
+                            .Reply(error_to_response(e, config.problem_policy, ctx))
+                        },
+                    }
+                } else {
+                    .Proceed
+                }
+            },
+            .None => .Proceed,
+        }
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let all_routes = Dispatcher.routes()
+        execute_request(meta, mut req, config, all_routes.view_of(), false)
+    }
+    fn on_send(_meta: http.RequestMeta, mut _head: http.ResponseHead) {}
+    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
+        .Done
+    }
+    fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, _chunk: [u8], _done: bool, mut _out: std.bytes.Bytes) -> http.PullStep {
+        .Done
+    }
+    fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        .Some(move detached)
+    }
+    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+}
+
+/// Shareable `http.WorkerHandler` adapter executing `BodyPlan.Worker` routes off-reactor.
+pub layer AdapterWorker(config: ServerOptions): http.WorkerHandler needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let all_routes = Dispatcher.routes()
+        execute_request(meta, mut req, config, all_routes.view_of(), true)
+    }
+}

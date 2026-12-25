@@ -1,0 +1,111 @@
+namespace vein.http
+
+/// Explicit per-route RFC 10008 HTTP `QUERY` policy.
+/// Defaults are conservative for real late-2026 middleboxes:
+/// - `Cache-Control: private` (never implicitly public)
+/// - `compat_post_fallback: false` (strictly opt-in)
+pub struct QueryPolicy {
+    pub accepted_media_types: Vec<str> = ["application/json"]
+    pub produced_media_types: Vec<str> = ["application/json"]
+    pub max_body: u64 = 1_048_576u64
+    pub compat_post_fallback: bool = false
+    pub sunset: str = ""
+    pub trust_body_keyed_shared_cache: bool = false
+    pub sensitive: bool = false
+}
+
+/// Formats Structured Field `Accept-Query` header (e.g., `application/json, application/graphql`).
+pub fn format_accept_query(accepted: [str]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..accepted.len() {
+        if i > 0u64 {
+            out.push_str(", ")
+        }
+        out.push_str(accepted[i])
+    }
+    out.to_str() ?? "application/json"
+}
+
+/// Enforces RFC 10008 no-sniff `Content-Type` (`400`), unsupported media type (`415` + `Accept-Query`),
+/// and `Accept` negotiation (`406`). Returns `(content_type, negotiated_accept)`.
+pub fn validate_query_request(req: http.Request, policy: QueryPolicy) -> (str, str) fails { vein.core.Error } {
+    let ct = validate_content_type(req.header("content-type"), policy.accepted_media_types.view_of())?
+    let acc = negotiate_accept(req.header("accept"), policy.produced_media_types.view_of())?
+    (ct, acc)
+}
+
+/// Builds an RFC 10008 `QUERY` response with safe caching, type-separated `Location`/`Content-Location`,
+/// optional `ETag`, and `Deprecation`/`Sunset` headers when served via opt-in `POST` fallback.
+pub fn build_query_response(
+    result: QueryResult,
+    policy: QueryPolicy,
+    is_post_fallback: bool,
+) -> http.Response {
+    let base_body = if result.see_other {
+        http.Body.Empty
+    } else {
+        http.Body.Text(std.text.from_utf8_slice(result.body.view_of()) ?? "")
+    }
+    let res = http.Response {
+        status: if result.see_other { 303u16 } else { result.status },
+        content_type: result.content_type.clone(),
+        headers: "",
+        body: base_body,
+    }
+    let cache_ctrl = if result.sensitive || policy.sensitive {
+        "no-store"
+    } else if policy.trust_body_keyed_shared_cache {
+        "public, max-age=60"
+    } else {
+        "private"
+    }
+    let res2 = res.with_header("Cache-Control", cache_ctrl)
+    let res3 = match result.etag {
+        .Some(tag) => res2.with_header("ETag", tag),
+        .None => res2,
+    }
+    let res4 = match result.equivalent_uri {
+        .Some(uri) => res3.with_header("Location", uri),
+        .None => res3,
+    }
+    let res5 = match result.snapshot_uri {
+        .Some(uri) => res4.with_header("Content-Location", uri),
+        .None => res4,
+    }
+    if is_post_fallback {
+        let res6 = res5.with_header("Deprecation", "true")
+        if !policy.sunset.is_empty() {
+            res6.with_header("Sunset", policy.sunset)
+        } else {
+            res6
+        }
+    } else {
+        res5
+    }
+}
+
+/// Builds `OPTIONS` / `HEAD` advertisement emitting `Allow` and `Accept-Query`.
+pub fn build_discovery_response(allow_header: str, accepted_query: [str], is_head: bool) -> http.Response {
+    let status = if is_head { 200u16 } else { 204u16 }
+    http.Response.empty(status)
+        .with_header("Allow", allow_header)
+        .with_header("Accept-Query", format_accept_query(accepted_query))
+}
+
+/// Delegates conditional request checks (`If-None-Match` / `If-Modified-Since`) to `http.check_conditions`.
+pub fn check_query_conditions(move req: http.Request, etag: Option<str>) -> http.Precondition {
+    let wire = req.wire()
+    let raw = req.into_rx()
+    http.check_conditions(wire, raw.view_of(), .None, etag)
+}
+
+/// Non-consuming variant that preserves `req` by checking `If-None-Match` directly against `etag`.
+pub fn matches_if_none_match(req: http.Request, etag: Option<str>) -> bool {
+    match (req.header("if-none-match"), etag) {
+        (.Some(inm), .Some(tag)) => {
+            let trimmed = inm.trim()
+            trimmed == "*" || trimmed == tag.trim()
+        },
+        _ => false,
+    }
+}

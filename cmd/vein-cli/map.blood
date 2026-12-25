@@ -1,0 +1,104 @@
+namespace vein.cli
+
+priv fn find_flag_value(args: [str], flag: str) -> Option<str> {
+    let prefix = "$flag="
+    for i in 0..args.len() {
+        let a = args[i]
+        if a == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+        if a.starts_with(prefix) {
+            return .Some(a[prefix.len()..a.len()].clone())
+        }
+    }
+    .None
+}
+
+priv fn has_flag(args: [str], flag: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == flag {
+            return true
+        }
+    }
+    false
+}
+
+/// Pure `vein map` command delegating to `vein.core.describe_json` output (`--registry-json`).
+pub fn cmd_map(args: [str], as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let filter = find_flag_value(args, "--filter") ?? ""
+    let proto = find_flag_value(args, "--protocol") ?? ""
+    let reg_path = find_flag_value(args, "--registry-json") ?? "registry.json"
+
+    let content = match read_text_opt(reg_path) {
+        .Some(s) => s,
+        .None => {
+            return emit_result(Envelope {
+                ok: false,
+                command: "map",
+                diagnostics: [Diagnostic {
+                    severity: "error",
+                    code: "missing_registry",
+                    message: "could not read '$reg_path'; pass --registry-json <path>",
+                    path: reg_path,
+                }],
+            }, as_json, EXIT_USAGE_OR_DRIFT)
+        },
+    }
+
+    let cur = std.json.Cursor.new(std.bytes.of_str(content).view_of())
+    let ops_opt = try { cur.get_field("ops")? } catch {
+        std.json.Bad { .. } => {
+            return emit_result(Envelope {
+                ok: false,
+                command: "map",
+                diagnostics: [Diagnostic { severity: "error", code: "bad_registry", message: "invalid registry JSON", path: reg_path }],
+            }, as_json, EXIT_USAGE_OR_DRIFT)
+        },
+    }
+    let lines: Vec<str> = []
+    match ops_opt {
+        .Some(ops_cur) => {
+            let iter = ops_cur
+            loop {
+                let next_el = try { iter.next_elem()? } catch { std.json.Bad { .. } => .None }
+                match next_el {
+                    .Some(op) => {
+                        let name = json_str_or(op, "name", "")
+                        if !filter.is_empty() && !name.contains(filter) {
+                            continue
+                        }
+                        let http_opt = try { op.get_field("http")? } catch { std.json.Bad { .. } => .None }
+                        match http_opt {
+                            .Some(hb) => {
+                                if !proto.is_empty() && proto.lower() != "http" {
+                                    continue
+                                }
+                                let method = json_str_or(hb, "method", "")
+                                let path = json_str_or(hb, "path", "")
+                                let lane = json_str_or(hb, "lane", "worker")
+                                lines.push("$method $path ($lane) -> $name")
+                            },
+                            .None => lines.push("op $name"),
+                        }
+                        continue
+                    },
+                    .None => break,
+                }
+            }
+        },
+        .None => (),
+    }
+
+    if as_json {
+        return emit_result(Envelope {
+            ok: true,
+            command: "map",
+            artifacts: lines,
+            data_json: .Some(content),
+        }, true, EXIT_OK)
+    }
+    for i in 0..lines.len() {
+        write_out_best_effort("${lines[i]}\n")
+    }
+    EXIT_OK
+}

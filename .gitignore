@@ -1,0 +1,9 @@
+.blood/
+target/
+.DS_Store
+*.o
+*.a
+*.dylib
+/vein-cli
+/notes-api
+*.tmp

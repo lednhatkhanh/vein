@@ -1,0 +1,66 @@
+namespace vein.trace
+
+@derive(Copy, Eq, Show)
+pub enum RequestIdPolicy {
+    TrustIncoming
+    AlwaysGenerate
+}
+
+pub const REQUEST_ID_HEADER: str = "X-Request-Id"
+pub const MAX_REQUEST_ID_LEN: u64 = 128u64
+
+/// Strict request ID validation: non-empty, <= 128 bytes, printable ASCII without whitespace.
+pub fn validate_request_id(raw: str) -> bool {
+    let n = raw.len()
+    if n == 0u64 || n > MAX_REQUEST_ID_LEN {
+        return false
+    }
+    for i in 0..n {
+        let b = raw.byte(i)
+        if b < 0x21u8 || b > 0x7eu8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn push_hex_byte(mut out: std.bytes.Bytes, b: u8) {
+    let digits = "0123456789abcdef"
+    out.push_byte(digits.byte((b >> 4u8).to_u64()))
+    out.push_byte(digits.byte((b & 0x0fu8).to_u64()))
+}
+
+pub fn generate_request_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(16u64)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("req_")
+    for i in 0..raw.len() {
+        push_hex_byte(mut out, raw[i])
+    }
+    out.to_str() ?? "req_0000000000000000"
+}
+
+pub fn generate_request_id_from_ids(mut gen: otel.IdGenerator) -> str {
+    let tid = gen.next_trace_id()
+    "req_${tid.to_hex()}"
+}
+
+pub fn resolve_request_id(policy: RequestIdPolicy, incoming: Option<str>) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    match policy {
+        .AlwaysGenerate => generate_request_id()?,
+        .TrustIncoming => match incoming {
+            .Some(raw) if validate_request_id(raw) => raw.clone(),
+            _ => generate_request_id()?,
+        },
+    }
+}
+
+pub fn resolve_request_id_seeded(policy: RequestIdPolicy, incoming: Option<str>, mut gen: otel.IdGenerator) -> str {
+    match policy {
+        .AlwaysGenerate => generate_request_id_from_ids(mut gen),
+        .TrustIncoming => match incoming {
+            .Some(raw) if validate_request_id(raw) => raw.clone(),
+            _ => generate_request_id_from_ids(mut gen),
+        },
+    }
+}

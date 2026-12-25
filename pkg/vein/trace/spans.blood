@@ -1,0 +1,196 @@
+namespace vein.trace
+
+/// Opens a root `SpanKind.Server` span and syncs `ctx.trace` and `ctx.parent_span_id`.
+pub fn start_server_span(mut ctx: vein.core.Context, name: str, parent: otel.SpanContext) -> otel.Span needs { Tracer } {
+    let span = Tracer.start_span(name, .Server, parent)
+    span.set_str("vein.request_id", ctx.request_id)
+    ctx.trace = to_log_span_context(span.context)
+    ctx.parent_span_id = to_log_span_id(parent.span_id)
+    if !parent.trace_state.is_empty() && ctx.trace_state.is_empty() {
+        ctx.trace_state = parent.trace_state.to_header()
+    }
+    span
+}
+
+/// Executes `body` inside a linked child span, always finishing the span and restoring
+/// the parent `(trace, parent_span_id)`.
+pub fn in_span<R: ?Discard>(
+    mut ctx: vein.core.Context,
+    name: str,
+    kind: otel.SpanKind,
+    body: (mut vein.core.Context) -> R,
+) -> R needs { Tracer } {
+    let prev_trace = ctx.trace
+    let prev_parent = ctx.parent_span_id
+    let parent_sc = match prev_trace {
+        .Some(sc) => from_log_span_context(sc, ctx.trace_state),
+        .None => otel.SpanContext.invalid(),
+    }
+    let span = Tracer.start_span(name, kind, parent_sc)
+    span.set_str("vein.request_id", ctx.request_id)
+    ctx.trace = to_log_span_context(span.context)
+    ctx.parent_span_id = to_log_span_id(parent_sc.span_id)
+
+    let out = body(mut ctx)
+    ctx.trace = prev_trace
+    ctx.parent_span_id = prev_parent
+    span.set_status(.Ok)
+    Tracer.finish_span(move span)
+    out
+}
+
+/// Fallible child span helper for domain handlers returning `Result<R, vein.core.Error>`.
+/// Restores parent `(trace, parent_span_id)` on both `.Ok` and `.Err`.
+pub fn in_span_result<R: ?Discard>(
+    mut ctx: vein.core.Context,
+    name: str,
+    kind: otel.SpanKind,
+    body: (mut vein.core.Context) -> Result<R, vein.core.Error>,
+) -> Result<R, vein.core.Error> needs { Tracer } {
+    let prev_trace = ctx.trace
+    let prev_parent = ctx.parent_span_id
+    let parent_sc = match prev_trace {
+        .Some(sc) => from_log_span_context(sc, ctx.trace_state),
+        .None => otel.SpanContext.invalid(),
+    }
+    let span = Tracer.start_span(name, kind, parent_sc)
+    span.set_str("vein.request_id", ctx.request_id)
+    ctx.trace = to_log_span_context(span.context)
+    ctx.parent_span_id = to_log_span_id(parent_sc.span_id)
+
+    let res = body(mut ctx)
+    ctx.trace = prev_trace
+    ctx.parent_span_id = prev_parent
+    match res {
+        .Ok(v) => {
+            span.set_status(.Ok)
+            Tracer.finish_span(move span)
+            .Ok(v)
+        },
+        .Err(e) => {
+            span.set_status(.Error, e.code())
+            Tracer.finish_span(move span)
+            .Err(e)
+        },
+    }
+}
+
+/// Injects `X-Request-Id`, `traceparent`, `tracestate`, and allowlisted `baggage` into outgoing HTTP headers.
+pub fn inject_http(ctx: vein.core.Context, mut headers: http.ClientHeaders, allowlist: [str]) {
+    if !ctx.request_id.is_empty() {
+        if (try headers.set(REQUEST_ID_HEADER, ctx.request_id)).is_err() {
+            return
+        }
+    }
+    match ctx.trace {
+        .Some(sc) => {
+            let osc = from_log_span_context(sc, ctx.trace_state)
+            if (try otel.inject_trace_context(osc, mut headers)).is_err() {
+                return
+            }
+        },
+        .None => (),
+    }
+    let bag_hdr = format_baggage_header(ctx.baggage.view_of(), allowlist)
+    if !bag_hdr.is_empty() {
+        if (try headers.set("baggage", bag_hdr)).is_err() {
+            return
+        }
+    }
+}
+
+/// Outbound traced HTTP execution opening a `SpanKind.Client` child span and injecting correlation headers.
+pub fn send_traced(
+    ctx: vein.core.Context,
+    move req: http.ClientRequest,
+    allowlist: [str] = [],
+) -> http.ClientResponse needs { http.Client, Tracer } fails { http.ClientError } {
+    let parent_sc = match ctx.trace {
+        .Some(sc) => from_log_span_context(sc, ctx.trace_state),
+        .None => otel.SpanContext.invalid(),
+    }
+    let span = Tracer.start_span("${http.method_name(req.method)} ${req.url}", .Client, parent_sc)
+    span.set_str("vein.request_id", ctx.request_id)
+    span.set_str("http.request.method", http.method_name(req.method))
+    span.set_str("url.full", req.url)
+
+    let child_ctx = vein.core.Context {
+        request_id: ctx.request_id.clone(),
+        protocol: ctx.protocol,
+        principal: ctx.principal.clone(),
+        trace: to_log_span_context(span.context),
+        parent_span_id: to_log_span_id(parent_sc.span_id),
+        trace_state: ctx.trace_state.clone(),
+        baggage: ctx.baggage.clone(),
+        deadline_ns: ctx.deadline_ns,
+        cancelled: ctx.cancelled,
+        selection: ctx.selection.clone(),
+        max_depth: ctx.max_depth,
+        max_cost: ctx.max_cost,
+        loaders: ctx.loaders,
+    }
+    inject_http(child_ctx, mut req.headers, allowlist)
+
+    try {
+        let res = http.Client.execute(req)?
+        span.set_int("http.response.status_code", res.status.to_i64())
+        if res.status >= 500u16 {
+            span.set_status(.Error, "http_5xx")
+        } else {
+            span.set_status(.Ok)
+        }
+        Tracer.finish_span(move span)
+        res
+    } catch {
+        err => {
+            span.set_status(.Error, err.describe())
+            Tracer.finish_span(move span)
+            fail err
+        },
+    }
+}
+
+/// Wrapping `http.Client` layer opening `SpanKind.Client` child spans and injecting
+/// `X-Request-Id`, `traceparent`, `tracestate`, and allowlisted `baggage`.
+pub layer ClientPropagator(ctx: vein.core.Context, allowlist: Vec<str>): http.Client needs { http.Client, Tracer } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let parent_sc = match ctx.trace {
+            .Some(sc) => from_log_span_context(sc, ctx.trace_state),
+            .None => otel.SpanContext.invalid(),
+        }
+        let span = Tracer.start_span("${http.method_name(req.method)} ${req.url}", .Client, parent_sc)
+        span.set_str("vein.request_id", ctx.request_id)
+        span.set_str("http.request.method", http.method_name(req.method))
+        span.set_str("url.full", req.url)
+
+        let child_req = req.clone()
+        let child_ctx = vein.core.Context {
+            request_id: ctx.request_id.clone(),
+            protocol: ctx.protocol,
+            trace: to_log_span_context(span.context),
+            parent_span_id: to_log_span_id(parent_sc.span_id),
+            trace_state: ctx.trace_state.clone(),
+            baggage: ctx.baggage.clone(),
+        }
+        inject_http(child_ctx, mut child_req.headers, allowlist.view_of())
+
+        try {
+            let opened = http.Client.open(child_req)?
+            span.set_int("http.response.status_code", opened.status.to_i64())
+            if opened.status >= 500u16 {
+                span.set_status(.Error, "http_5xx")
+            } else {
+                span.set_status(.Ok)
+            }
+            Tracer.finish_span(move span)
+            opened
+        } catch {
+            err => {
+                span.set_status(.Error, err.describe())
+                Tracer.finish_span(move span)
+                fail err
+            },
+        }
+    }
+    ..
+}

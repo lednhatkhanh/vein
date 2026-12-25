@@ -1,0 +1,428 @@
+namespace vein.http
+
+test "all 13 vein.core.Error variants map to expected HTTP status and RFC 9457 Problem Details" {
+    let ctx = vein.core.Context.new("req_err_1", .Http)
+    let pairs: Vec<(vein.core.Error, u16)> = [
+        (vein.core.invalid_input("bad", "bad input"), 400u16),
+        (vein.core.unsupported_media_type("bad ct", ["application/json"]), 415u16),
+        (vein.core.unprocessable("invalid", "bad value"), 422u16),
+        (vein.core.not_acceptable("no match"), 406u16),
+        (vein.core.unauthenticated(), 401u16),
+        (vein.core.forbidden(), 403u16),
+        (vein.core.not_found("note", "n1"), 404u16),
+        (vein.core.conflict("dup", "dup"), 409u16),
+        (vein.core.precondition_failed("etag"), 412u16),
+        (vein.core.rate_limited(10u64), 429u16),
+        (vein.core.timeout("slow"), 504u16),
+        (vein.core.unavailable("busy"), 503u16),
+        (vein.core.internal("trace_secret_99"), 500u16),
+    ]
+    assert pairs.len() == 13u64
+    for i in 0..pairs.len() {
+        let (err, want) = pairs[i]
+        assert error_status(err) == want
+        let res = error_to_response(err, .Redact, ctx)
+        assert res.status == want
+        assert res.content_type == http.PROBLEM_MEDIA_TYPE
+        assert res.headers.contains("X-Request-Id")
+    }
+    let umt = error_to_response(vein.core.unsupported_media_type("bad", ["application/json"]), .Redact, ctx)
+    assert umt.headers.contains("Accept-Query")
+    let rl = error_to_response(vein.core.rate_limited(10u64), .Redact, ctx)
+    assert rl.headers.contains("Retry-After")
+}
+
+priv fn response_body_text(res: http.Response) -> str {
+    match res.body {
+        .Text(s) => s.clone(),
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? "",
+        .Empty => "",
+        .SizedEmpty { .. } => "",
+    }
+}
+
+test "Problem Details respects Redact vs IncludeDetails policy and serializes FieldViolations" {
+    let ctx = vein.core.Context.new("req_pd_1", .Http)
+    let internal_err = vein.core.internal("tr_secret_42")
+    let redacted = error_to_response(internal_err, .Redact, ctx)
+    let r_cur = std.json.Cursor.new(std.bytes.of_str(response_body_text(redacted)).view_of())
+    assert r_cur.field("detail")?.as_str()? == "an unexpected error occurred"
+
+    let detailed = error_to_response(internal_err, .IncludeDetails, ctx)
+    let d_cur = std.json.Cursor.new(std.bytes.of_str(response_body_text(detailed)).view_of())
+    assert d_cur.field("detail")?.as_str()?.contains("tr_secret_42")
+
+    let bad = vein.core.invalid_input("bad_fields", "invalid", [
+        vein.core.FieldViolation { path: "$.q", code: "max_length", message: "too long" },
+    ])
+    let b_txt = response_body_text(error_to_response(bad, .Redact, ctx))
+    let b_cur = std.json.Cursor.new(std.bytes.of_str(b_txt).view_of())
+    let errs_arr = b_cur.field("errors")?
+    match errs_arr.next_elem()? {
+        .Some(first) => {
+            assert first.field("path")?.as_str()? == "$.q"
+            assert first.field("code")?.as_str()? == "max_length"
+        },
+        .None => assert false,
+    }
+}
+
+test "CodecRegistry and codec enforce no-sniff Content-Type and RFC 9110 Accept q=0" {
+    let reg = CodecRegistry { accepted: ["application/json"], produced: ["application/json", "text/plain"] }
+    let missing = try reg.validate_content_type(.None)
+    assert missing.is_err()
+    match missing {
+        .Err(e) => assert error_status(e) == 400u16,
+        .Ok(_) => assert false,
+    }
+    let empty_ct = try reg.validate_content_type(.Some("   "))
+    assert empty_ct.is_err()
+    match empty_ct {
+        .Err(e) => assert error_status(e) == 400u16,
+        .Ok(_) => assert false,
+    }
+    let malformed = try reg.validate_content_type(.Some("json"))
+    assert malformed.is_err()
+    match malformed {
+        .Err(e) => assert error_status(e) == 400u16,
+        .Ok(_) => assert false,
+    }
+    let bad_mt = try reg.validate_content_type(.Some("text/plain"))
+    assert bad_mt.is_err()
+    match bad_mt {
+        .Err(e) => assert error_status(e) == 415u16,
+        .Ok(_) => assert false,
+    }
+    assert reg.validate_content_type(.Some("Application/JSON; charset=utf-8"))? == "application/json"
+
+    assert reg.negotiate_accept(.None)? == "application/json"
+    assert reg.negotiate_accept(.Some(""))? == "application/json"
+    assert reg.negotiate_accept(.Some("*/*"))? == "application/json"
+    assert reg.negotiate_accept(.Some("text/*"))? == "text/plain"
+    assert reg.negotiate_accept(.Some("application/json; q=0, text/plain;q=0.5"))? == "text/plain"
+    assert reg.negotiate_accept(.Some("application/json;q=0.0, text/plain;q=0.8"))? == "text/plain"
+    let acc_zero = try reg.negotiate_accept(.Some("application/json;q=0.000"))
+    assert acc_zero.is_err()
+    let acc_bad = try reg.negotiate_accept(.Some("application/xml"))
+    assert acc_bad.is_err()
+    match acc_bad {
+        .Err(e) => assert error_status(e) == 406u16,
+        .Ok(_) => assert false,
+    }
+    let empty_prod = try negotiate_accept(.Some("application/json"), [])
+    assert empty_prod.is_err()
+}
+
+test "QUERY response defaults to private cache, Location/Content-Location, and POST fallback headers" {
+    let policy = QueryPolicy { compat_post_fallback: true, sunset: "Wed, 01 Dec 2027 00:00:00 GMT" }
+    let res_obj = QueryResult { body: std.bytes.of_str("{\"ok\":true}"), etag: .Some("\"v1\"") }
+        .with_equivalent_uri("/queries/qh_eq")
+        .with_snapshot_uri("/queries/qh_snap")
+    let r_query = build_query_response(res_obj, policy, false)
+    assert r_query.status == 200u16
+    assert r_query.headers.contains("Cache-Control: private")
+    assert r_query.headers.contains("Location: /queries/qh_eq")
+    assert r_query.headers.contains("Content-Location: /queries/qh_snap")
+    assert !r_query.headers.contains("Deprecation")
+
+    let r_post = build_query_response(res_obj, policy, true)
+    assert r_post.headers.contains("Deprecation: true")
+    assert r_post.headers.contains("Sunset: Wed, 01 Dec 2027 00:00:00 GMT")
+
+    let r_303 = build_query_response(QueryResult { body: std.bytes.of_str("ignored") }.with_equivalent_uri("/queries/qh_eq", true), policy, false)
+    assert r_303.status == 303u16
+    assert r_303.headers.contains("Location: /queries/qh_eq")
+
+    let opt = build_discovery_response("GET, QUERY, OPTIONS", ["application/json"], false)
+    assert opt.status == 204u16
+    assert opt.headers.contains("Accept-Query: application/json")
+    let head = build_discovery_response("GET, QUERY", ["application/json"], true)
+    assert head.status == 200u16
+
+    let r_sens = build_query_response(QueryResult { body: std.bytes.of_str("{}"), sensitive: true }, policy, false)
+    assert r_sens.headers.contains("Cache-Control: no-store")
+    let pub_policy = QueryPolicy { trust_body_keyed_shared_cache: true }
+    let r_pub = build_query_response(QueryResult { body: std.bytes.of_str("{}") }, pub_policy, false)
+    assert r_pub.headers.contains("Cache-Control: public, max-age=60")
+}
+
+test "QueryHandleStore.Memory enforces opaque storage, capacity cap, delete, and TTL expiry" {
+    let sip_key = std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+    let st = std.sync.Shared.new_mutex<HandleMapState>(new_handle_map_state(sip_key, 1u64))
+    defer std.sync.Shared.release_mutex(move st)
+    let st_layer = st.share()
+    defer std.sync.Shared.release_mutex(move st_layer)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, QueryHandleStore.Memory(st_layer) } {
+        let oid = generate_opaque_handle_id()?
+        assert oid.starts_with("qh_")
+        assert oid.len() == 35u64
+
+        let entry = StoredHandle {
+            kind: .Snapshot,
+            route_path: "/notes/search",
+            content_type: "application/json",
+            payload: std.bytes.of_str("{\"items\":[]}"),
+            etag: "\"e1\"",
+            expires_at_ns: 1_000_000_000u64,
+        }
+        let put_res = try QueryHandleStore.put("qh_1", entry.clone())
+        assert put_res.is_ok()
+        // Overwriting existing key succeeds even at capacity.
+        assert (try QueryHandleStore.put("qh_1", entry.clone())).is_ok()
+        // Distinct key fails 503 Unavailable while qh_1 is unexpired.
+        match try QueryHandleStore.put("qh_2", entry.clone()) {
+            .Err(e) => assert error_status(e) == 503u16,
+            .Ok(()) => assert false,
+        }
+        assert QueryHandleStore.get("qh_1").is_some()
+        std.sys.Clock.Test.advance(std.time.seconds(2i64))
+        // After expiry, stale entry is evicted and qh_2 succeeds.
+        assert QueryHandleStore.get("qh_1").is_none()
+        assert (try QueryHandleStore.put("qh_2", entry)).is_ok()
+        QueryHandleStore.delete("qh_2")
+        assert QueryHandleStore.get("qh_2").is_none()
+    }
+}
+
+test "QueryCache canonicalizes nested JSON, rejects invalid JSON, isolates keys, and propagates loader errors" {
+    let sip_key = std.crypto.SipKey.from_bytes([3u8, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1, 2])
+    let qc = QueryCache.new(sip_key, 16u64, 60_000_000_000u64)?
+    defer qc.release()
+    defer qc.close()
+    let k1_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"b\":2, \"a\":[true,null,{\"y\":\"hi\\n\",\"x\":1}]}").view_of(), false)
+    let k2_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\n  \"a\": [true, null, {\"x\": 1, \"y\": \"hi\\n\"}],\n  \"b\": 2\n}").view_of(), false)
+    let k_route = try qc.compute_key(2u32, "application/json", "application/json", std.bytes.of_str("{\"a\":1}").view_of(), false)
+    let k_route1 = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"a\":1}").view_of(), false)
+    let k_bad = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{not json").view_of(), false)
+    assert k_bad.is_err()
+    let k_raw1_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"b\":2,\"a\":1}").view_of(), true)
+    let k_raw2_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"a\":1,\"b\":2}").view_of(), true)
+    match (k1_r, k2_r, k_route, k_route1, k_raw1_r, k_raw2_r) {
+        (.Ok(k1), .Ok(k2), .Ok(kr), .Ok(kr1), .Ok(k_raw1), .Ok(k_raw2)) => {
+            assert k1 == k2
+            assert kr != kr1
+            assert k_raw1 != k_raw2
+            let v1 = try qc.get_or_load(k1, 100u64) { _ck =>
+                .Ok(CachedQueryResponse { status: 200u16, content_type: "application/json", body: std.bytes.of_str("{\"hits\":1}"), etag: "\"h1\"" })
+            }
+            let v2 = try qc.get_or_load(k2, 200u64) { _ck =>
+                .Err(vein.core.internal("should_not_reload"))
+            }
+            assert qc.stats().hits_fresh == 1u64
+            let v_err = try qc.get_or_load(kr, 200u64) { _ck =>
+                .Err(vein.core.not_found("note", "missing"))
+            }
+            match v_err {
+                .Ok(.Err(e)) => assert e.code() == "not_found",
+                .Ok(.Ok(s)) => { std.sync.Shared.release(move s); assert false },
+                .Err(_) => assert false,
+            }
+            match v1 {
+                .Ok(.Ok(s)) => std.sync.Shared.release(move s),
+                .Ok(.Err(_)) => assert false,
+                .Err(_) => assert false,
+            }
+            match v2 {
+                .Ok(.Ok(s)) => std.sync.Shared.release(move s),
+                .Ok(.Err(_)) => assert false,
+                .Err(_) => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "CorsConfig explicitly enables QUERY when routes contain QUERY" {
+    let routes: Vec<RouteSpec> = [
+        RouteSpec { id: 1u32, method: .Query, path: "/notes/search" },
+    ]
+    let cfg = cors_config_for_routes(["https://app.example"], "Content-Type", routes.view_of())
+    assert cfg.allow_methods.contains("QUERY")
+
+    let get_only: Vec<RouteSpec> = [
+        RouteSpec { id: 1u32, method: .Get, path: "/healthz" },
+    ]
+    let cfg2 = cors_config_for_routes(["https://app.example"], "Content-Type", get_only.view_of())
+    assert !cfg2.allow_methods.contains("QUERY")
+}
+
+test "OpenAPI 3.2 exporter groups shared paths without duplicate keys and emits full schemas" {
+    let reg = vein.core.Registry.new("notes-api", "0.1.0")
+    reg.add_type(vein.core.TypeDef {
+        name: "NoteKind",
+        kind: .Enum { values: ["MEMO", "TASK"] },
+    })
+    reg.add_type(vein.core.TypeDef {
+        name: "SearchInput",
+        kind: .InputObject { fields: [vein.core.FieldDef { name: "q", kind: vein.core.scalar_ref(.Str, true) }] },
+    })
+    reg.add_type(vein.core.TypeDef {
+        name: "SearchOutput",
+        kind: .OutputObject {
+            fields: [
+                vein.core.FieldDef { name: "total", kind: vein.core.scalar_ref(.Int32, true) },
+                vein.core.FieldDef { name: "note", kind: vein.core.scalar_ref(.Str, false) },
+                vein.core.FieldDef { name: "kinds", kind: vein.core.list_ref(vein.core.named_ref("NoteKind", true), vein.core.ListNullability {}) },
+            ],
+        },
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "list_notes",
+        kind: .Query,
+        output_type: "SearchOutput",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes" }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "create_note",
+        kind: .Mutation,
+        deprecated: .Some("use v2"),
+        input_type: .Some("SearchInput"),
+        output_type: "SearchOutput",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/notes" }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "search_notes",
+        kind: .Query,
+        input_type: .Some("SearchInput"),
+        output_type: "SearchOutput",
+        http: .Some(vein.core.HttpBinding {
+            method: "QUERY",
+            path: "/notes/search",
+            compat_post_fallback: true,
+            supports_equivalent_uri: true,
+            supports_snapshot_uri: true,
+            sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+        }),
+    })
+    let s32 = openapi(reg)
+    assert check_openapi(reg, s32)
+    assert s32.contains("\"openapi\":\"3.2.0\"")
+    assert s32.contains("\"query\":")
+    assert s32.contains("\"Accept-Query\"")
+    assert s32.contains("\"Location\"")
+    assert s32.contains("\"Content-Location\"")
+    assert s32.contains("\"post\":")
+    assert s32.contains("\"deprecated\":true")
+    assert s32.contains("\"enum\":[\"MEMO\",\"TASK\"]")
+
+    // Verify shared path "/notes" is emitted exactly once with both get and post.
+    let first = s32.find("\"/notes\":")?
+    let second = try s32.find_from("\"/notes\":", first + 1u64)
+    assert second.is_err()
+    let cur = std.json.Cursor.new(std.bytes.of_str(s32).view_of())
+    let notes_path = cur.field("paths")?.field("/notes")?
+    assert notes_path.field("get")?.field("operationId")?.as_str()? == "list_notes"
+    assert notes_path.field("post")?.field("operationId")?.as_str()? == "create_note"
+}
+
+priv layer AdapterTestDispatcher: Dispatcher {
+    fn routes() -> Vec<RouteSpec> {
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Query, path: "/search", lane: .Inline, body_plan: .Buffer {} },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            1u32 => {
+                if matches_if_none_match(req, .Some("\"v1\"")) {
+                    http.Response.empty(304u16)
+                } else {
+                    http.Response.ok("pong")
+                }
+            },
+            2u32 => http.Response.json(200u16, "{\"ok\":true}"),
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+}
+
+test "AdapterExchange enforces check_head, RouteConflict, CORS preflight, AlwaysGenerate, and ETag preconditions" {
+    let dup_routes: Vec<RouteSpec> = [
+        RouteSpec { id: 1u32, method: .Get, path: "/dup" },
+        RouteSpec { id: 2u32, method: .Get, path: "/dup" },
+    ]
+    let rb = http.RouterBuilder.new()
+    register_routes(mut rb, dup_routes.view_of())?
+    assert (try rb.compile()).is_err()
+
+    let base_routes: Vec<RouteSpec> = [
+        RouteSpec { id: 7u32, method: .Query, path: "/q", compat_post_fallback: true, handle_prefix: .Some("/qh") },
+    ]
+    assert find_route(base_routes.view_of(), 7u32 + FALLBACK_POST_OFFSET).is_some()
+    assert find_route(base_routes.view_of(), 7u32 + HANDLE_GET_OFFSET).is_some()
+
+    // Direct check_query_conditions test with real parsed http.Request.
+    let raw_match = http.TestReq.get("/ping").header("If-None-Match", "\"v1\"").to_http1_bytes()?
+    let head_m = http.parse_head(raw_match.view_of(), raw_match.len())?
+    let rx_m: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx_m.push_bytes(raw_match.view_of())
+    let req_m = http.Request.from_wire(http.WireRequest { head: head_m, body: std.bytes.Span { off: raw_match.len().to_u32(), len: 0u32 } }, move rx_m)
+    assert check_query_conditions(move req_m, .Some("\"v1\"")) == .NotModified
+
+    let raw_miss = http.TestReq.get("/ping").header("If-None-Match", "\"v2\"").to_http1_bytes()?
+    let head_x = http.parse_head(raw_miss.view_of(), raw_miss.len())?
+    let rx_x: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx_x.push_bytes(raw_miss.view_of())
+    let req_x = http.Request.from_wire(http.WireRequest { head: head_x, body: std.bytes.Span { off: raw_miss.len().to_u32(), len: 0u32 } }, move rx_x)
+    assert check_query_conditions(move req_x, .Some("\"v1\"")) == .Proceed
+
+    // Exercise AdapterExchange.check_head, AlwaysGenerate, expose_traceparent, matches_if_none_match, and OPTIONS.
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 5u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(6u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+
+    let opts = ServerOptions {
+        problem_policy: .Redact,
+        propagation: vein.trace.PropagationConfig { request_id_policy: .AlwaysGenerate, expose_traceparent: true },
+        cors_origins: ["https://ui.example"],
+    }
+
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        AdapterTestDispatcher,
+        AdapterExchange(opts),
+    } {
+        let srv = http.TestServer.new()?
+        let bad_head = srv.call(http.TestReq.new(.Query, "/search").header("Content-Type", "text/plain").body_text("x"))
+        assert bad_head.status == 415u16
+        match bad_head.header("x-request-id") {
+            .Some(rid) => assert rid.to_owned().starts_with("req_"),
+            .None => assert false,
+        }
+
+        let r_forced = srv.call(http.TestReq.get("/ping").header("X-Request-Id", "caller_id"))
+        assert r_forced.status == 200u16
+        match r_forced.header("x-request-id") {
+            .Some(rid) => assert rid.to_owned() != "caller_id",
+            .None => assert false,
+        }
+        assert r_forced.header("traceparent").is_some()
+
+        let r_304 = srv.call(http.TestReq.get("/ping").header("If-None-Match", "\"v1\""))
+        assert r_304.status == 304u16
+        let r_star = srv.call(http.TestReq.get("/ping").header("If-None-Match", "*"))
+        assert r_star.status == 304u16
+
+        let r_opt = srv.call(http.TestReq.options("/search").header("Origin", "https://ui.example").header("Access-Control-Request-Method", "QUERY"))
+        assert r_opt.status == 204u16
+        match r_opt.header("access-control-allow-methods") {
+            .Some(m) => assert m.to_owned().contains("QUERY"),
+            .None => assert false,
+        }
+    }
+}

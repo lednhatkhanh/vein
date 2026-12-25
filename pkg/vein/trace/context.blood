@@ -1,0 +1,111 @@
+namespace vein.trace
+
+pub struct PropagationConfig {
+    pub request_id_policy: RequestIdPolicy = .TrustIncoming
+    pub baggage_allowlist: Vec<str> = []
+    pub expose_traceparent: bool = false
+}
+
+/// Safe non-zero bridge from `otel.SpanContext` -> `Option<std.log.SpanContext>` (`v0.0.23` #4001).
+pub fn to_log_span_context(sc: otel.SpanContext) -> Option<std.log.SpanContext> {
+    if !sc.is_valid() {
+        return .None
+    }
+    let tid = std.log.TraceId.from_u64s(sc.trace_id.hi, sc.trace_id.lo)
+    let sid = std.log.SpanId.from_u64(sc.span_id.raw)
+    match (tid, sid) {
+        (.Some(t), .Some(s)) => .Some(std.log.SpanContext { trace_id: t, span_id: s, flags: sc.trace_flags.raw }),
+        _ => .None,
+    }
+}
+
+pub fn to_log_span_id(id: otel.SpanId) -> Option<std.log.SpanId> {
+    std.log.SpanId.from_u64(id.raw)
+}
+
+/// Reverse bridge from `std.log.SpanContext` -> `otel.SpanContext` for child span creation & egress injection.
+pub fn from_log_span_context(sc: std.log.SpanContext, trace_state: str = "") -> otel.SpanContext {
+    let tid = otel.TraceId.from_halves(sc.trace_id.hi(), sc.trace_id.lo())
+    let sid = otel.SpanId.from_u64(sc.span_id.as_u64())
+    let out = otel.SpanContext.new(tid, sid, otel.TraceFlags { raw: sc.flags }, false)
+    if !trace_state.is_empty() {
+        let parsed = otel.extract_trace_context_from_str(sc.to_traceparent(), trace_state)
+        match parsed {
+            .Some(p) => { out.trace_state = p.trace_state },
+            .None => (),
+        }
+    }
+    out
+}
+
+priv fn is_allowlisted(key: str, allowlist: [str]) -> bool {
+    for i in 0..allowlist.len() {
+        if allowlist[i] == key {
+            return true
+        }
+    }
+    false
+}
+
+/// Extracts ONLY allowlisted W3C baggage key=value pairs, stripping unsafe control chars.
+pub fn extract_baggage_allowlisted(raw_header: str, allowlist: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if raw_header.is_empty() || allowlist.len() == 0u64 {
+        return out
+    }
+    let parts = raw_header.split(",")
+    for i in 0..parts.len() {
+        let entry = parts[i].trim()
+        // Drop optional `;properties`.
+        let kv_part = match try entry.find(";") {
+            .Ok(pos) => entry[0..pos].trim(),
+            .Err(_) => entry,
+        }
+        let eq_pos = try kv_part.find("=")
+        match eq_pos {
+            .Ok(pos) => {
+                let k = kv_part[0..pos].trim()
+                let v = kv_part[(pos + 1u64)..kv_part.len()].trim()
+                if is_allowlisted(k, allowlist) && !v.is_empty() {
+                    out.push((k, vein.log.sanitize_str(v)))
+                }
+            },
+            .Err(_) => (),
+        }
+    }
+    out
+}
+
+pub fn format_baggage_header(entries: [(str, str)], allowlist: [str]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let written: u64 = 0u64
+    for i in 0..entries.len() {
+        let (k, v) = entries[i]
+        if allowlist.len() == 0u64 || is_allowlisted(k, allowlist) {
+            if written > 0u64 {
+                out.push_byte(',')
+            }
+            out.push_str(k)
+            out.push_byte('=')
+            out.push_str(vein.log.sanitize_str(v))
+            written += 1u64
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Extracts W3C `traceparent`, `tracestate`, and allowlisted `baggage` into `ctx`.
+pub fn apply_incoming_headers(mut ctx: vein.core.Context, headers: http.ClientHeaders, config: PropagationConfig) -> otel.SpanContext {
+    let parent = otel.extract_trace_context(headers) ?? otel.SpanContext.invalid()
+    if parent.is_valid() {
+        ctx.trace_state = parent.trace_state.to_header()
+        ctx.parent_span_id = to_log_span_id(parent.span_id)
+    }
+    match headers.get("baggage") {
+        .Some(raw) => {
+            ctx.baggage = extract_baggage_allowlisted(raw, config.baggage_allowlist.view_of())
+        },
+        .None => (),
+    }
+    parent
+}
