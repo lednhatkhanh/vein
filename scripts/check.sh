@@ -38,7 +38,7 @@ blood build --dev examples/notes-api -o "$TMPDIR_BUILD/notes-api"
 "$TMPDIR_BUILD/vein-cli" doctor --strict --json
 
 "$TMPDIR_BUILD/notes-api" --export-registry | diff -u examples/notes-api/registry.json -
-(cd examples/notes-api && "$TMPDIR_BUILD/vein-cli" gen --check --json)
+"$TMPDIR_BUILD/notes-api" --export-openapi | diff -u examples/notes-api/openapi.json -
 (cd examples/notes-api && "$TMPDIR_BUILD/vein-cli" openapi --check --json)
 
 echo "ok: all vein finish gates passed"

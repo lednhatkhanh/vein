@@ -131,10 +131,27 @@ for path in iter_files(targets):
         continue
 
     if ext in JSON_EXTS:
+        if fix_mode:
+            fixed = text.replace("\r\n", "\n").replace("\r", "\n")
+            if fixed and not fixed.endswith("\n"):
+                fixed = fixed + "\n"
+            elif fixed.endswith("\n\n"):
+                fixed = fixed.rstrip("\n") + "\n"
+            if fixed != text:
+                with open(path, "wb") as f:
+                    f.write(fixed.encode("utf-8"))
+                text = fixed
+                raw = fixed.encode("utf-8")
         try:
             json.loads(text, object_pairs_hook=no_dup_pairs_hook)
         except ValueError as exc:
             errors.append(f"{path}:1: invalid JSON: {exc}")
+        if b"\r" in raw:
+            errors.append(f"{path}:1: CRLF/CR line ending found (expected LF)")
+        if text and not text.endswith("\n"):
+            errors.append(f"{path}:1: missing trailing newline")
+        elif text.endswith("\n\n"):
+            errors.append(f"{path}:1: extra blank line at EOF")
         continue
 
     # .blood and .sh files

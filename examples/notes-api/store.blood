@@ -46,25 +46,3 @@ pub layer NotesStore.Memory(state: std.sync.Shared<std.sync.Mutex<NotesState>>):
         }
     }
 }
-
-/// Middleware step called by `generated_wrappers.blood`.
-pub fn mw_log_route(mut ctx: vein.core.Context, req_method: str, req_path: str) needs { std.Log } fails { vein.core.Error } {
-    if req_path.is_empty() {
-        fail vein.core.invalid_input("empty_path", "request path must not be empty")
-    }
-    std.Log.debug("mw.enter", [
-        std.log.Field.Str("request_id", ctx.request_id),
-        std.log.Field.Str("method", req_method),
-        std.log.Field.Str("path", req_path),
-    ])
-}
-
-/// Middleware step proving optional bearer principal extraction in generated wrappers.
-pub fn mw_tag_principal(mut ctx: vein.core.Context, _req_method: str, _req_path: str) fails { vein.core.Error } {
-    if ctx.request_id.is_empty() {
-        fail vein.core.invalid_input("missing_request_id", "request_id must not be empty")
-    }
-    if ctx.principal.is_none() {
-        ctx.principal = .Some(vein.core.Principal { subject: "anonymous", scopes: ["notes:read", "notes:write"] })
-    }
-}

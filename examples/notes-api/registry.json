@@ -1,1 +1,301 @@
-{"service_name":"notes-api","version":"0.1.0","types":[{"name":"HealthOutput","doc":"","kind":"output_object","fields":[{"name":"status","type":{"form":"scalar","scalar":"str","non_null":true,"sdl":"String!"},"doc":""}]},{"name":"Note","doc":"Stored note resource","kind":"output_object","fields":[{"name":"id","type":{"form":"scalar","scalar":"id","non_null":true,"sdl":"ID!"},"doc":"","entity_key":{"type_name":"Note","key_field":"id"}},{"name":"title","type":{"form":"scalar","scalar":"str","non_null":true,"sdl":"String!"},"doc":""},{"name":"body","type":{"form":"scalar","scalar":"str","non_null":true,"sdl":"String!"},"doc":""}]},{"name":"NoteListOutput","doc":"","kind":"output_object","fields":[{"name":"notes","type":{"form":"list","item_non_null":true,"list_non_null":true,"item":{"form":"named","name":"Note","non_null":true,"sdl":"Note!"}},"doc":""}]},{"name":"CreateNoteInput","doc":"","kind":"input_object","fields":[{"name":"title","type":{"form":"scalar","scalar":"str","non_null":true,"sdl":"String!"},"doc":""},{"name":"body","type":{"form":"scalar","scalar":"str","non_null":true,"sdl":"String!"},"doc":""}]},{"name":"SearchNotesInput","doc":"","kind":"input_object","fields":[{"name":"q","type":{"form":"scalar","scalar":"str","non_null":true,"sdl":"String!"},"doc":""}]}],"ops":[{"name":"health","kind":"query","doc":"Liveness probe","output_type":"HealthOutput","cost_weight":1,"idempotent":true,"error_mode":"whole_response","needs_tags":[],"http":{"method":"GET","path":"/healthz","lane":"inline","max_body":1048576,"accepted_media_types":["application/json"],"middleware_group":"public","is_probe":true,"compat_post_fallback":false,"supports_equivalent_uri":false,"supports_snapshot_uri":false,"sunset":""}},{"name":"list_notes","kind":"query","doc":"List all notes","output_type":"NoteListOutput","cost_weight":1,"idempotent":true,"error_mode":"whole_response","needs_tags":[],"http":{"method":"GET","path":"/notes","lane":"worker","max_body":1048576,"accepted_media_types":["application/json"],"middleware_group":"notes","is_probe":false,"compat_post_fallback":false,"supports_equivalent_uri":false,"supports_snapshot_uri":false,"sunset":""}},{"name":"create_note","kind":"mutation","doc":"Create a new note","input_type":"CreateNoteInput","output_type":"Note","cost_weight":1,"idempotent":false,"error_mode":"whole_response","needs_tags":[],"http":{"method":"POST","path":"/notes","lane":"worker","max_body":1048576,"accepted_media_types":["application/json"],"middleware_group":"notes","is_probe":false,"compat_post_fallback":false,"supports_equivalent_uri":false,"supports_snapshot_uri":false,"sunset":""}},{"name":"search_notes","kind":"query","doc":"Search notes via RFC 10008 HTTP QUERY","input_type":"SearchNotesInput","output_type":"NoteListOutput","cost_weight":5,"idempotent":true,"error_mode":"whole_response","needs_tags":[],"http":{"method":"QUERY","path":"/notes/search","lane":"worker","max_body":1048576,"accepted_media_types":["application/json"],"middleware_group":"notes","is_probe":false,"compat_post_fallback":true,"supports_equivalent_uri":true,"supports_snapshot_uri":true,"sunset":"Wed, 01 Dec 2027 00:00:00 GMT"}}]}
+{
+  "service_name": "notes-api",
+  "version": "0.1.0",
+  "types": [
+    {
+      "name": "HealthOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "status",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Note",
+      "doc": "Stored note resource",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "id",
+              "kind": {
+                "Scalar": {
+                  "kind": "Id",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": {
+                "type_name": "Note",
+                "key_field": "id"
+              }
+            },
+            {
+              "name": "title",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": null
+            },
+            {
+              "name": "body",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "NoteListOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "notes",
+              "kind": {
+                "List": {
+                  "item": {
+                    "Named": {
+                      "name": "Note",
+                      "non_null": true
+                    }
+                  },
+                  "item_non_null": true,
+                  "list_non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "CreateNoteInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "title",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": null
+            },
+            {
+              "name": "body",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "SearchNotesInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "q",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null,
+              "args": [],
+              "entity_key": null
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ops": [
+    {
+      "name": "health",
+      "kind": "Query",
+      "doc": "Liveness probe",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "cost_weight": 1,
+      "idempotent": true,
+      "error_mode": "WholeResponse",
+      "http": {
+        "method": "GET",
+        "path": "/healthz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "supports_equivalent_uri": false,
+        "supports_snapshot_uri": false,
+        "sunset": ""
+      },
+      "needs_tags": []
+    },
+    {
+      "name": "ready",
+      "kind": "Query",
+      "doc": "Readiness probe wired to ServerLifecycle",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "cost_weight": 1,
+      "idempotent": true,
+      "error_mode": "WholeResponse",
+      "http": {
+        "method": "GET",
+        "path": "/readyz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "supports_equivalent_uri": false,
+        "supports_snapshot_uri": false,
+        "sunset": ""
+      },
+      "needs_tags": []
+    },
+    {
+      "name": "list_notes",
+      "kind": "Query",
+      "doc": "List all notes",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "NoteListOutput",
+      "cost_weight": 1,
+      "idempotent": true,
+      "error_mode": "WholeResponse",
+      "http": {
+        "method": "GET",
+        "path": "/notes",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "supports_equivalent_uri": false,
+        "supports_snapshot_uri": false,
+        "sunset": ""
+      },
+      "needs_tags": []
+    },
+    {
+      "name": "create_note",
+      "kind": "Mutation",
+      "doc": "Create a new note",
+      "deprecated": null,
+      "input_type": "CreateNoteInput",
+      "output_type": "Note",
+      "cost_weight": 1,
+      "idempotent": false,
+      "error_mode": "WholeResponse",
+      "http": {
+        "method": "POST",
+        "path": "/notes",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "supports_equivalent_uri": false,
+        "supports_snapshot_uri": false,
+        "sunset": ""
+      },
+      "needs_tags": []
+    },
+    {
+      "name": "search_notes",
+      "kind": "Query",
+      "doc": "Search notes via RFC 10008 HTTP QUERY",
+      "deprecated": null,
+      "input_type": "SearchNotesInput",
+      "output_type": "NoteListOutput",
+      "cost_weight": 5,
+      "idempotent": true,
+      "error_mode": "WholeResponse",
+      "http": {
+        "method": "QUERY",
+        "path": "/notes/search",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "is_probe": false,
+        "compat_post_fallback": true,
+        "supports_equivalent_uri": true,
+        "supports_snapshot_uri": true,
+        "sunset": "Wed, 01 Dec 2027 00:00:00 GMT"
+      },
+      "needs_tags": []
+    }
+  ]
+}

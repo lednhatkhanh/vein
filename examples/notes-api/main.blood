@@ -28,7 +28,9 @@ priv fn write_stdout_exit(text: str) -> u8 needs { std.sys.Stdio } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+priv fn noop_ready(_h: http.ServerHandle) {}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
     let args = std.os.args()
     if has_arg(args.view_of(), "--export-registry") {
         return write_stdout_exit(vein.core.describe_json(notes_registry()))
@@ -45,17 +47,18 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.
     }
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     let handle_state = std.sync.Shared.new_mutex<vein.http.HandleMapState>(vein.http.new_handle_map_state(sip_key, 1024u64))
-    let log_lock = std.sync.Shared.new_mutex<u64>(0u64)
+    let sink_state = vein.log.new_sink_state()
     let tracer_state = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 101u64))
-    let id_state = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(202u64))
-    let collector = vein.trace.MemoryCollector.new()
+    // Bounded SharedBatchProcessor prevents unbounded RAM growth (no MemoryCollector in prod).
+    let processor = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("notes-api"))
+    let proc_layer = processor.share()
     let query_cache = match try vein.http.QueryCache.new(sip_key, 512u64, 30_000_000_000u64) {
         .Ok(qc) => qc,
         .Err(_) => {
-            collector.release()
-            std.sync.Shared.release_mutex(move id_state)
+            proc_layer.release()
+            processor.release()
             std.sync.Shared.release_mutex(move tracer_state)
-            std.sync.Shared.release_mutex(move log_lock)
+            std.sync.Shared.release_mutex(move sink_state)
             std.sync.Shared.release_mutex(move handle_state)
             std.sync.Shared.release_mutex(move notes_state)
             std.sys.Stdio.eprintln("notes-api: failed to initialize QueryCache")
@@ -85,29 +88,36 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.
         min_level: filter_spec.default_level,
     }
 
+    let lc = vein.http.LifecycleHandle.new()
+    let lc_layer = lc.share()
     let rc: u8 = provide {
         std.tasks.PoolTasks,
-        vein.log.Sink(log_cfg, log_lock),
+        vein.log.Sink(log_cfg, sink_state),
         vein.log.Redactor(vein.log.RedactConfig {}),
         log.Filter.By(filter_spec),
-        vein.trace.Tracer.Memory(collector, tracer_state, id_state),
+        vein.trace.Tracer.Batch(proc_layer, tracer_state),
+        vein.http.ServerLifecycle.Live(lc_layer),
         NotesStore.Memory(notes_state),
         vein.http.QueryHandleStore.Memory(handle_state),
         Enricher.Noop,
         NotesDispatcher(query_cache),
+        RequestGuard,
     } {
         match find_arg_val(args.view_of(), "--unix") {
-            .Some(sock_path) => vein.http.serve_unix_on_signals(sock_path, serve_cfg),
-            .None => vein.http.serve_tcp_on_signals(serve_cfg),
+            .Some(sock_path) => vein.http.serve_unix_with_lifecycle(sock_path, serve_cfg, lc, noop_ready, { => let _ = processor.shutdown() }),
+            .None => vein.http.serve_tcp_with_lifecycle(serve_cfg, lc, noop_ready, { => let _ = processor.shutdown() }),
         }
     }
 
+    lc_layer.release()
+    lc.release()
+
     query_cache.close()
     query_cache.release()
-    collector.release()
-    std.sync.Shared.release_mutex(move id_state)
+    proc_layer.release()
+    processor.release()
     std.sync.Shared.release_mutex(move tracer_state)
-    std.sync.Shared.release_mutex(move log_lock)
+    std.sync.Shared.release_mutex(move sink_state)
     std.sync.Shared.release_mutex(move handle_state)
     std.sync.Shared.release_mutex(move notes_state)
     rc

@@ -5,7 +5,7 @@ priv fn release_query_cache(move qc: vein.http.QueryCache) {
     qc.release()
 }
 
-test "notes-api end-to-end: QUERY RFC 10008, QueryCache, Location/Content-Location, POST fallback, trace chain, OpenAPI" {
+test "notes-api end-to-end: QUERY RFC 10008, QueryCache, CSPRNG handles, 304 ETag, POST fallback, trace chain, OpenAPI" {
     let sip_key = std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     defer std.sync.Shared.release_mutex(move notes_state)
@@ -29,21 +29,24 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, Location/Content-Locati
         cors_origins: ["https://app.example"],
     }
 
-    let h = vein.test.Harness.new(vein.test.HarnessConfig { server: opts })
+    let h = vein.test.Harness.new(vein.test.HarnessConfig { server: opts, ready: true })
     defer h.close()
 
     provide {
         std.sys.Clock.Test,
+        std.sys.Random.Fixed,
         vein.test.Harness.Runtime(h),
         http.Client.Stub(stub_cfg),
         NotesStore.Memory(notes_state),
         vein.http.QueryHandleStore.Memory(handle_state),
         Enricher.Http("http://enrich.local/enrich"),
         NotesDispatcher(qc),
+        RequestGuard,
     } {
         vein.test.with_app(h) { app =>
-            // 1. Health probe (Inline, demoted to Debug)
+            // 1. Health & readiness probes (Inline, demoted to Debug)
             let h_res = app.get("/healthz")
+            let r_res = app.get("/readyz")
             let h_recs = h.drain_logs()
             let _ = h.drain_spans()
 
@@ -88,8 +91,11 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, Location/Content-Locati
             let outbound = http.ClientStubCtrl.requests()
 
             vein.test.expect_status(h_res, 200u16)?
-            assert h_recs.len() == 1u64
+            vein.test.expect_header(h_res, "x-content-type-options", "nosniff")?
+            vein.test.expect_status(r_res, 200u16)?
+            assert h_recs.len() == 2u64
             assert h_recs[0].level == .Debug
+            assert h_recs[1].level == .Debug
             vein.test.expect_status(c_res, 201u16)?
             vein.test.expect_problem(bad_missing_ct, 400u16, "missing_content_type")?
             vein.test.expect_problem(bad_415, 415u16, "unsupported_media_type")?
@@ -103,16 +109,36 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, Location/Content-Locati
             }
 
             vein.test.expect_status(q_res, 200u16)?
+            vein.test.expect_header(q_res, "x-content-type-options", "nosniff")?
             vein.test.expect_private_cache(q_res)?
             vein.test.expect_redacted(q_recs.view_of(), "top-secret-token")?
             vein.test.expect_request_id_chain(q_res, q_recs.view_of(), q_spans.view_of(), "req_notes_e2e")?
             vein.test.expect_span_tree(q_spans.view_of(), "QUERY /notes/search", "notes.store.query")?
+
+            // Verify CSPRNG opaque handle IDs (not deterministic digests).
+            match q_res.header("location") {
+                .Some(loc) => {
+                    let ls = loc.to_owned()
+                    assert ls.starts_with("/notes/queries/qh_")
+                    assert !ls.contains("qh_eq_")
+                },
+                .None => fail vein.test.Failure { message: "missing Location header" },
+            }
 
             let follow = app.expect_location_roundtrip(q_res)?
             let follow_body = try { follow.body_text()? } catch {
                 std.Malformed { .. } => fail vein.test.Failure { message: "Location companion GET body is not valid UTF-8" },
             }
             assert follow_body.contains("Hello Vein")
+
+            // Companion GET supports ETag / If-None-Match -> 304 Not Modified.
+            match (q_res.header("location"), follow.header("etag")) {
+                (.Some(loc), .Some(tag)) => {
+                    let not_mod = app.call(http.TestReq.get(loc.to_owned()).header("If-None-Match", tag.to_owned()))
+                    vein.test.expect_status(not_mod, 304u16)?
+                },
+                _ => fail vein.test.Failure { message: "missing Location or ETag header" },
+            }
 
             // Check Content-Location snapshot URI
             match q_res.header("content-location") {
@@ -136,15 +162,21 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, Location/Content-Locati
             assert out_tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-")
             assert outbound[0].headers.get("baggage") == .Some("tenant=acme")
 
-            // OpenAPI 3.2 pure library validation
+            // Non-tautological OpenAPI 3.2 verification: full component schemas & error responses.
             let reg = notes_registry()
             let oa32 = vein.http.openapi(reg)
-            assert vein.http.check_openapi(reg, oa32)
+            assert oa32.ends_with("\n")
+            assert oa32.contains("\"title\"")
+            assert oa32.contains("\"CreateNoteInput\"")
+            assert oa32.contains("\"/readyz\"")
+            assert oa32.contains("\"415\"")
+            assert oa32.contains("\"422\"")
+            assert oa32.contains("\"500\"")
         }?
     }
 }
 
-test "notes-api validates payloads, lists notes, handles missing query handles, and respects no-transform" {
+test "notes-api validates payloads, reports 503 when draining, percent-encodes Enricher URLs, and respects no-transform" {
     let sip_key = std.crypto.SipKey.from_bytes([9u8, 8, 7, 6, 5, 4, 3, 2, 1, 10, 11, 12, 13, 14, 15, 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     defer std.sync.Shared.release_mutex(move notes_state)
@@ -155,18 +187,27 @@ test "notes-api validates payloads, lists notes, handles missing query handles, 
     let qc_stats = qc.share()
     defer qc_stats.release()
 
-    let h = vein.test.Harness.new(vein.test.HarnessConfig {})
+    let stub_cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Prefix { prefix: "/enrich" }, 200u16, "ok"))
+
+    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: false })
     defer h.close()
 
     provide {
         std.sys.Clock.Test,
+        std.sys.Random.Fixed,
         vein.test.Harness.Runtime(h),
+        http.Client.Stub(stub_cfg),
         NotesStore.Memory(notes_state),
         vein.http.QueryHandleStore.Memory(handle_state),
-        Enricher.Noop,
+        Enricher.Http("http://enrich.local/enrich"),
         NotesDispatcher(qc),
+        RequestGuard,
     } {
         vein.test.with_app(h) { app =>
+            let draining = app.get("/readyz")
+            vein.test.expect_status(draining, 503u16)?
+
             let empty_title = app.post_json("/notes", "{\"title\":\"   \",\"body\":\"x\"}")
             vein.test.expect_problem(empty_title, 422u16, "empty_title")?
 
@@ -196,6 +237,13 @@ test "notes-api validates payloads, lists notes, handles missing query handles, 
             )
             vein.test.expect_status(q2, 200u16)?
             assert qc_stats.stats().hits_fresh == hits_before
+
+            // Special query characters must be RFC 3986 percent-encoded before outbound HTTP call.
+            let q_enc = app.query_json("/notes/search", "{\"q\":\"vein&admin=1 a\"}")
+            vein.test.expect_status(q_enc, 200u16)?
+            let outbound = http.ClientStubCtrl.requests()
+            let last = outbound[outbound.len() - 1u64]
+            assert last.url.contains("q=vein%26admin%3D1%20a")
         }?
     }
 }

@@ -109,3 +109,32 @@ pub fn matches_if_none_match(req: http.Request, etag: Option<str>) -> bool {
         _ => false,
     }
 }
+
+priv fn is_rfc3986_unreserved(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z')
+        || (b >= 'a' && b <= 'z')
+        || (b >= '0' && b <= '9')
+        || b == '-'
+        || b == '.'
+        || b == '_'
+        || b == '~'
+}
+
+/// Percent-encodes a URL query component per RFC 3986 (leaving only unreserved bytes literal).
+pub fn percent_encode_query_component(raw: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let bytes = std.bytes.of_str(raw)
+    let bs = bytes.view_of()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if is_rfc3986_unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4u8).to_u64()))
+            out.push_byte(hex.byte((b & 0x0fu8).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}

@@ -189,17 +189,32 @@ test "QueryCache canonicalizes nested JSON, rejects invalid JSON, isolates keys,
     let qc = QueryCache.new(sip_key, 16u64, 60_000_000_000u64)?
     defer qc.release()
     defer qc.close()
-    let k1_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"b\":2, \"a\":[true,null,{\"y\":\"hi\\n\",\"x\":1}]}").view_of(), false)
-    let k2_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\n  \"a\": [true, null, {\"x\": 1, \"y\": \"hi\\n\"}],\n  \"b\": 2\n}").view_of(), false)
-    let k_route = try qc.compute_key(2u32, "application/json", "application/json", std.bytes.of_str("{\"a\":1}").view_of(), false)
-    let k_route1 = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"a\":1}").view_of(), false)
-    let k_bad = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{not json").view_of(), false)
+    let k1_r = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"b\":2, \"a\":[true,null,{\"y\":\"hi\\n\",\"x\":1}]}").view_of(), false)
+    let k2_r = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\n  \"a\": [true, null, {\"x\": 1, \"y\": \"hi\\n\"}],\n  \"b\": 2\n}").view_of(), false)
+    let k_other_scope_r = try qc.compute_key(1u32, "tenant_b", "application/json", "application/json", std.bytes.of_str("{\"b\":2, \"a\":[true,null,{\"y\":\"hi\\n\",\"x\":1}]}").view_of(), false)
+    let k_route = try qc.compute_key(2u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"a\":1}").view_of(), false)
+    let k_route1 = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"a\":1}").view_of(), false)
+    let k_bad = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{not json").view_of(), false)
     assert k_bad.is_err()
-    let k_raw1_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"b\":2,\"a\":1}").view_of(), true)
-    let k_raw2_r = try qc.compute_key(1u32, "application/json", "application/json", std.bytes.of_str("{\"a\":1,\"b\":2}").view_of(), true)
-    match (k1_r, k2_r, k_route, k_route1, k_raw1_r, k_raw2_r) {
-        (.Ok(k1), .Ok(k2), .Ok(kr), .Ok(kr1), .Ok(k_raw1), .Ok(k_raw2)) => {
+    let k_trailing = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"a\":1} {\"evil\":2}").view_of(), false)
+    assert k_trailing.is_err()
+    let k_dup = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"a\":1,\"a\":2}").view_of(), false)
+    assert k_dup.is_err()
+    let deep_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..140 {
+        deep_buf.push_byte('[')
+    }
+    for _ in 0..140 {
+        deep_buf.push_byte(']')
+    }
+    let k_deep = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", deep_buf.view_of(), false)
+    assert k_deep.is_err()
+    let k_raw1_r = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"b\":2,\"a\":1}").view_of(), true)
+    let k_raw2_r = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"a\":1,\"b\":2}").view_of(), true)
+    match (k1_r, k2_r, k_other_scope_r, k_route, k_route1, k_raw1_r, k_raw2_r) {
+        (.Ok(k1), .Ok(k2), .Ok(ks), .Ok(kr), .Ok(kr1), .Ok(k_raw1), .Ok(k_raw2)) => {
             assert k1 == k2
+            assert k1 != ks
             assert kr != kr1
             assert k_raw1 != k_raw2
             let v1 = try qc.get_or_load(k1, 100u64) { _ck =>
@@ -296,14 +311,17 @@ test "OpenAPI 3.2 exporter groups shared paths without duplicate keys and emits 
     })
     let s32 = openapi(reg)
     assert check_openapi(reg, s32)
-    assert s32.contains("\"openapi\":\"3.2.0\"")
+    assert s32.ends_with("\n")
+    assert s32.contains("\"openapi\": \"3.2.0\"")
     assert s32.contains("\"query\":")
     assert s32.contains("\"Accept-Query\"")
     assert s32.contains("\"Location\"")
     assert s32.contains("\"Content-Location\"")
     assert s32.contains("\"post\":")
-    assert s32.contains("\"deprecated\":true")
-    assert s32.contains("\"enum\":[\"MEMO\",\"TASK\"]")
+    assert s32.contains("\"deprecated\": true")
+    assert s32.contains("\"MEMO\"")
+    assert s32.contains("\"TASK\"")
+    assert s32.contains("\"total\":")
 
     // Verify shared path "/notes" is emitted exactly once with both get and post.
     let first = s32.find("\"/notes\":")?
@@ -313,6 +331,140 @@ test "OpenAPI 3.2 exporter groups shared paths without duplicate keys and emits 
     let notes_path = cur.field("paths")?.field("/notes")?
     assert notes_path.field("get")?.field("operationId")?.as_str()? == "list_notes"
     assert notes_path.field("post")?.field("operationId")?.as_str()? == "create_note"
+}
+
+test "percent_encode_query_component encodes reserved chars per RFC 3986" {
+    assert percent_encode_query_component("plain-1.2_~") == "plain-1.2_~"
+    assert percent_encode_query_component("a b&admin=1/c?d#e") == "a%20b%26admin%3D1%2Fc%3Fd%23e"
+}
+
+test "CompiledRoutes rejects reserved route IDs and computes exact per-path Allow headers" {
+    let bad_id: Vec<RouteSpec> = [
+        RouteSpec { id: FALLBACK_POST_OFFSET, method: .Get, path: "/bad" },
+    ]
+    assert (try CompiledRoutes.compile(bad_id, [], "")).is_err()
+
+    let routes: Vec<RouteSpec> = [
+        RouteSpec { id: 1u32, method: .Get, path: "/ping" },
+        RouteSpec { id: 2u32, method: .Query, path: "/search", compat_post_fallback: true },
+    ]
+    let compiled = CompiledRoutes.compile(routes, [], "")?
+    match compiled.find_path("/ping") {
+        .Some(pd) => {
+            assert pd.allow_header == "GET, HEAD, OPTIONS"
+            assert !pd.allow_header.contains("QUERY")
+        },
+        .None => assert false,
+    }
+    match compiled.find_path("/search") {
+        .Some(pd) => {
+            assert pd.allow_header == "POST, OPTIONS, QUERY"
+            assert !pd.allow_header.contains("DELETE")
+            assert pd.accept_query.len() == 1u64
+        },
+        .None => assert false,
+    }
+}
+
+test "built-in graceful shutdown works deterministically with Signals.Test on TCP and cleans up Unix sockets" {
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 21u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(22u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let shutdown_called = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move shutdown_called)
+    let shutdown_hook_flag = shutdown_called.share()
+    defer std.sync.Shared.release_atomic(move shutdown_hook_flag)
+
+    // 1. TCP ephemeral port + serve_tcp_with_hooks + programmatic shutdown + on_shutdown hook.
+    let cfg = ServeConfig { port: 0u16, workers: 1u64, max_in_flight: 8u64, drain_ms: 100u64, pre_stop_ms: 0u64 }
+    let rc_tcp = provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        AdapterTestDispatcher,
+    } {
+        serve_tcp_with_hooks(
+            cfg,
+            { h => h.shutdown() },
+            { => std.sync.Shared.with(shutdown_hook_flag) { f => f.store(true, .Release) } },
+        )
+    }
+    assert rc_tcp == 0u8
+    assert std.sync.Shared.with(shutdown_called) { f => f.load(.Acquire) }
+
+    // 1b. Deterministic SIGTERM delivery via std.sys.Signals.Test + BoundServer.run_on_signals (zero sleep).
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Test,
+        std.Log.Null,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        AdapterTestDispatcher,
+        AdapterExchange(ServerOptions {}),
+        http.Ticker.None,
+        http.PipeLane.None,
+        http.SseHub.None,
+        http.WorkerLane.None,
+    } {
+        let sig = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+        defer std.sys.Signals.close(move sig)?
+        assert std.sys.Signals.Test.is_watching(std.sys.Signal.Term)
+        let (srv, h) = http.BoundServer.bind(http.ServerConfig { addr: http.LOOPBACK, port: 0u16, drain_ms: 100u64 })?
+        defer h.release()
+        std.sys.Signals.Test.inject(.Term)
+        srv.run_on_signals(sig)?
+        assert h.is_done()
+    }
+
+    // 2. Unix socket under /tmp + programmatic shutdown + .sock exit cleanup + non-socket protection.
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "vs")?
+        defer tmp.close()?
+        let sock_path = std.path.join(tmp.path(), "s.sock")
+        let regular_file = std.path.join(tmp.path(), "keep.txt")
+        std.sys.write_text(regular_file, "do not delete")?
+        assert cleanup_unix_socket(regular_file, false).is_err()
+        assert std.sys.Fs.exists(regular_file)?
+
+        let unix_shutdown_called = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move unix_shutdown_called)
+        let unix_hook_flag = unix_shutdown_called.share()
+        defer std.sync.Shared.release_atomic(move unix_hook_flag)
+
+        let rc_unix = provide {
+            std.sys.Stdio.Capture,
+            std.sys.Signals.Test,
+            std.tasks.PoolTasks,
+            std.Log.Null,
+            vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+            AdapterTestDispatcher,
+        } {
+            serve_unix_with_hooks(
+                sock_path,
+                cfg,
+                { h => h.shutdown() },
+                { => std.sync.Shared.with(unix_hook_flag) { f => f.store(true, .Release) } },
+            )
+        }
+        assert rc_unix == 0u8
+        assert std.sync.Shared.with(unix_shutdown_called) { f => f.load(.Acquire) }
+        assert !std.sys.Fs.exists(sock_path)?
+    }
 }
 
 priv layer AdapterTestDispatcher: Dispatcher {
@@ -398,12 +550,24 @@ test "AdapterExchange enforces check_head, RouteConflict, CORS preflight, Always
         AdapterExchange(opts),
     } {
         let srv = http.TestServer.new()?
-        let bad_head = srv.call(http.TestReq.new(.Query, "/search").header("Content-Type", "text/plain").body_text("x"))
+        let bad_head = srv.call(
+            http.TestReq.new(.Query, "/search")
+                .header("Content-Type", "text/plain")
+                .header("X-Request-Id", "caller_should_be_ignored")
+                .body_text("x"),
+        )
         assert bad_head.status == 415u16
         match bad_head.header("x-request-id") {
-            .Some(rid) => assert rid.to_owned().starts_with("req_"),
+            .Some(rid) => {
+                assert rid.to_owned().starts_with("req_")
+                assert rid.to_owned() != "caller_should_be_ignored"
+            },
             .None => assert false,
         }
+        assert bad_head.header("traceparent").is_some()
+        let head_spans = collector.drain()
+        assert head_spans.len() == 1u64
+        assert head_spans[0].name == "QUERY /search"
 
         let r_forced = srv.call(http.TestReq.get("/ping").header("X-Request-Id", "caller_id"))
         assert r_forced.status == 200u16
@@ -424,5 +588,173 @@ test "AdapterExchange enforces check_head, RouteConflict, CORS preflight, Always
             .Some(m) => assert m.to_owned().contains("QUERY"),
             .None => assert false,
         }
+
+        let r_disc_ping = srv.call(http.TestReq.options("/ping"))
+        assert r_disc_ping.status == 204u16
+        match r_disc_ping.header("allow") {
+            .Some(a) => {
+                assert a.to_owned() == "GET, HEAD, OPTIONS"
+                assert !a.to_owned().contains("QUERY")
+            },
+            .None => assert false,
+        }
     }
+}
+
+priv layer GuardTestDispatcher: Dispatcher {
+    fn routes() -> Vec<RouteSpec> {
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/inline", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Get, path: "/worker", lane: .Worker, body_plan: .Worker {} },
+            RouteSpec { id: 3u32, method: .Get, path: "/secret", lane: .Worker, body_plan: .Worker {} },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            1u32 => http.Response.ok("inline"),
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            2u32 => http.Response.ok("worker"),
+            3u32 => http.Response.ok("secret"),
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}
+
+priv layer TestGuardWrapper: Dispatcher needs { Dispatcher } {
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        let res = Dispatcher.dispatch_inline(route_id, mut ctx, mut req)?
+        res.with_header("X-Content-Type-Options", "nosniff")
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        if route_id == 3u32 {
+            fail vein.core.unauthenticated("missing token")
+        }
+        let res = Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
+        res.with_header("X-Content-Type-Options", "nosniff")
+    }
+    ..
+}
+
+test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps short-circuit errors to Problem Details" {
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 11u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(12u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let ring = log.Ring.Buffer.new(16u64)
+    defer ring.close()
+
+    let opts = ServerOptions { problem_policy: .Redact }
+    let compiled = CompiledRoutes.compile(
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/inline", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Get, path: "/worker", lane: .Worker, body_plan: .Worker {} },
+            RouteSpec { id: 3u32, method: .Get, path: "/secret", lane: .Worker, body_plan: .Worker {} },
+        ],
+        opts.cors_origins,
+        opts.cors_allow_headers,
+    )?
+
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        log.Ring(ring),
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        GuardTestDispatcher,
+        TestGuardWrapper,
+        AdapterExchangeCompiled(opts, compiled),
+    } {
+        // Inline lane through AdapterExchangeCompiled.
+        let srv = http.TestServer.new()?
+        let r_inline = srv.call(http.TestReq.get("/inline").header("X-Request-Id", "req_wrap_inline"))
+        assert r_inline.status == 200u16
+        assert r_inline.header("x-content-type-options") == .Some("nosniff")
+        assert r_inline.header("x-request-id") == .Some("req_wrap_inline")
+
+        // Worker lane ok + short-circuit through execute_request_compiled (matching WorkerHandler).
+        let raw_ok = http.TestReq.get("/worker").header("X-Request-Id", "req_wrap_worker").to_http1_bytes()?
+        let head_ok = http.parse_head(raw_ok.view_of(), raw_ok.len())?
+        let rx_ok: std.bytes.Bytes = std.bytes.Bytes.new()
+        rx_ok.push_bytes(raw_ok.view_of())
+        let req_ok = http.Request.from_wire(http.WireRequest { head: head_ok, body: std.bytes.Span { off: raw_ok.len().to_u32(), len: 0u32 } }, move rx_ok)
+        let meta_ok = http.RequestMeta {
+            request_id: 1u64,
+            start_ns: 0u64,
+            conn_id: http.ConnId { slot: 0u32, gen: 1u32 },
+            route_id: 2u32,
+            match_status: 200u16,
+            body_plan: .Worker {},
+            trace: .None,
+            cancelled: false,
+        }
+        let out_ok = execute_request_compiled(meta_ok, mut req_ok, opts, compiled, true)
+        match out_ok {
+            .Reply(res) => {
+                assert res.status == 200u16
+                assert res.headers.contains("X-Content-Type-Options: nosniff")
+                assert res.headers.contains("X-Request-Id: req_wrap_worker")
+            },
+            _ => assert false,
+        }
+
+        let raw_401 = http.TestReq.get("/secret").header("X-Request-Id", "req_wrap_401").to_http1_bytes()?
+        let head_401 = http.parse_head(raw_401.view_of(), raw_401.len())?
+        let rx_401: std.bytes.Bytes = std.bytes.Bytes.new()
+        rx_401.push_bytes(raw_401.view_of())
+        let req_401 = http.Request.from_wire(http.WireRequest { head: head_401, body: std.bytes.Span { off: raw_401.len().to_u32(), len: 0u32 } }, move rx_401)
+        let meta_401 = http.RequestMeta {
+            request_id: 2u64,
+            start_ns: 0u64,
+            conn_id: http.ConnId { slot: 0u32, gen: 1u32 },
+            route_id: 3u32,
+            match_status: 200u16,
+            body_plan: .Worker {},
+            trace: .None,
+            cancelled: false,
+        }
+        let out_401 = execute_request_compiled(meta_401, mut req_401, opts, compiled, true)
+        match out_401 {
+            .Reply(res) => {
+                assert res.status == 401u16
+                assert res.content_type.contains("application/problem+json")
+                assert res.headers.contains("X-Request-Id: req_wrap_401")
+                match res.body {
+                    .Text(body) => {
+                        assert body.contains("unauthenticated")
+                        assert body.contains("req_wrap_401")
+                    },
+                    _ => assert false,
+                }
+            },
+            _ => assert false,
+        }
+    }
+
+    let recs = ring.drain()
+    assert recs.len() == 3u64
+    let saw_401_rid: bool = false
+    for i in 0..recs.len() {
+        if recs[i].target == "vein.access" && recs[i].msg == "request" {
+            for j in 0..recs[i].fields.len() {
+                if recs[i].fields[j].key == "request_id" {
+                    match recs[i].fields[j].value {
+                        .Str(v) if v == "req_wrap_401" => saw_401_rid = true,
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
+    assert saw_401_rid
 }

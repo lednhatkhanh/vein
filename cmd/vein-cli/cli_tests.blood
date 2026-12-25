@@ -1,5 +1,40 @@
 namespace vein.cli
 
+priv fn make_sample_registry() -> vein.core.Registry {
+    let reg = vein.core.Registry.new("demo", "0.1.0")
+    reg.add_type(vein.core.TypeDef {
+        name: "Out",
+        kind: .OutputObject { fields: [vein.core.FieldDef { name: "ok", kind: vein.core.scalar_ref(.Bool, true) }] },
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "list",
+        kind: .Query,
+        output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes", lane: .Worker }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "create",
+        kind: .Mutation,
+        output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/notes", lane: .Worker }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "search",
+        kind: .Query,
+        output_type: "Out",
+        http: .Some(vein.core.HttpBinding {
+            method: "QUERY",
+            path: "/search",
+            lane: .Worker,
+            compat_post_fallback: true,
+            supports_equivalent_uri: true,
+            supports_snapshot_uri: true,
+            sunset: "2027-12-01",
+        }),
+    })
+    reg
+}
+
 test "vein guide, db stub, and completion under Stdio.Capture" {
     provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         let rc_guide = run_cli(["guide", "http-query", "--json"])
@@ -7,6 +42,13 @@ test "vein guide, db stub, and completion under Stdio.Capture" {
         let out_guide = std.sys.Stdio.Capture.stdout_text()?
         assert out_guide.contains("\"schema_version\":1")
         assert out_guide.contains("RFC 10008")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let rc_mw = run_cli(["guide", "middleware", "--json"])
+        assert rc_mw == EXIT_OK
+        let out_mw = std.sys.Stdio.Capture.stdout_text()?
+        assert out_mw.contains("vein.http.Dispatcher")
+        assert !out_mw.contains("ResponseTransform")
         std.sys.Stdio.Capture.clear_stdout()
 
         let rc_db = run_cli(["db", "--json"])
@@ -18,11 +60,12 @@ test "vein guide, db stub, and completion under Stdio.Capture" {
         let rc_comp = run_cli(["completion", "zsh"])
         assert rc_comp == EXIT_OK
         let out_comp = std.sys.Stdio.Capture.stdout_text()?
-        assert out_comp.len() > 0u64
+        assert out_comp.contains("--strict")
+        assert out_comp.contains("--registry-json")
     }
 }
 
-test "vein new dry-run, write, and overwrite refusal (exit 3)" {
+test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" {
     provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         let rc_dry = run_cli(["new", "demo-app", "--dir", "/ws/demo", "--dry-run", "--json"])
         assert rc_dry == EXIT_OK
@@ -33,6 +76,10 @@ test "vein new dry-run, write, and overwrite refusal (exit 3)" {
         assert rc_new == EXIT_OK
         assert std.sys.Fs.exists("/ws/demo/package.blood")?
         assert std.sys.Fs.exists("/ws/demo/blood-lint.json")?
+        assert std.sys.Fs.exists("/ws/demo/app_tests.blood")?
+        let main_src = std.sys.Fs.read_text("/ws/demo/main.blood")?
+        assert main_src.contains("ServerLifecycle.is_ready()")
+        assert main_src.contains("serve_tcp_with_lifecycle")
         std.sys.Stdio.Capture.clear_stdout()
 
         let rc_refuse = run_cli(["new", "demo-app", "--dir", "/ws/demo", "--json"])
@@ -40,27 +87,19 @@ test "vein new dry-run, write, and overwrite refusal (exit 3)" {
     }
 }
 
-test "vein gen, openapi 3.2, map, and --check drift detection (exit 2)" {
+test "vein single-source openapi 3.2, map, and --check drift detection (exit 2)" {
     provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         std.sys.Fs.make_dir_all("/ws")?
-        let manifest = "{\"namespace\":\"demo\",\"groups\":[{\"name\":\"authed\",\"needs\":[\"Store\"],\"steps\":[\"mw_auth\"]}]}"
-        std.sys.write_text("/ws/routes.vein.json", manifest)?
-        let rc_gen = run_cli(["gen", "--manifest", "/ws/routes.vein.json", "--out", "/ws/gen.blood", "--json"])
-        assert rc_gen == EXIT_OK
-        let rc_chk_ok = run_cli(["gen", "--manifest", "/ws/routes.vein.json", "--out", "/ws/gen.blood", "--check", "--json"])
-        assert rc_chk_ok == EXIT_OK
-        std.sys.write_text("/ws/gen.blood", "// drifted")?
-        let rc_chk_bad = run_cli(["gen", "--manifest", "/ws/routes.vein.json", "--out", "/ws/gen.blood", "--check", "--json"])
-        assert rc_chk_bad == EXIT_USAGE_OR_DRIFT
-
-        let reg = "{\"service_name\":\"demo\",\"version\":\"0.1.0\",\"types\":[{\"name\":\"Out\",\"kind\":\"output_object\"}],\"ops\":[{\"name\":\"list\",\"kind\":\"query\",\"output_type\":\"Out\",\"http\":{\"method\":\"GET\",\"path\":\"/notes\",\"lane\":\"worker\"}},{\"name\":\"create\",\"kind\":\"mutation\",\"output_type\":\"Out\",\"http\":{\"method\":\"POST\",\"path\":\"/notes\",\"lane\":\"worker\"}},{\"name\":\"search\",\"kind\":\"query\",\"output_type\":\"Out\",\"http\":{\"method\":\"QUERY\",\"path\":\"/search\",\"lane\":\"worker\",\"compat_post_fallback\":true,\"supports_equivalent_uri\":true,\"supports_snapshot_uri\":true,\"sunset\":\"2027-12-01\"}}]}"
-        std.sys.write_text("/ws/registry.json", reg)?
+        let reg_json = vein.core.describe_json(make_sample_registry())
+        std.sys.write_text("/ws/registry.json", reg_json)?
         let rc_oa32 = run_cli(["openapi", "--registry-json", "/ws/registry.json", "--out", "/ws/oa32.json", "--json"])
         assert rc_oa32 == EXIT_OK
         let oa32 = std.sys.Fs.read_text("/ws/oa32.json")?
-        assert oa32.contains("\"openapi\":\"3.2.0\"")
+        assert oa32.ends_with("\n")
+        assert oa32.contains("\"openapi\": \"3.2.0\"")
         assert oa32.contains("\"query\":")
-        // Verify shared path "/notes" is emitted once with both get and post.
+        assert oa32.contains("\"415\":")
+        assert oa32.contains("\"ok\":")
         let first_notes = oa32.find("\"/notes\":")?
         assert (try oa32.find_from("\"/notes\":", first_notes + 1u64)).is_err()
         let oa_cur = std.json.Cursor.new(std.bytes.of_str(oa32).view_of())
@@ -70,7 +109,7 @@ test "vein gen, openapi 3.2, map, and --check drift detection (exit 2)" {
 
         let rc_oa_chk_ok = run_cli(["openapi", "--registry-json", "/ws/registry.json", "--out", "/ws/oa32.json", "--check", "--json"])
         assert rc_oa_chk_ok == EXIT_OK
-        std.sys.write_text("/ws/oa32.json", "{\"drifted\":true}")?
+        std.sys.write_text("/ws/oa32.json", "{\"drifted\":true}\n")?
         let rc_oa_chk_bad = run_cli(["openapi", "--registry-json", "/ws/registry.json", "--out", "/ws/oa32.json", "--check", "--json"])
         assert rc_oa_chk_bad == EXIT_USAGE_OR_DRIFT
 
@@ -82,15 +121,28 @@ test "vein gen, openapi 3.2, map, and --check drift detection (exit 2)" {
     }
 }
 
-test "vein doctor surgically excludes SipKey/Secret while flagging unaudited crypto and pkg/jwt" {
+test "vein doctor surgically excludes SipKey/Secret while flagging unaudited crypto, blake3, run_tls, multi-line deps, and raw pkg prints" {
     let safe_src = "let k = std.crypto.SipKey.from_bytes(b)\nlet s: std.crypto.Secret<u64> = x\n"
     assert scan_unaudited_crypto("app/main.blood", safe_src, "error").len() == 0u64
 
     let bad_src = "let kp = std.crypto.ed25519_keygen()?\n"
     assert scan_unaudited_crypto("app/main.blood", bad_src, "error").len() == 1u64
 
-    let bad_pkg = "Package { name: \"x\", deps: [Dep { name: \"jwt\", source: .Blood }] }\n"
+    let bad_blake = "let h = std.hash.blake3(bytes)\n"
+    let b_diags = scan_unaudited_crypto("app/main.blood", bad_blake, "error")
+    assert b_diags.len() == 1u64
+    assert b_diags[0].code == "unaudited_blake3"
+
+    let bad_tls = "server.run_tls(tls_cfg)?\n"
+    let t_diags = scan_unaudited_crypto("app/main.blood", bad_tls, "error")
+    assert t_diags.len() == 1u64
+    assert t_diags[0].code == "unaudited_tls"
+
+    let bad_pkg = "Package {\n    name: \"x\"\n    deps: [\n        Dep {\n            name: \"jwt\"\n            source: .Blood\n        }\n    ]\n}\n"
     assert scan_unaudited_crypto("app/package.blood", bad_pkg, "error").len() == 1u64
+
+    let bad_lib = "dbg(x)\nstd.sys.Stdio.write_out(\"hi\")?\n"
+    assert scan_unaudited_crypto("pkg/vein/demo/mod.blood", bad_lib, "error").len() == 2u64
 }
 
 test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto in normal and --strict modes" {
@@ -107,7 +159,6 @@ test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto 
         std.sys.Fs.make_dir_all("/bad")?
         std.sys.write_text("/bad/package.blood", "Package { name: \"bad\", deps: [Dep { name: \"tls\", source: .Blood }] }\n")?
         std.sys.write_text("/bad/main.blood", "let kp = std.crypto.ed25519_keygen()?\n")?
-        // Non-strict emits warnings and exits 0.
         assert run_cli(["doctor", "--root", "/bad", "--json"]) == EXIT_OK
         let warn_out = std.sys.Stdio.Capture.stdout_text()?
         assert warn_out.contains("missing_blood_lint")
@@ -116,19 +167,23 @@ test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto 
         assert warn_out.contains("unaudited_crypto")
         std.sys.Stdio.Capture.clear_stdout()
 
-        // Strict promotes findings to errors and exits 2.
         assert run_cli(["doctor", "--root", "/bad", "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
         let err_out = std.sys.Stdio.Capture.stdout_text()?
         assert err_out.contains("\"ok\":false")
     }
 }
 
-test "vein CLI handles --force, --diff, --dry-run, map filters, and invalid args" {
+test "vein CLI std.cli parsing rejects unknown flags, handles subcommand --help, and escapes JSON envelopes" {
     provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         assert run_cli([]) == EXIT_USAGE_OR_DRIFT
         assert run_cli(["--json"]) == EXIT_USAGE_OR_DRIFT
         assert run_cli(["bogus", "--json"]) == EXIT_USAGE_OR_DRIFT
+        assert run_cli(["doctor", "--stict"]) == EXIT_USAGE_OR_DRIFT
+        assert run_cli(["doctor", "--root"]) == EXIT_USAGE_OR_DRIFT
+        assert run_cli(["doctor", "--root", "--strict"]) == EXIT_USAGE_OR_DRIFT
+        assert run_cli(["doctor", "--help"]) == EXIT_OK
         assert run_cli(["guide", "nope", "--json"]) == EXIT_USAGE_OR_DRIFT
+        assert run_cli(["guide", "bad\"quote", "--json"]) == EXIT_USAGE_OR_DRIFT
         assert run_cli(["completion", "powershell", "--json"]) == EXIT_USAGE_OR_DRIFT
         assert run_cli(["new", "--json"]) == EXIT_USAGE_OR_DRIFT
 
@@ -140,13 +195,15 @@ test "vein CLI handles --force, --diff, --dry-run, map filters, and invalid args
         assert run_cli(["new", "svc", "--dir", "/ws/svc", "--json"]) == EXIT_OK
         assert run_cli(["new", "svc", "--dir", "/ws/svc", "--force", "--json"]) == EXIT_OK
 
-        let manifest = "{\"namespace\":\"d\",\"groups\":[{\"name\":\"g\",\"needs\":[],\"steps\":[]}]}"
-        std.sys.write_text("/ws/r.json", manifest)?
-        assert run_cli(["gen", "--manifest", "/ws/r.json", "--out", "/ws/dry.blood", "--dry-run", "--json"]) == EXIT_OK
-        assert !std.sys.Fs.exists("/ws/dry.blood")?
-
-        let reg = "{\"service_name\":\"d\",\"version\":\"1.0\",\"types\":[],\"ops\":[{\"name\":\"alpha\",\"kind\":\"query\",\"output_type\":\"O\",\"http\":{\"method\":\"GET\",\"path\":\"/a\",\"lane\":\"inline\"}},{\"name\":\"beta\",\"kind\":\"query\",\"output_type\":\"O\"}]}"
-        std.sys.write_text("/ws/reg.json", reg)?
+        let reg = vein.core.Registry.new("d", "1.0")
+        reg.add_op(vein.core.OpDef {
+            name: "alpha",
+            kind: .Query,
+            output_type: "O",
+            http: .Some(vein.core.HttpBinding { method: "GET", path: "/a", lane: .Inline }),
+        })
+        reg.add_op(vein.core.OpDef { name: "beta", kind: .Query, output_type: "O" })
+        std.sys.write_text("/ws/reg.json", vein.core.describe_json(reg))?
         assert run_cli(["openapi", "--registry-json", "/ws/reg.json", "--out", "/ws/dry_oa.json", "--dry-run", "--json"]) == EXIT_OK
         assert !std.sys.Fs.exists("/ws/dry_oa.json")?
 
@@ -158,6 +215,6 @@ test "vein CLI handles --force, --diff, --dry-run, map filters, and invalid args
 
         std.sys.Stdio.Capture.clear_stdout()
         assert run_cli(["map", "--registry-json", "/ws/reg.json", "--json"]) == EXIT_OK
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"service_name\":\"d\"")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"service_name\": \"d\"")
     }
 }

@@ -7,10 +7,11 @@ description: Build, test, inspect, and ship Vein backend services on Blood v0.0.
 
 Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 
-- **Core rules:** Track latest Blood (zero back-compat shims), explicit over implicit (`caps`, route lanes, `BodyPlan`, media types, `needs`/`fails`), zero SQL deps inside `vein.*`.
+- **Core rules:** Track latest Blood (zero back-compat shims, OpenAPI 3.2-only), maximize Blood power (build only what Blood lacks), never trade correctness/security/idioms for speed, explicit over implicit (`caps`, route lanes, `BodyPlan`, media types, `needs`/`fails`), built-in 5-stage graceful shutdown, zero SQL deps inside `vein.*`.
+- **Contributors:** Read `docs/PHILOSOPHY.md` (8-point checklist), `docs/DECISIONS.md` (ADRs), and `ROADMAP.md` (official tracker) before changing framework code.
 - **Fast inner loop:**
   1. `blood test` (or `blood test --engine vm pkg/vein/core`)
-  2. `vein gen --check && vein openapi --check`
+  2. `vein openapi --check`
   3. `blood --json check && blood lint && blood build`
 - **Inspect live signatures:** `blood map --sig 'vein.*'`, `blood show --docs vein.http.openapi`.
 
@@ -18,12 +19,12 @@ Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 
 | Package | Path | Role |
 |---|---|---|
-| `vein.core` | `pkg/vein/core/` | `caps: []` — `SchemaIR`, `Context`, `Error` (13 variants), `ResponseTransform`, `Registry`, `describe_json` |
-| `vein.log` | `pkg/vein/log/` | CRI-safe atomic JSONL (`<= 14 KiB` cap), `Redactor` layer, `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` + `2xx` probe demotion |
-| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, W3C `traceparent`/`tracestate` + allowlisted `baggage`, `in_span`/`in_span_result`, `ClientPropagator`, `MemoryCollector` |
-| `vein.http` | `pkg/vein/http/` | `AdapterExchange` + `shareable AdapterWorker`, RFC 9457 Problem Details, RFC 10008 `QUERY`, `QueryHandleStore`, `QueryCache`, `openapi` (`3.2`), `serve_tcp_on_signals`/`serve_unix_on_signals` |
-| `vein.test` | `pkg/vein/test/` | `Harness`, `Harness.Runtime`, `with_app`, `TestExchange` (runs **both** `Inline` and `Worker` lanes), `query()`, non-trapping `expect_*` assertions |
-| `vein-cli` | `cmd/vein-cli/` | `new`, `map`, `gen`, `openapi`, `doctor`, `guide`, `completion`, reserved `db` stub |
+| `vein.core` | `pkg/vein/core/` | `caps: []` — `SchemaIR`, `Context`, `Error` (13 variants), `@derive(std.Json)` `Registry`, `describe_json`, canonical `openapi_json` (`3.2`) |
+| `vein.log` | `pkg/vein/log/` | CRI-safe atomic JSONL (`std.json.Writer`, `<= 14 KiB`), `new_sink_state()` (root/child spans), `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` + `2xx` probe demotion |
+| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span`/`in_span_result`, `ClientPropagator`, `Tracer.Batch`, `MemoryCollector` |
+| `vein.http` | `pkg/vein/http/` | `CompiledRoutes` (`http.MethodSet` `Allow`), `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, `ServerLifecycle` + 5-stage graceful shutdown (`serve_*_with_lifecycle` / `serve_*_with_hooks`), `http.ProblemDetails`, RFC 10008 `QUERY`, `QueryHandleStore`, `scope_key`-isolated `QueryCache` |
+| `vein.test` | `pkg/vein/test/` | `Harness`, `Harness.Runtime` (incl. `ready` toggle for `ServerLifecycle`), `with_app`, `TestExchange` (both lanes + shared `check_request_head`), `query()`, non-trapping `expect_*` |
+| `vein-cli` | `cmd/vein-cli/` | `std.cli` (`cli.matches`/`cli.report`): `new`, `map`, `openapi` (single-source), `doctor`, `guide`, `completion`, reserved `db` stub |
 
 ## Write This / Not (`blood 0.0.23`)
 
@@ -32,7 +33,12 @@ Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 | `vein.core.Context` (with `cancelled: bool`) | `CallCtx` or storing `CancelToken` in `Context` (not `Portable`) |
 | `vein.core.Error` | `AppError` or `*Err` (violates lexicon lint) |
 | `http.Method` (incl. `.Query`) | custom `HttpMethod` enum |
-| `vein.http.AdapterExchange` + `shareable AdapterWorker` | blocking I/O inside `http.App` |
+| `vein.http.AdapterExchangeCompiled` + `shareable AdapterWorkerCompiled` | blocking I/O inside `http.App` |
+| wrapping `layer` on `vein.http.Dispatcher` + plain guard fns | custom `Middleware`/`Interceptor` trait or JSON wrapper codegen |
+| `QueryCache.compute_key(route_id, scope_key, ...)` | omitting tenant/principal `scope_key` (cross-principal cache leak) |
+| `vein.log.new_sink_state()` | raw `Shared<Mutex<u64>>` for `vein.log.Sink` |
+| `vein.http.ServerLifecycle.is_ready()` + `serve_*_with_hooks` | unbounded `MemoryCollector` or missing `on_shutdown` flush in prod |
+| `vein.http.percent_encode_query_component(q)` | raw `$q` interpolation in outbound URL query strings |
 | `vein.test.Harness` + `Harness.Runtime` + `with_app` | manual `Ring`/`MemoryCollector`/`Tracer`/`TestExchange` wiring or bare `http.TestServer` |
 | `std.tasks.CancelSource.share()` across `fork`/`Channel` | moving `CancelToken` across tasks |
 | `std.SecureMap.with_key(sip_key)` / `std.SipHash.sip_hash` pre-hash | unseeded `std.Map` / raw keys in `cache.Loading` |

@@ -8,15 +8,6 @@ pub enum OpKind {
     BidiStream
 }
 
-pub fn OpKind.as_str(kind: OpKind) -> str {
-    match kind {
-        .Query => "query",
-        .Mutation => "mutation",
-        .Stream => "stream",
-        .BidiStream => "bidi_stream",
-    }
-}
-
 @derive(Copy, Eq, Show, std.Json)
 pub enum ExecutionLane {
     Inline
@@ -30,14 +21,13 @@ pub fn ExecutionLane.as_str(lane: ExecutionLane) -> str {
     }
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct HttpBinding {
     pub method: str
     pub path: str
     pub lane: ExecutionLane = .Worker
     pub max_body: u64 = 1_048_576u64
     pub accepted_media_types: Vec<str> = ["application/json"]
-    pub middleware_group: str = "default"
     pub is_probe: bool = false
     pub compat_post_fallback: bool = false
     pub supports_equivalent_uri: bool = false
@@ -45,7 +35,7 @@ pub struct HttpBinding {
     pub sunset: str = ""
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct OpDef {
     pub name: str
     pub kind: OpKind
@@ -60,7 +50,7 @@ pub struct OpDef {
     pub needs_tags: Vec<str> = []
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Registry {
     pub service_name: str
     pub version: str
@@ -148,194 +138,15 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
     }
 }
 
-priv fn push_json_str_array(mut out: std.bytes.Bytes, items: [str]) {
-    out.push_byte('[')
-    for i in 0..items.len() {
-        if i > 0u64 { out.push_byte(',') }
-        std.json.push_str(mut out, items[i])
-    }
-    out.push_byte(']')
+pub fn Registry.from_json(raw: str) -> Registry fails { std.json.Bad } {
+    std.json.decode<Registry>(raw)?
 }
 
-priv fn push_type_ref_json(mut out: std.bytes.Bytes, tr: TypeRef) {
-    match tr {
-        .Scalar { kind, non_null } => {
-            out.push_str("{\"form\":\"scalar\",\"scalar\":")
-            std.json.push_str(mut out, kind.as_str())
-            out.push_str(",\"non_null\":")
-            out.push_str(if non_null { "true" } else { "false" })
-            out.push_str(",\"sdl\":")
-            std.json.push_str(mut out, TypeRef.format_sdl(.Scalar { kind, non_null }))
-            out.push_byte('}')
-        },
-        .Named { name, non_null } => {
-            out.push_str("{\"form\":\"named\",\"name\":")
-            std.json.push_str(mut out, name)
-            out.push_str(",\"non_null\":")
-            out.push_str(if non_null { "true" } else { "false" })
-            out.push_str(",\"sdl\":")
-            std.json.push_str(mut out, TypeRef.format_sdl(.Named { name: name.clone(), non_null }))
-            out.push_byte('}')
-        },
-        .List { item, item_non_null, list_non_null } => {
-            out.push_str("{\"form\":\"list\",\"item_non_null\":")
-            out.push_str(if item_non_null { "true" } else { "false" })
-            out.push_str(",\"list_non_null\":")
-            out.push_str(if list_non_null { "true" } else { "false" })
-            out.push_str(",\"item\":")
-            push_type_ref_json(mut out, item.view().clone())
-            out.push_byte('}')
-        },
-    }
-}
-
-priv fn push_field_json(mut out: std.bytes.Bytes, f: FieldDef) {
-    out.push_str("{\"name\":")
-    std.json.push_str(mut out, f.name)
-    out.push_str(",\"type\":")
-    push_type_ref_json(mut out, f.kind)
-    out.push_str(",\"doc\":")
-    std.json.push_str(mut out, f.doc)
-    match f.deprecated {
-        .Some(reason) => {
-            out.push_str(",\"deprecated\":")
-            std.json.push_str(mut out, reason)
-        },
-        .None => (),
-    }
-    match f.entity_key {
-        .Some(ek) => {
-            out.push_str(",\"entity_key\":{\"type_name\":")
-            std.json.push_str(mut out, ek.type_name)
-            out.push_str(",\"key_field\":")
-            std.json.push_str(mut out, ek.key_field)
-            out.push_byte('}')
-        },
-        .None => (),
-    }
-    if f.args.len() > 0u64 {
-        out.push_str(",\"args\":[")
-        for i in 0..f.args.len() {
-            if i > 0u64 { out.push_byte(',') }
-            let a = f.args[i]
-            out.push_str("{\"name\":")
-            std.json.push_str(mut out, a.name)
-            out.push_str(",\"type\":")
-            push_type_ref_json(mut out, a.kind)
-            out.push_str(",\"doc\":")
-            std.json.push_str(mut out, a.doc)
-            out.push_byte('}')
-        }
-        out.push_byte(']')
-    }
-    out.push_byte('}')
-}
-
-/// Pure deterministic JSON introspection for `vein map` and `vein openapi`.
+/// Pure deterministic pretty-printed JSON introspection for `vein map` and `vein openapi`.
 pub fn describe_json(reg: Registry) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("{\"service_name\":")
-    std.json.push_str(mut out, reg.service_name)
-    out.push_str(",\"version\":")
-    std.json.push_str(mut out, reg.version)
-    out.push_str(",\"types\":[")
-    for i in 0..reg.types.len() {
-        if i > 0u64 { out.push_byte(',') }
-        let t = reg.types[i]
-        out.push_str("{\"name\":")
-        std.json.push_str(mut out, t.name)
-        out.push_str(",\"doc\":")
-        std.json.push_str(mut out, t.doc)
-        out.push_str(",\"kind\":")
-        std.json.push_str(mut out, t.kind.as_str())
-        match t.kind {
-            .InputObject { fields } => {
-                out.push_str(",\"fields\":[")
-                for j in 0..fields.len() {
-                    if j > 0u64 { out.push_byte(',') }
-                    push_field_json(mut out, fields[j])
-                }
-                out.push_byte(']')
-            },
-            .OutputObject { fields } => {
-                out.push_str(",\"fields\":[")
-                for j in 0..fields.len() {
-                    if j > 0u64 { out.push_byte(',') }
-                    push_field_json(mut out, fields[j])
-                }
-                out.push_byte(']')
-            },
-            .Enum { values } => {
-                out.push_str(",\"values\":")
-                push_json_str_array(mut out, values.view_of())
-            },
-        }
-        out.push_byte('}')
+    let compact = std.json.encode<Registry>(reg)
+    let pretty = try { std.json.format_pretty(compact)? } catch {
+        std.json.Bad { .. } => compact,
     }
-    out.push_str("],\"ops\":[")
-    for i in 0..reg.ops.len() {
-        if i > 0u64 { out.push_byte(',') }
-        let op = reg.ops[i]
-        out.push_str("{\"name\":")
-        std.json.push_str(mut out, op.name)
-        out.push_str(",\"kind\":")
-        std.json.push_str(mut out, op.kind.as_str())
-        out.push_str(",\"doc\":")
-        std.json.push_str(mut out, op.doc)
-        match op.deprecated {
-            .Some(reason) => {
-                out.push_str(",\"deprecated\":")
-                std.json.push_str(mut out, reason)
-            },
-            .None => (),
-        }
-        match op.input_type {
-            .Some(it) => {
-                out.push_str(",\"input_type\":")
-                std.json.push_str(mut out, it)
-            },
-            .None => (),
-        }
-        out.push_str(",\"output_type\":")
-        std.json.push_str(mut out, op.output_type)
-        out.push_str(",\"cost_weight\":")
-        out.push_u64(op.cost_weight.to_u64())
-        out.push_str(",\"idempotent\":")
-        out.push_str(if op.idempotent { "true" } else { "false" })
-        out.push_str(",\"error_mode\":")
-        out.push_str(match op.error_mode { .WholeResponse => "\"whole_response\"", .PartialFields => "\"partial_fields\"" })
-        out.push_str(",\"needs_tags\":")
-        push_json_str_array(mut out, op.needs_tags.view_of())
-        match op.http {
-            .Some(hb) => {
-                out.push_str(",\"http\":{\"method\":")
-                std.json.push_str(mut out, hb.method)
-                out.push_str(",\"path\":")
-                std.json.push_str(mut out, hb.path)
-                out.push_str(",\"lane\":")
-                std.json.push_str(mut out, hb.lane.as_str())
-                out.push_str(",\"max_body\":")
-                out.push_u64(hb.max_body)
-                out.push_str(",\"accepted_media_types\":")
-                push_json_str_array(mut out, hb.accepted_media_types.view_of())
-                out.push_str(",\"middleware_group\":")
-                std.json.push_str(mut out, hb.middleware_group)
-                out.push_str(",\"is_probe\":")
-                out.push_str(if hb.is_probe { "true" } else { "false" })
-                out.push_str(",\"compat_post_fallback\":")
-                out.push_str(if hb.compat_post_fallback { "true" } else { "false" })
-                out.push_str(",\"supports_equivalent_uri\":")
-                out.push_str(if hb.supports_equivalent_uri { "true" } else { "false" })
-                out.push_str(",\"supports_snapshot_uri\":")
-                out.push_str(if hb.supports_snapshot_uri { "true" } else { "false" })
-                out.push_str(",\"sunset\":")
-                std.json.push_str(mut out, hb.sunset)
-                out.push_byte('}')
-            },
-            .None => (),
-        }
-        out.push_byte('}')
-    }
-    out.push_str("]}")
-    out.to_str() ?? "{}"
+    "$pretty\n"
 }

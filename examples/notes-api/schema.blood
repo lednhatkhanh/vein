@@ -52,7 +52,19 @@ pub fn notes_registry() -> vein.core.Registry {
             method: "GET",
             path: "/healthz",
             lane: .Inline,
-            middleware_group: "public",
+            is_probe: true,
+        }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "ready",
+        kind: .Query,
+        doc: "Readiness probe wired to ServerLifecycle",
+        output_type: "HealthOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding {
+            method: "GET",
+            path: "/readyz",
+            lane: .Inline,
             is_probe: true,
         }),
     })
@@ -66,7 +78,6 @@ pub fn notes_registry() -> vein.core.Registry {
             method: "GET",
             path: "/notes",
             lane: .Worker,
-            middleware_group: "notes",
         }),
     })
     reg.add_op(vein.core.OpDef {
@@ -79,7 +90,6 @@ pub fn notes_registry() -> vein.core.Registry {
             method: "POST",
             path: "/notes",
             lane: .Worker,
-            middleware_group: "notes",
         }),
     })
     reg.add_op(vein.core.OpDef {
@@ -94,7 +104,6 @@ pub fn notes_registry() -> vein.core.Registry {
             method: "QUERY",
             path: "/notes/search",
             lane: .Worker,
-            middleware_group: "notes",
             compat_post_fallback: true,
             supports_equivalent_uri: true,
             supports_snapshot_uri: true,

@@ -1,0 +1,129 @@
+# Vein Architecture Decision Records (ADRs)
+
+> Authoritative log of settled architectural, runtime, security, and API decisions for Vein (`blood 0.0.23`, `#d1b78d0b`).
+>
+> Check this file before proposing changes that touch package boundaries, HTTP/QUERY semantics, lifecycle/shutdown, JSON/OpenAPI, CLI behavior, or testing. See [PHILOSOPHY.md](./PHILOSOPHY.md) for principles and the pre-change checklist, and [ROADMAP.md](../ROADMAP.md) for official task tracking.
+
+---
+
+## Summary Index
+
+| ID | Title | Status |
+|---|---|---|
+| [ADR-001](#adr-001-track-latest-blood--zero-backward-compatibility) | Track Latest Blood & Zero Backward Compatibility (OpenAPI 3.2-only) | Accepted |
+| [ADR-002](#adr-002-zero-cap-pure-veincore-bottom-up-dag--sql-free-boundary) | Zero-Cap Pure `vein.core`, Bottom-Up DAG & SQL-Free Boundary | Accepted |
+| [ADR-003](#adr-003-dual-service-http-runtime-httpexchange--workerhandler) | Dual-Service HTTP Runtime (`http.Exchange` + `WorkerHandler`) | Accepted |
+| [ADR-004](#adr-004-three-tier-effect-safe-middleware) | Three-Tier Effect-Safe Middleware | Superseded by [ADR-014](#adr-014-two-tier-blood-native-composition-wrapping-layers--plain-functions) |
+| [ADR-005](#adr-005-explicit-context-envelope--cancelsource-sharing) | Explicit `Context` Envelope & `CancelSource` Sharing | Accepted |
+| [ADR-006](#adr-006-built-in-5-stage-graceful-shutdown--serverlifecycle) | Built-In 5-Stage Graceful Shutdown & `ServerLifecycle` | Accepted |
+| [ADR-007](#adr-007-single-source-derivestdjson-registry--pure-veincoreopenapi_json) | Single-Source `@derive(std.Json)` `Registry` & Pure `vein.core.openapi_json` | Accepted |
+| [ADR-008](#adr-008-rfc-10008-http-query-security--caching-defaults) | RFC 10008 HTTP `QUERY` Security & Caching Defaults | Accepted |
+| [ADR-009](#adr-009-external-tls-termination--surgical-unaudited-crypto-ban) | External TLS Termination & Surgical Unaudited-Crypto Ban | Accepted |
+| [ADR-010](#adr-010-direct-reuse-of-blood-v0023-primitives) | Direct Reuse of Blood `v0.0.23` Primitives | Accepted |
+| [ADR-011](#adr-011-bounded-production-tracing-with-tracerbatch) | Bounded Production Tracing With `Tracer.Batch` | Accepted |
+| [ADR-012](#adr-012-fail-closed-stdcli-parsing--stdjsonwriter-envelopes) | Fail-Closed `std.cli` Parsing & `std.json.Writer` Envelopes | Accepted |
+| [ADR-013](#adr-013-consumer-only-veintest-with-harness--dual-lane-testexchange) | Consumer-Only `vein.test` With `Harness` & Dual-Lane `TestExchange` | Accepted |
+| [ADR-014](#adr-014-two-tier-blood-native-composition-wrapping-layers--plain-functions) | Two-Tier Blood-Native Composition (Wrapping Layers + Plain Functions) | Accepted |
+
+---
+
+## ADR-001: Track Latest Blood & Zero Backward Compatibility
+- **Status:** Accepted (`M0`, refined `M1.6` `P1-19`)
+- **Decision:** Track only the latest Blood toolchain (`blood 0.0.23`, `#d1b78d0b`) and latest wire specs (OpenAPI `3.2.0` only). Refactor call sites directly with zero backward-compatibility shims, deprecated aliases, `#cfg` version branches, or OpenAPI 3.1 fallback (`x-oai-additionalOperations.QUERY` removed).
+- **Why:** Both Blood and Vein are pre-alpha; carrying compat layers slows upgrades, multiplies test surfaces, and obscures idiomatic Blood code.
+- **Consequences / Guardrails:** Isolate upstream `pkg/http` touchpoints in `pkg/vein/http/adapter.blood`. After `blood update`, run the Continuous Latest-Blood Upgrade Playbook in [ROADMAP.md](../ROADMAP.md).
+
+## ADR-002: Zero-Cap Pure `vein.core`, Bottom-Up DAG & SQL-Free Boundary
+- **Status:** Accepted (`M1.1`)
+- **Decision:** Keep `pkg/vein/core/package.blood` strictly at `caps: []`, `test_caps: []`, `deps: []` (`verify` in `test_deps` only). Maintain a strict bottom-up dependency DAG: `vein.core` -> `vein.log` -> `vein.trace` -> `vein.http` -> `vein.test`. Keep zero SQL dependencies across `vein.*` (defer SQL to separate `marrow.*` track; reserve `vein db` stub and opaque `Context.loaders: Option<LoaderSlot>`).
+- **Why:** Guarantees pure domain models, predictable capability ceilings, fast testing, and future protocol adapters (`vein.grpc`, `vein.gql`) without dragging transport or database stacks into core types.
+- **Consequences / Guardrails:** `vein.log` has zero `pkg/http` or `pkg/otel` deps. `vein-cli` depends only on `vein.core`. Each transitive package in `workspace.blood` `grants` is listed exactly once (duplicates fail `blood check`).
+
+## ADR-003: Dual-Service HTTP Runtime (`http.Exchange` + `WorkerHandler`)
+- **Status:** Accepted (`P0-2`, `M1.2`, refined `M1.7` `P1-24`)
+- **Decision:** Mount `vein.http` on `http.Exchange` + `shareable service http.WorkerHandler` backed by `http.WorkerPool` + `http.WorkerLane` + `http.OffloadGate`, exposing precompiled `AdapterExchangeCompiled` and `AdapterWorkerCompiled`. Do not mount domain routes on `http.App`.
+- **Why:** `http.App.handle` runs synchronously on the single-threaded reactor and stalls all concurrent connections on blocking I/O. Precompiling `CompiledRoutes` validates route ID bounds (`id < FALLBACK_POST_OFFSET`), avoids duplicate IDs, and precomputes `CorsConfig` and per-path `http.MethodSet` (`Allow` + `Accept-Query`) once at startup.
+- **Consequences / Guardrails:** Services listed in `Worker` route `needs` must be `shareable`. `check_head` enforces early body/media budgets on both `QUERY` and `compat_post_fallback` `POST` routes, honors `RequestIdPolicy`, and emits correlated root spans + `AccessRecord` on `400`/`415` rejects.
+
+## ADR-004: Three-Tier Effect-Safe Middleware
+- **Status:** Superseded by [ADR-014](#adr-014-two-tier-blood-native-composition-wrapping-layers--plain-functions) (`P0-4`, `M1.4`)
+- **Decision:** Compose middleware via three Blood-native mechanisms: (1) wrapping `layer`s for service-wide infrastructure (`..` forwarding, LIFO teardown), (2) code-generated shallow static route-group wrapper functions (`vein gen`) for effectful route-scoped middleware, and (3) pure zero-effect `ResponseTransform` trait for header/body transforms.
+- **Why:** Blood traits are not effect-polymorphic, so a generic `Interceptor` trait with `before_exec` either cannot hold effects (auth, rate limit, clock, logging) or forces pure middleware to depend on every host service.
+- **Consequences / Guardrails:** Never reintroduce a stored-closure or effect-polymorphic `Interceptor` trait. Keep generated wrappers shallow per group and drift-checked with `vein gen --check`.
+
+## ADR-005: Explicit `Context` Envelope & `CancelSource` Sharing
+- **Status:** Accepted (`P0-4`, `M1.1`)
+- **Decision:** Pass `mut ctx: vein.core.Context` explicitly through ingress, middleware, worker lane, child spans, and outbound egress, carrying `request_id`, `trace`, `parent_span_id`, `trace_state`, `baggage`, budgets, `selection`, `loaders`, and `cancelled: bool`. Never store `std.tasks.CancelToken` inside `Context`; expose `std.tasks.CancelSource.share()` via `ServerLifecycle.shutdown_source()`.
+- **Why:** `std.tasks.CancelToken` is neither `Portable` nor owned (it borrows its `CancelSource`), so moving it across `std.sync.Channel` / `WorkerLane` fails compilation. Blood has no hidden thread-local correlation context.
+- **Consequences / Guardrails:** `vein.trace.in_span` / `in_span_result` and `child_context_for_span` preserve all `Context` fields and restore the parent context on every exit path.
+
+## ADR-006: Built-In 5-Stage Graceful Shutdown & `ServerLifecycle`
+- **Status:** Accepted (`M1.7` `P1-25`)
+- **Decision:** Build graceful shutdown directly into `vein.http` as a core runtime contract (not an optional preset), backed by `shareable service ServerLifecycle` and `LifecycleHandle`:
+  - `LifecycleHandle.new()` is created **before** `BoundServer.bind` (`attach_server` / `detach_server` using `std.mem.replace` and `Shared.release_mutex_with`) to break circular `provide` dependencies with dispatchers needing `ServerLifecycle`.
+  - Open `std.sys.Signals` (`SIGINT`, `SIGTERM`) **before** spawning `WorkerPool` / `PoolTasks` threads (Linux `sigprocmask` invariant).
+  - Run 5 stages: (1) `shutdown.begin` log + `set_ready(false)` so `/readyz` returns `503`, (2) optional `pre_stop_ms` wait (`pre_stop_ms: u64 = 0u64` default; opt-in e.g. `5_000u64` for K8s/LB propagation; 2nd signal interrupts), (3) `BoundServer` HTTP/keep-alive/worker drain up to `drain_ms`, (4) `CancelSource.cancel()` + `WorkerPool.close()` + join + Unix `.sock` exit unlink (`cleanup_unix_socket` checks `stat.kind == .Other` and probes `Unix.connect` closing the probe fd), (5) post-HTTP `on_shutdown` flush hooks + `shutdown.complete` log.
+  - Entrypoints: `serve_tcp_with_lifecycle`, `serve_tcp_with_hooks`, `serve_unix_with_lifecycle`, `serve_unix_with_hooks`.
+- **Why:** Graceful drain and readiness signaling are baseline safety requirements for every server; centralizing them avoids subtle signal-mask races, leaked sockets, and lost tail telemetry.
+- **Consequences / Guardrails:** `on_shutdown` runs in `finish_shutdown` inside `serve_*_core` after `run_bound_*` returns (avoiding Blood `v0.0.23` BIR `UseUninit` on closures across `provide`/`scope`). Transfer `SignalWatcher` and `WorkerPool` into `fork` via 1-slot `std.sync.Channel` + `Channel.close_drain`. Test deterministically with `std.sys.Signals.Test`, ephemeral TCP `port: 0`, and `/tmp` Unix sockets (`TempDir.new_in("/tmp", "vs")`).
+
+## ADR-007: Single-Source `@derive(std.Json)` `Registry` & Pure `vein.core.openapi_json`
+- **Status:** Accepted (`M1.7` `P1-22`)
+- **Decision:** Derive `std.Json` on `vein.core` `SchemaIR` / `Registry` types (`ListNullability`, `ArgDef`, `EntityKeyRef`, `FieldDef`, `TypeKind`, `TypeDef`, `HttpBinding`, `OpDef`, `Registry`) and implement canonical OpenAPI 3.2 export inside pure `pkg/vein/core/openapi.blood` (`openapi_json`, `check_openapi`), using `std.json.Writer` + `std.json.format_pretty` + trailing `\n`. Have `pkg/vein/http/openapi.blood` delegate directly to `vein.core`, and have `cmd/vein-cli/openapi.blood` decode `registry.json` via `Registry.from_json` and call `vein.core.openapi_json`.
+- **Why:** Eliminates the duplicate stub renderer that previously emitted `{"type":"object"}` schemas in `examples/notes-api/openapi.json`, while keeping `vein-cli` depending solely on `vein.core` (zero `http` / `.Net` capability creep).
+- **Consequences / Guardrails:** Blood `v0.0.23` `@derive(std.Json)` does not support self-recursive enums, so `TypeRef` keeps `std.Box<TypeRef>` with a hand-written `impl std.Json for TypeRef` enforcing `std.json.MAX_DEPTH` via `std.json.check_depth_at`. `vein.core`'s `Registry validation` test hits the 64 MiB `--engine vm` byte cap after switching OpenAPI export to `std.json.Writer` + `format_pretty`, so 7/8 pass on `--engine vm` and 8/8 pass natively under `blood test`. Keep `scripts/fmt-check.sh` enforcing LF + single trailing `\n` + duplicate-key-free JSON.
+
+## ADR-008: RFC 10008 HTTP `QUERY` Security & Caching Defaults
+- **Status:** Accepted (`P0-3`, `M1.3`, refined `M1.7` `P1-24` & `P1-27`)
+- **Decision:** Enforce strict no-sniff `Content-Type` (`400`), unsupported media type (`415` + `Accept-Query`), validation (`422`), `Accept` negotiation (`406`), auto-registered per-path `OPTIONS` (`Allow` from `http.MethodSet` + `Accept-Query`), default `Cache-Control: private`, and strictly opt-in `compat_post_fallback` (`Deprecation` + `Sunset`). Separate `Location` (re-execute saved query) from `Content-Location` (static snapshot) using CSPRNG handle IDs (`generate_opaque_handle_id()`) with middleware, owner check, and `If-None-Match` (`304`) on companion `GET`. Require explicit `scope_key: str` on `QueryCache.compute_key` (SipHash-keyed over `cache.Loading`) and harden `canonicalize_json` with max depth (`std.json.MAX_DEPTH`), trailing-byte rejection, and duplicate-key rejection. Explicitly include `QUERY` in `CorsConfig.allow_methods`.
+- **Why:** Prevents cross-principal cache poisoning, deterministic-hash existence leaks, parser-differential bypasses, HashDoS, and `405` companion URIs while remaining compatible with late-2026 middleboxes.
+- **Consequences / Guardrails:** Always percent-encode outbound query parameters via `vein.http.percent_encode_query_component`. Reuse `http.redirects_to_get` directly (confirmed in `P0-3` to return `false` for `301`/`302`/`307`/`308` with `.Query`).
+
+## ADR-009: External TLS Termination & Surgical Unaudited-Crypto Ban
+- **Status:** Accepted (`M0`, refined `M1.7` `P1-26`)
+- **Decision:** Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Ban `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, and cryptographic `std.crypto.*` primitives in Vein packages and templates. Explicitly allow HashDoS/zeroization primitives: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.
+- **Why:** Upstream Blood cryptographic/TLS packages remain unaudited on `v0.0.23`.
+- **Consequences / Guardrails:** `vein doctor --strict` scans multi-line `Dep` declarations, `run_tls*`, BLAKE3, and raw `pkg/` prints/`dbg()`, using exact repo-relative self-exclusions (`cmd/vein-cli/doctor.blood`, `cmd/vein-cli/cli_tests.blood`). Note `workspace.blood` `grants` reference `http`'s transitive `tls`/`tls.io` packages, so `doctor` checks direct deps cleanly without false positives.
+
+## ADR-010: Direct Reuse of Blood `v0.0.23` Primitives
+- **Status:** Accepted (`M1.7` `P1-23`)
+- **Decision:** Refactor hand-rolled Phase 1 helpers directly onto Blood `v0.0.23` stdlib/first-party APIs: `http.ProblemDetails` + `http.Response.problem_json` (with `@std.Json(flatten: true)` extension struct), `http.MethodSet` for `Allow` headers, `otel.parse_baggage` / `otel.extract_baggage` / `otel.inject_baggage` / `otel.Baggage` / `otel.is_valid_baggage_key` / `otel.parse_tracestate`, `std.json.Writer` in `vein.log.Sink` (safe `null` for `NaN`/`Infinity`) and `vein-cli` envelopes, `vein.log.new_sink_state()` (`SinkState` with root/child `SpanId`/`TraceId`), and `std.sys.Signals.Test`.
+- **Why:** Eliminates duplicated parsing/formatting bugs, tracks upstream fixes automatically, and keeps Vein concise.
+- **Consequences / Guardrails:** `vein.log.Redactor` uses ECMA-48 CSI boundary scanning so unclosed `\x1b[` never swallows multi-byte UTF-8, strips C1 (`U+0080..=U+009F`) and `U+2028`/`U+2029`, and redacts broadened sensitive keys (`proxy-authorization`, `api_key`, `apikey`, `access_token`, `id_token`, `private_key`, `session`, `session_id`, `passwd`, etc.).
+
+## ADR-011: Bounded Production Tracing With `Tracer.Batch`
+- **Status:** Accepted (`M1.7` `P1-27`)
+- **Decision:** Production servers (`examples/notes-api/main.blood`, `vein new` scaffold) use `vein.trace.Tracer.Batch` backed by `otel.SharedBatchProcessor`, shutting down cleanly inside `on_shutdown` via `processor.shutdown()`. Reserve `vein.trace.MemoryCollector` / `Tracer.Memory` strictly for tests.
+- **Why:** `MemoryCollector` accumulates every span in RAM indefinitely, causing an unbounded memory leak under production traffic.
+- **Consequences / Guardrails:** Release `processor` and `tracer_state` deterministically via `defer` after `serve_*_with_lifecycle` returns.
+
+## ADR-012: Fail-Closed `std.cli` Parsing & `std.json.Writer` Envelopes
+- **Status:** Accepted (`M1.7` `P1-26`)
+- **Decision:** Declare all subcommands, flags, and positionals on `cli.Spec` using `cli.arg` + `cli.matches` + `cli.report` + `cli.ErrorStyle.Json`. Guard option-value reads with `is_known_flag` / `checked_opt` so `--root --strict` fails closed with exit `2` instead of consuming `--strict` as `--root`'s value. Encode all `--json` envelopes and command `data` payloads via `std.json.Writer`.
+- **Why:** Agents rely on strict exit codes (`0`/`1`/`2`/`3`), valid escaped JSON, accurate `<subcmd> --help`, and complete `bash`/`zsh`/`fish` completions.
+- **Consequences / Guardrails:** `cli_tests.blood` covers unknown flags, missing option values, `--flag --other-flag`, `--help`, completion output, and JSON escaping.
+
+## ADR-013: Consumer-Only `vein.test` With `Harness` & Dual-Lane `TestExchange`
+- **Status:** Accepted (`P0-2`, `M1.4`, `M1.6` `P1-20`, refined `M1.7` `P1-24`)
+- **Decision:** Keep `vein.test` strictly in consumer `test_deps` so it never enters production binaries. Provide `Harness`, `Harness.Runtime` (providing `std.Log`, `vein.trace.Tracer`, and `vein.http.ServerLifecycle` toggled via `HarnessConfig.ready`), `with_app`, `query()`, non-trapping `expect_*` assertions, and `TestExchange` reusing `vein.http.CompiledRoutes`, `check_request_head`, and `execute_request_compiled` across both `Inline` and `Worker` lanes.
+- **Why:** `http.TestServer` bypasses `http.WorkerHandler`, so sharing production `CompiledRoutes` / `check_request_head` / `execute_request_compiled` guarantees socket-free tests match production behavior with ~5 lines of app setup.
+- **Consequences / Guardrails:** Release `Harness` via `defer h.close()`. Prefer deterministic layers (`Clock.Test`, `Random.Fixed`, `MemFs`, `Stdio.Capture`, `Env.Test`) and never use `sleep`.
+
+---
+
+## ADR-014: Two-Tier Blood-Native Composition (Wrapping Layers + Plain Functions)
+- **Status:** Accepted (`M1.7` `P1-29`, supersedes [ADR-004](#adr-004-three-tier-effect-safe-middleware))
+- **Decision:** Drop `vein.core.ResponseTransform` / `ResponseEnvelope`, `routes.vein.json`-driven `vein gen` middleware wrappers (`cmd/vein-cli/gen.blood`), and the unused `middleware_group` field on `HttpBinding` / `RouteSpec`. Standardize on the built-in protocol envelope (`execute_request_compiled` / `check_head`) plus two Blood-native mechanisms:
+  1. **Wrapping `layer`s** — on `shareable service vein.http.Dispatcher` (for reusable HTTP cross-cutting concerns such as auth, rate limiting, and security headers, using `..` to forward `routes()`) and on domain `service`s (for protocol-agnostic concerns like logging, tracing, audit, and caching).
+  2. **Plain Blood functions** — for per-route guards and typed extractors inside handlers/dispatchers.
+  Defer `vein gen` until Phase 3 schema-driven codegen (`vein gen proto`, `vein gen sdl`, `vein gen gql`).
+- **Why:** ~70% of traditional middleware already lives in `execute_request_compiled`. `ResponseTransform` had zero non-test callers and duplicated `http.Response` with an intermediate `ResponseEnvelope`. `routes.vein.json` wrappers could only pass `(mut ctx, method, path)` (no request headers, no response mutation, no `around` / `defer` control), duplicated `needs` in unchecked JSON, and forced extra drift machinery to guard sequential function calls. `middleware_group` was never enforced by `vein.http` or `vein-cli`.
+- **Consequences / Guardrails:** Keep `vein.core` free of HTTP-shaped response envelopes. Demonstrate wrapping `Dispatcher` layers end-to-end in `examples/notes-api` (`RequestGuard`) and `pkg/vein/http/http_tests.blood` (`TestGuardWrapper`). Reintroduce `vein gen` cleanly in Phase 3 for schema-driven codegen only.
+
+---
+
+## How to Add or Supersede an ADR
+
+1. Append the next sequential `ADR-NNN` entry with **Status**, **Decision**, **Why**, and **Consequences / Guardrails**.
+2. Add a row to the Summary Index table at the top.
+3. If reversing an existing decision, mark the old ADR `Superseded by ADR-NNN` (do not silently rewrite history) and update [PLAN.md](../PLAN.md), [ROADMAP.md](../ROADMAP.md), and [AGENTS.md](../AGENTS.md) as needed.

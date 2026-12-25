@@ -24,6 +24,18 @@ pub struct Config {
     pub max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES
 }
 
+/// Shared synchronized state for `vein.log.Sink` (write lock + monotonic span/trace ID counters).
+@derive(Copy)
+pub struct SinkState {
+    pub lines_written: u64 = 0u64
+    pub next_span_id: u64 = 1u64
+    pub next_trace_id: u64 = 1u64
+}
+
+pub fn new_sink_state() -> std.sync.Shared<std.sync.Mutex<SinkState>> {
+    std.sync.Shared.new_mutex<SinkState>(SinkState {})
+}
+
 /// Explicit env-driven log filter: checks `VEIN_LOG`, then `BLOOD_LOG`, defaulting to `.Info`.
 pub fn filter_spec_from_env() -> log.Filter.Spec needs { std.sys.Env } {
     match std.sys.Env.var("VEIN_LOG") {
@@ -35,107 +47,128 @@ pub fn filter_spec_from_env() -> log.Filter.Spec needs { std.sys.Env } {
     }
 }
 
-priv fn push_escaped_single_line(mut out: std.bytes.Bytes, s: str) {
-    std.json.push_str(mut out, s)
+priv fn record_kind_str(kind: log.Record.Kind) -> str {
+    match kind {
+        .Event => "event",
+        .SpanBegin => "span_begin",
+        .SpanEnd => "span_end",
+    }
 }
 
-priv fn push_record_json(mut out: std.bytes.Bytes, rec: log.OwnedRecord) {
-    out.push_str("{\"ts_ns\":")
-    out.push_i64(rec.ts_ns)
-    out.push_str(",\"level\":")
-    std.json.push_str(mut out, rec.level.as_str())
-    out.push_str(",\"target\":")
-    push_escaped_single_line(mut out, rec.target)
-    match rec.ctx {
-        .Some(sc) => {
-            out.push_str(",\"trace_id\":")
-            std.json.push_str(mut out, sc.trace_id.to_hex())
-            out.push_str(",\"span_id\":")
-            std.json.push_str(mut out, sc.span_id.to_hex())
-            out.push_str(",\"trace_sampled\":")
-            out.push_str(if sc.is_sampled() { "true" } else { "false" })
-        },
-        .None => (),
+priv fn span_status_str(status: std.log.SpanStatus) -> str {
+    match status {
+        .Unset => "unset",
+        .Ok => "ok",
+        .Error => "error",
     }
-    match rec.parent_id {
-        .Some(pid) => {
-            out.push_str(",\"parent_span_id\":")
-            std.json.push_str(mut out, pid.to_hex())
-        },
-        .None => (),
-    }
-    out.push_str(",\"msg\":")
-    push_escaped_single_line(mut out, rec.msg)
-    for i in 0..rec.fields.len() {
-        let f = rec.fields[i]
-        // Avoid duplicating trace envelope keys already emitted from `rec.ctx` / `rec.parent_id`.
-        if rec.ctx.is_some() && (f.key == "trace_id" || f.key == "span_id" || f.key == "trace_sampled") {
-            continue
-        }
-        if rec.parent_id.is_some() && f.key == "parent_span_id" {
-            continue
-        }
-        out.push_byte(',')
-        std.json.push_str(mut out, f.key)
-        out.push_byte(':')
-        match f.value {
-            .Str(v) => push_escaped_single_line(mut out, v),
-            .Int(v) => out.push_i64(v),
-            .Uint(v) => out.push_u64(v),
-            .Float(v) => out.push_str(std.text.show(v)),
-            .Bool(v) => out.push_str(if v { "true" } else { "false" }),
-        }
-    }
-    out.push_byte('}')
 }
 
-/// Formats a single CRI-safe JSONL line (no raw newlines, capped at `max_line_bytes`).
-/// If the serialized line exceeds `max_line_bytes`, emits a valid truncated JSON object
-/// containing `"truncated":true` that fits within `max_line_bytes`.
-pub fn format_jsonl_line(rec: log.OwnedRecord, max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    push_record_json(mut out, rec)
-    if max_line_bytes > 0u64 && out.len() > max_line_bytes {
-        let trunc: std.bytes.Bytes = std.bytes.Bytes.new()
-        trunc.push_str("{\"ts_ns\":")
-        trunc.push_i64(rec.ts_ns)
-        trunc.push_str(",\"level\":")
-        std.json.push_str(mut trunc, rec.level.as_str())
-        trunc.push_str(",\"target\":")
-        std.json.push_str(mut trunc, rec.target)
+priv fn write_record_json(mut w: std.json.Writer, rec: log.OwnedRecord) {
+    w.object() { mut obj =>
+        obj.field_i64("ts_ns", rec.ts_ns)
+        obj.field_str("level", rec.level.as_str())
+        obj.field_str("target", rec.target)
+        match rec.kind {
+            .Event => (),
+            k => obj.field_str("kind", record_kind_str(k)),
+        }
         match rec.ctx {
             .Some(sc) => {
-                trunc.push_str(",\"trace_id\":")
-                std.json.push_str(mut trunc, sc.trace_id.to_hex())
-                trunc.push_str(",\"span_id\":")
-                std.json.push_str(mut trunc, sc.span_id.to_hex())
+                obj.field_str("trace_id", sc.trace_id.to_hex())
+                obj.field_str("span_id", sc.span_id.to_hex())
+                obj.field_bool("trace_sampled", sc.is_sampled())
             },
             .None => (),
         }
-        trunc.push_str(",\"truncated\":true,\"orig_bytes\":")
-        trunc.push_u64(out.len())
-        trunc.push_str(",\"msg\":")
-        // Leave room for closing quote + brace.
-        let used = trunc.len() + 3u64
-        if used < max_line_bytes {
-            let room = max_line_bytes - used
-            let safe_len = if rec.msg.len() < room { rec.msg.len() } else { room }
-            let boundary = rec.msg.floor_char_boundary(safe_len)
-            let candidate = rec.msg[0..boundary]
-            let escaped: std.bytes.Bytes = std.bytes.Bytes.new()
-            std.json.push_str(mut escaped, candidate)
-            if trunc.len() + escaped.len() + 1u64 <= max_line_bytes {
-                trunc.push_bytes(escaped.view_of())
-            } else {
-                trunc.push_str("\"\"")
-            }
-        } else {
-            trunc.push_str("\"\"")
+        match rec.parent_id {
+            .Some(pid) => obj.field_str("parent_span_id", pid.to_hex()),
+            .None => (),
         }
-        trunc.push_byte('}')
-        return trunc.to_str() ?? "{\"truncated\":true}"
+        obj.field_str("msg", rec.msg)
+        match rec.kind {
+            .SpanEnd => {
+                obj.field_u64("duration_ns", rec.duration_ns)
+                obj.field_str("status", span_status_str(rec.status))
+            },
+            _ => (),
+        }
+        for i in 0..rec.fields.len() {
+            let f = rec.fields[i]
+            // Avoid duplicating trace envelope keys already emitted from `rec.ctx` / `rec.parent_id`.
+            if rec.ctx.is_some() && (f.key == "trace_id" || f.key == "span_id" || f.key == "trace_sampled") {
+                continue
+            }
+            if rec.parent_id.is_some() && f.key == "parent_span_id" {
+                continue
+            }
+            match f.value {
+                .Str(v) => obj.field_str(f.key, v),
+                .Int(v) => obj.field_i64(f.key, v),
+                .Uint(v) => obj.field_u64(f.key, v),
+                .Float(v) => obj.field_f64(f.key, v),
+                .Bool(v) => obj.field_bool(f.key, v),
+            }
+        }
     }
-    out.to_str() ?? "{\"level\":\"Error\",\"msg\":\"log_utf8_error\"}"
+}
+
+/// Formats a single CRI-safe JSONL line via `std.json.Writer` (no raw newlines,
+/// safe `null` encoding for non-finite floats, capped at `max_line_bytes`).
+/// If the serialized line exceeds `max_line_bytes`, emits a valid truncated JSON object
+/// containing `"truncated":true` that fits within `max_line_bytes`.
+pub fn format_jsonl_line(rec: log.OwnedRecord, max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES) -> str {
+    let w = std.json.Writer.new()
+    write_record_json(mut w, rec)
+    let encoded = w.finish()
+    if max_line_bytes > 0u64 && encoded.len() > max_line_bytes {
+        let orig_bytes = encoded.len()
+        let tw = std.json.Writer.new()
+        tw.object() { mut obj =>
+            obj.field_i64("ts_ns", rec.ts_ns)
+            obj.field_str("level", rec.level.as_str())
+            obj.field_str("target", rec.target)
+            match rec.ctx {
+                .Some(sc) => {
+                    obj.field_str("trace_id", sc.trace_id.to_hex())
+                    obj.field_str("span_id", sc.span_id.to_hex())
+                },
+                .None => (),
+            }
+            obj.field_bool("truncated", true)
+            obj.field_u64("orig_bytes", orig_bytes)
+            obj.field_str("msg", "")
+        }
+        let base_trunc = tw.finish()
+        if base_trunc.len() >= max_line_bytes {
+            return "{\"truncated\":true,\"msg\":\"\"}"
+        }
+        let room = max_line_bytes - base_trunc.len()
+        let safe_len = if rec.msg.len() < room { rec.msg.len() } else { room }
+        let boundary = rec.msg.floor_char_boundary(safe_len)
+        let candidate = rec.msg[0..boundary]
+        let cw = std.json.Writer.new()
+        cw.object() { mut obj =>
+            obj.field_i64("ts_ns", rec.ts_ns)
+            obj.field_str("level", rec.level.as_str())
+            obj.field_str("target", rec.target)
+            match rec.ctx {
+                .Some(sc) => {
+                    obj.field_str("trace_id", sc.trace_id.to_hex())
+                    obj.field_str("span_id", sc.span_id.to_hex())
+                },
+                .None => (),
+            }
+            obj.field_bool("truncated", true)
+            obj.field_u64("orig_bytes", orig_bytes)
+            obj.field_str("msg", candidate)
+        }
+        let with_msg = cw.finish()
+        if with_msg.len() <= max_line_bytes {
+            return with_msg
+        }
+        return base_trunc
+    }
+    encoded
 }
 
 pub fn format_pretty_line(rec: log.OwnedRecord) -> str {
@@ -173,17 +206,47 @@ priv fn should_use_pretty(config: Config) -> bool needs { std.sys.Stdio } {
     }
 }
 
-priv fn write_line_atomic(config: Config, lock: view std.sync.Shared<std.sync.Mutex<u64>>, line: str) needs { std.sys.Stdio } {
+priv fn write_line_atomic(config: Config, state: view std.sync.Shared<std.sync.Mutex<SinkState>>, line: str) needs { std.sys.Stdio } {
     let framed: std.bytes.Bytes = std.bytes.Bytes.new()
     framed.push_str(line)
     framed.push_byte('\n')
-    std.sync.Shared.with_mutex(lock) { mut count =>
+    std.sync.Shared.with_mutex(state) { mut st =>
         let ok = match config.output {
             .Stdout => (try std.sys.Stdio.write_out_no_sigpipe(framed.view_of())).is_ok(),
             .Stderr => (try std.sys.Stdio.write_err_bytes_no_sigpipe(framed.view_of())).is_ok(),
         }
         if ok {
-            count += 1u64
+            st.lines_written += 1u64
+        }
+    }
+}
+
+priv fn mint_child_span_context(
+    state: view std.sync.Shared<std.sync.Mutex<SinkState>>,
+    parent: Option<std.log.SpanContext>,
+) -> Option<(std.log.SpanContext, Option<std.log.SpanId>)> {
+    std.sync.Shared.with_mutex(state) { mut st =>
+        let raw_sid = st.next_span_id
+        st.next_span_id += 1u64
+        let nz_sid = if raw_sid == 0u64 { 1u64 } else { raw_sid }
+        let child_sid = match std.log.SpanId.from_u64(nz_sid) {
+            .Some(id) => id,
+            .None => return .None,
+        }
+        match parent {
+            .Some(psc) => {
+                .Some((std.log.SpanContext { trace_id: psc.trace_id, span_id: child_sid, flags: psc.flags }, .Some(psc.span_id)))
+            },
+            .None => {
+                let raw_tid = st.next_trace_id
+                st.next_trace_id += 1u64
+                let nz_tid = if raw_tid == 0u64 { 1u64 } else { raw_tid }
+                let tid = match std.log.TraceId.from_u64s(0u64, nz_tid) {
+                    .Some(id) => id,
+                    .None => return .None,
+                }
+                .Some((std.log.SpanContext { trace_id: tid, span_id: child_sid, flags: 1u8 }, .None))
+            },
         }
     }
 }
@@ -197,7 +260,9 @@ priv fn own_fields(fields: [std.log.Field]) -> Vec<log.OwnedField> {
 }
 
 /// Atomic single-line Stdout/Stderr sink safe across `WorkerPool` threads.
-pub layer Sink(config: Config, lock: std.sync.Shared<std.sync.Mutex<u64>>): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+/// Mints fresh child `SpanId`s (and root `TraceId`s when `parent == .None`),
+/// preserving `parent_span_id`, `duration_ns`, and `status` on `SpanEnd`.
+pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>): std.Log needs { std.sys.Stdio, std.sys.Clock } {
     fn enabled(level: std.log.Level, _target: str) -> bool {
         level.severity() >= config.min_level.severity()
     }
@@ -220,35 +285,34 @@ pub layer Sink(config: Config, lock: std.sync.Shared<std.sync.Mutex<u64>>): std.
         } else {
             format_jsonl_line(rec, config.max_line_bytes)
         }
-        write_line_atomic(config, lock, line)
+        write_line_atomic(config, state, line)
     }
     fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
         if level.severity() < config.min_level.severity() { return .None }
         let now_ns = std.sys.Clock.now()
-        match parent {
-            .Some(sc) => {
-                let rec = log.OwnedRecord {
-                    kind: .SpanBegin,
-                    level,
-                    target: target.clone(),
-                    ts_ns: now_ns.to_i64(),
-                    ctx: .Some(sc),
-                    parent_id: .None,
-                    msg: name.clone(),
-                    fields: own_fields(fields),
-                    duration_ns: 0u64,
-                    status: .Unset,
-                }
-                let line = if should_use_pretty(config) {
-                    format_pretty_line(rec)
-                } else {
-                    format_jsonl_line(rec, config.max_line_bytes)
-                }
-                write_line_atomic(config, lock, line)
-                .Some(std.log.SpanOpen.new(sc, .None, now_ns))
-            },
-            .None => .None,
+        let (child_sc, parent_id) = match mint_child_span_context(state, parent) {
+            .Some(pair) => pair,
+            .None => return .None,
         }
+        let rec = log.OwnedRecord {
+            kind: .SpanBegin,
+            level,
+            target: target.clone(),
+            ts_ns: now_ns.to_i64(),
+            ctx: .Some(child_sc),
+            parent_id,
+            msg: name.clone(),
+            fields: own_fields(fields),
+            duration_ns: 0u64,
+            status: .Unset,
+        }
+        let line = if should_use_pretty(config) {
+            format_pretty_line(rec)
+        } else {
+            format_jsonl_line(rec, config.max_line_bytes)
+        }
+        write_line_atomic(config, state, line)
+        .Some(std.log.SpanOpen.new(child_sc, parent_id, now_ns))
     }
     fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
         let now_ns = std.sys.Clock.now()
@@ -271,6 +335,6 @@ pub layer Sink(config: Config, lock: std.sync.Shared<std.sync.Mutex<u64>>): std.
         } else {
             format_jsonl_line(rec, config.max_line_bytes)
         }
-        write_line_atomic(config, lock, line)
+        write_line_atomic(config, state, line)
     }
 }

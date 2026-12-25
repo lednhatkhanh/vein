@@ -1,0 +1,290 @@
+namespace vein.core
+
+priv fn write_scalar_schema(mut w: std.json.Writer, kind: ScalarKind) {
+    match kind {
+        .Str => w.field_str("type", "string"),
+        .Bool => w.field_str("type", "boolean"),
+        .Int32 => {
+            w.field_str("type", "integer")
+            w.field_str("format", "int32")
+        },
+        .Int64 => {
+            w.field_str("type", "integer")
+            w.field_str("format", "int64")
+        },
+        .Float64 => {
+            w.field_str("type", "number")
+            w.field_str("format", "double")
+        },
+        .Id => {
+            w.field_str("type", "string")
+            w.field_str("format", "id")
+        },
+        .Uuid => {
+            w.field_str("type", "string")
+            w.field_str("format", "uuid")
+        },
+        .DateTime => {
+            w.field_str("type", "string")
+            w.field_str("format", "date-time")
+        },
+        .Decimal => {
+            w.field_str("type", "string")
+            w.field_str("format", "decimal")
+        },
+        .Json => w.field_str("type", "object"),
+        .Bytes => {
+            w.field_str("type", "string")
+            w.field_str("format", "byte")
+        },
+    }
+}
+
+priv fn write_type_ref_schema(mut w: std.json.Writer, tr: TypeRef) {
+    w.object() { mut ow =>
+        match tr {
+            .Scalar { kind, .. } => write_scalar_schema(mut ow, kind),
+            .Named { name, .. } => ow.field_str("$$ref", "#/components/schemas/$name"),
+            .List { item, .. } => {
+                ow.field_str("type", "array")
+                ow.key("items")
+                write_type_ref_schema(mut ow, item.view().clone())
+            },
+        }
+    }
+}
+
+priv fn write_fields_object_schema(mut w: std.json.Writer, doc: str, fields: [FieldDef]) {
+    w.object() { mut ow =>
+        ow.field_str("type", "object")
+        if !doc.is_empty() {
+            ow.field_str("description", doc)
+        }
+        let req: Vec<str> = []
+        ow.field_object("properties") { mut pw =>
+            for i in 0..fields.len() {
+                let f = fields[i]
+                pw.key(f.name)
+                write_type_ref_schema(mut pw, f.kind)
+                if f.kind.is_non_null() {
+                    req.push(f.name.clone())
+                }
+            }
+        }
+        if req.len() > 0u64 {
+            ow.field_array("required") { mut rw =>
+                for i in 0..req.len() {
+                    rw.str(req[i])
+                }
+            }
+        }
+    }
+}
+
+priv fn write_header_schema(mut w: std.json.Writer, name: str, fmt: str = "") {
+    w.field_object(name) { mut hw =>
+        hw.field_object("schema") { mut sw =>
+            sw.field_str("type", "string")
+            if !fmt.is_empty() {
+                sw.field_str("format", fmt)
+            }
+        }
+    }
+}
+
+priv fn write_problem_response(mut w: std.json.Writer, status: str, description: str, include_accept_query: bool = false) {
+    w.field_object(status) { mut rw =>
+        rw.field_str("description", description)
+        if include_accept_query {
+            rw.field_object("headers") { mut hw =>
+                write_header_schema(mut hw, "Accept-Query")
+            }
+        }
+        rw.field_object("content") { mut cw =>
+            cw.field_object("application/problem+json") { mut mw =>
+                mw.field_object("schema") { mut sw =>
+                    sw.field_str("$$ref", "#/components/schemas/ProblemDetails")
+                }
+            }
+        }
+    }
+}
+
+priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, deprecated: bool) {
+    w.object() { mut ow =>
+        ow.field_str("operationId", op.name)
+        if !op.doc.is_empty() {
+            ow.field_str("summary", op.doc)
+        }
+        if deprecated || op.deprecated.is_some() {
+            ow.field_bool("deprecated", true)
+        }
+        match op.input_type {
+            .Some(in_t) => {
+                ow.field_object("requestBody") { mut rbw =>
+                    rbw.field_bool("required", true)
+                    rbw.field_object("content") { mut cw =>
+                        cw.field_object("application/json") { mut mw =>
+                            mw.field_object("schema") { mut sw =>
+                                sw.field_str("$$ref", "#/components/schemas/$in_t")
+                            }
+                        }
+                    }
+                }
+            },
+            .None => (),
+        }
+        ow.field_object("responses") { mut resw =>
+            resw.field_object("200") { mut okw =>
+                okw.field_str("description", "OK")
+                okw.field_object("headers") { mut hw =>
+                    write_header_schema(mut hw, "X-Request-Id")
+                    if hb.method == "QUERY" {
+                        write_header_schema(mut hw, "Accept-Query")
+                        if hb.supports_equivalent_uri {
+                            write_header_schema(mut hw, "Location", "uri-reference")
+                        }
+                        if hb.supports_snapshot_uri {
+                            write_header_schema(mut hw, "Content-Location", "uri-reference")
+                        }
+                    }
+                    if deprecated {
+                        write_header_schema(mut hw, "Deprecation")
+                        if !hb.sunset.is_empty() {
+                            write_header_schema(mut hw, "Sunset")
+                        }
+                    }
+                }
+                okw.field_object("content") { mut cw =>
+                    cw.field_object("application/json") { mut mw =>
+                        mw.field_object("schema") { mut sw =>
+                            sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                        }
+                    }
+                }
+            }
+            write_problem_response(mut resw, "400", "Bad Request")
+            if hb.method == "QUERY" {
+                write_problem_response(mut resw, "415", "Unsupported Media Type", true)
+            }
+            write_problem_response(mut resw, "422", "Unprocessable Content")
+            write_problem_response(mut resw, "500", "Internal Server Error")
+        }
+    }
+}
+
+priv fn write_problem_details_schema(mut w: std.json.Writer) {
+    w.field_object("ProblemDetails") { mut ow =>
+        ow.field_str("type", "object")
+        ow.field_array("required") { mut rw =>
+            rw.str("type")
+            rw.str("title")
+            rw.str("status")
+            rw.str("code")
+            rw.str("detail")
+            rw.str("request_id")
+        }
+        ow.field_object("properties") { mut pw =>
+            pw.field_object("type") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("title") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("status") { mut fw => fw.field_str("type", "integer") }
+            pw.field_object("code") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("detail") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("request_id") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("trace_id") { mut fw => fw.field_str("type", "string") }
+        }
+    }
+}
+
+/// Pure, canonical, deterministic OpenAPI 3.2 exporter from `vein.core.Registry`.
+/// Single source of truth used by both `vein.http.openapi` and `vein-cli openapi`.
+/// Emits native `paths.<p>.query` (and deprecated `post` only when `compat_post_fallback` is enabled).
+pub fn openapi_json(reg: Registry) -> str {
+    let w = std.json.Writer.new()
+    w.object() { mut root =>
+        root.field_str("openapi", "3.2.0")
+        root.field_object("info") { mut info =>
+            info.field_str("title", reg.service_name)
+            info.field_str("version", reg.version)
+        }
+        root.field_object("paths") { mut paths =>
+            let unique_paths: Vec<str> = []
+            for i in 0..reg.ops.len() {
+                match reg.ops[i].http {
+                    .None => (),
+                    .Some(hb) => {
+                        let seen = for j in 0..unique_paths.len() {
+                            if unique_paths[j] == hb.path {
+                                break true
+                            }
+                        } else {
+                            false
+                        }
+                        if !seen {
+                            unique_paths.push(hb.path.clone())
+                        }
+                    },
+                }
+            }
+            for p_idx in 0..unique_paths.len() {
+                let path = unique_paths[p_idx]
+                paths.field_object(path) { mut path_obj =>
+                    for i in 0..reg.ops.len() {
+                        let op = reg.ops[i]
+                        match op.http {
+                            .None => (),
+                            .Some(hb) => {
+                                if hb.path == path {
+                                    if hb.method == "QUERY" {
+                                        path_obj.key("query")
+                                        write_operation(mut path_obj, op, hb, false)
+                                        if hb.compat_post_fallback {
+                                            path_obj.key("post")
+                                            write_operation(mut path_obj, op, hb, true)
+                                        }
+                                    } else {
+                                        path_obj.key(hb.method.lower())
+                                        write_operation(mut path_obj, op, hb, false)
+                                    }
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+        root.field_object("components") { mut comp =>
+            comp.field_object("schemas") { mut schemas =>
+                write_problem_details_schema(mut schemas)
+                for i in 0..reg.types.len() {
+                    let t = reg.types[i]
+                    schemas.key(t.name)
+                    match t.kind {
+                        .InputObject { fields } => write_fields_object_schema(mut schemas, t.doc, fields.view_of()),
+                        .OutputObject { fields } => write_fields_object_schema(mut schemas, t.doc, fields.view_of()),
+                        .Enum { values } => {
+                            schemas.object() { mut ew =>
+                                ew.field_str("type", "string")
+                                ew.field_array("enum") { mut vw =>
+                                    for j in 0..values.len() {
+                                        vw.str(values[j])
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+    let compact = w.finish()
+    let pretty = try { std.json.format_pretty(compact)? } catch {
+        std.json.Bad { .. } => compact,
+    }
+    "$pretty\n"
+}
+
+/// Pure drift check callable directly inside `blood test`.
+pub fn check_openapi(reg: Registry, committed: str) -> bool {
+    openapi_json(reg) == committed
+}

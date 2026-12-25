@@ -5,25 +5,28 @@ pub struct RedactConfig {
     pub extra_sensitive_keys: Vec<str> = []
 }
 
-/// Strips ANSI escape sequences (CSI/OSC) and C0/DEL control bytes (log-injection defense).
+/// Strips ANSI escape sequences (CSI/OSC), C0/C1/DEL control chars, and Unicode line/paragraph
+/// separators (`U+2028`/`U+2029`). Aborts malformed CSI sequences immediately without swallowing
+/// subsequent valid UTF-8 text.
 pub fn sanitize_str(s: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let raw = std.bytes.of_str(s)
     let bs = raw.view_of()
-    let i: u64 = 0u64
     let n = bs.len()
-    loop (idx: u64 = i) {
+    loop (idx: u64 = 0u64) {
         if idx >= n { break }
         let b = bs[idx]
         if b == 0x1bu8 {
-            // Skip ESC sequence.
             let next = idx + 1u64
             if next < n && bs[next] == '[' {
-                // CSI: ESC [ ... final byte 0x40..=0x7e
+                // ECMA-48 CSI: ESC [ (0x20..=0x3f)* (0x40..=0x7e)
+                // Stop immediately on any byte outside 0x20..=0x7e (e.g. UTF-8 >= 0x80 or ESC)
+                // so unclosed escape sequences never swallow valid UTF-8 text.
                 let end = loop (j: u64 = next + 1u64) {
                     if j >= n { break n }
                     let cb = bs[j]
                     if cb >= 0x40u8 && cb <= 0x7eu8 { break j + 1u64 }
+                    if cb < 0x20u8 || cb > 0x3fu8 { break j }
                     continue(j + 1u64)
                 }
                 continue(end)
@@ -39,8 +42,16 @@ pub fn sanitize_str(s: str) -> str {
             } else {
                 continue(next + 1u64)
             }
+        } else if b == 0xc2u8 && idx + 1u64 < n && bs[idx + 1u64] >= 0x80u8 && bs[idx + 1u64] <= 0x9fu8 {
+            // UTF-8 encoded Unicode C1 control characters (U+0080..=U+009F).
+            out.push_byte(' ')
+            continue(idx + 2u64)
+        } else if b == 0xe2u8 && idx + 2u64 < n && bs[idx + 1u64] == 0x80u8 && (bs[idx + 2u64] == 0xa8u8 || bs[idx + 2u64] == 0xa9u8) {
+            // UTF-8 encoded U+2028 (LS) and U+2029 (PS).
+            out.push_byte(' ')
+            continue(idx + 3u64)
         } else if b < 0x20u8 || b == 0x7fu8 {
-            // Replace control chars with space for single-line safety.
+            // Replace C0/DEL control chars with space for single-line safety.
             out.push_byte(' ')
             continue(idx + 1u64)
         } else {
@@ -54,14 +65,23 @@ pub fn sanitize_str(s: str) -> str {
 pub fn is_sensitive_key(key: str, extra: [str]) -> bool {
     let k = key.lower()
     if k == "authorization"
+        || k == "proxy-authorization"
         || k == "cookie"
         || k == "set-cookie"
         || k == "x-api-key"
+        || k == "api_key"
+        || k == "apikey"
         || k == "password"
+        || k == "passwd"
         || k == "token"
-        || k == "secret"
+        || k == "access_token"
+        || k == "id_token"
         || k == "refresh_token"
-        || k == "client_secret" {
+        || k == "secret"
+        || k == "client_secret"
+        || k == "private_key"
+        || k == "session"
+        || k == "session_id" {
         return true
     }
     for i in 0..extra.len() {

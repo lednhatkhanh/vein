@@ -1,5 +1,14 @@
 namespace vein.http
 
+@derive(Eq, Show, std.Json)
+priv struct ProblemBody {
+    @std.Json(flatten: true) pub base: http.ProblemDetails
+    pub code: str
+    pub request_id: str
+    @std.Json(omit_empty: true) pub trace_id: str = ""
+    @std.Json(omit_empty: true) pub errors: Vec<vein.core.FieldViolation> = []
+}
+
 /// Exhaustive HTTP status mapping for all 13 `vein.core.Error` variants.
 pub fn error_status(err: vein.core.Error) -> u16 {
     match err {
@@ -37,23 +46,8 @@ priv fn status_title(status: u16) -> str {
     }
 }
 
-priv fn push_violations_json(mut out: std.bytes.Bytes, fields: [vein.core.FieldViolation]) {
-    out.push_byte('[')
-    for i in 0..fields.len() {
-        if i > 0u64 { out.push_byte(',') }
-        let fv = fields[i]
-        out.push_str("{\"path\":")
-        std.json.push_str(mut out, fv.path)
-        out.push_str(",\"code\":")
-        std.json.push_str(mut out, fv.code)
-        out.push_str(",\"message\":")
-        std.json.push_str(mut out, fv.message)
-        out.push_byte('}')
-    }
-    out.push_byte(']')
-}
-
-/// Converts `vein.core.Error` into an RFC 9457 `application/problem+json` response,
+/// Converts `vein.core.Error` into an RFC 9457 `application/problem+json` response using
+/// Blood's `http.ProblemDetails` + `http.Response.problem_json` (`@derive(std.Json)`),
 /// respecting `http.ProblemPolicy` and embedding `request_id` + `trace_id`.
 pub fn error_to_response(err: vein.core.Error, policy: http.ProblemPolicy, ctx: vein.core.Context) -> http.Response {
     let status = error_status(err)
@@ -68,44 +62,25 @@ pub fn error_to_response(err: vein.core.Error, policy: http.ProblemPolicy, ctx: 
         .Internal { trace_id, .. } if !trace_id.is_empty() => trace_id.clone(),
         _ => ctx.trace_id_hex() ?? "",
     }
-
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("{\"type\":")
-    std.json.push_str(mut out, "https://vein.dev/problems/$code")
-    out.push_str(",\"title\":")
-    std.json.push_str(mut out, status_title(status))
-    out.push_str(",\"status\":")
-    out.push_u64(status.to_u64())
-    out.push_str(",\"code\":")
-    std.json.push_str(mut out, code)
-    out.push_str(",\"detail\":")
-    std.json.push_str(mut out, detail)
-    out.push_str(",\"request_id\":")
-    std.json.push_str(mut out, ctx.request_id)
-    if !trace_id.is_empty() {
-        out.push_str(",\"trace_id\":")
-        std.json.push_str(mut out, trace_id)
+    let violations: Vec<vein.core.FieldViolation> = match err {
+        .InvalidInput { fields, .. } => fields.clone(),
+        .Unprocessable { fields, .. } => fields.clone(),
+        _ => [],
     }
-    match err {
-        .InvalidInput { fields, .. } if fields.len() > 0u64 => {
-            out.push_str(",\"errors\":")
-            push_violations_json(mut out, fields.view_of())
+    let body = ProblemBody {
+        base: http.ProblemDetails {
+            kind: "https://vein.dev/problems/$code",
+            title: status_title(status),
+            status: .Some(status),
+            detail,
         },
-        .Unprocessable { fields, .. } if fields.len() > 0u64 => {
-            out.push_str(",\"errors\":")
-            push_violations_json(mut out, fields.view_of())
-        },
-        _ => (),
+        code,
+        request_id: ctx.request_id.clone(),
+        trace_id,
+        errors: violations,
     }
-    out.push_byte('}')
 
-    let body = out.to_str() ?? "{\"status\":500,\"code\":\"internal\"}"
-    let res = http.Response {
-        status,
-        content_type: http.PROBLEM_MEDIA_TYPE,
-        headers: "",
-        body: http.Body.Text(body),
-    }
+    let res = http.Response.problem_json<ProblemBody>(status, body)
     let res2 = match err {
         .UnsupportedMediaType { accepted, .. } if accepted.len() > 0u64 => {
             res.with_header("Accept-Query", format_accept_query(accepted.view_of()))

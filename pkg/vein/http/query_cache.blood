@@ -14,15 +14,41 @@ pub struct CachedQueryResponse {
 }
 
 /// Canonicalizes a JSON payload into deterministic compact key-sorted JSON bytes.
-/// Ensures identical queries with different whitespace or object key order hit the same cache entry.
+/// Enforces:
+/// - `std.json.MAX_DEPTH` recursion bound (preventing stack exhaustion)
+/// - strict rejection of trailing non-whitespace bytes after the root value
+/// - strict rejection of duplicate object keys (preventing cache-vs-origin parser differentials)
 pub fn canonicalize_json(raw: [u8]) -> Vec<u8> fails { vein.core.Error } {
-    let cur = std.json.Cursor.new(raw)
+    let start = std.json.skip_ws(raw, 0u64)
+    if start >= raw.len() {
+        fail vein.core.invalid_input("invalid_json", "request body is empty")
+    }
+    try {
+        std.json.check_depth_at(raw, start, 0u64)?
+    } catch {
+        std.json.Bad { .. } => fail vein.core.invalid_input("json_too_deep", "JSON nesting exceeds maximum depth"),
+    }
+    let slice = raw[start..raw.len()]
+    let cur = std.json.Cursor.new(slice)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    push_canonical_cursor(cur, mut out)?
+    push_canonical_cursor(cur, mut out, 0u64)?
+    let end_cur = cur
+    try {
+        end_cur.skip_value()?
+    } catch {
+        std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "request body is not valid JSON"),
+    }
+    let trailing = std.json.skip_ws(raw, start + end_cur.offset())
+    if trailing < raw.len() {
+        fail vein.core.invalid_input("trailing_json_bytes", "unexpected trailing bytes after JSON value")
+    }
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes) fails { vein.core.Error } {
+priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes, depth: u64) fails { vein.core.Error } {
+    if depth > std.json.MAX_DEPTH {
+        fail vein.core.invalid_input("json_too_deep", "JSON nesting exceeds maximum depth")
+    }
     let kind = try { c.kind()? } catch {
         std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "request body is not valid JSON"),
     }
@@ -58,7 +84,7 @@ priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes) fail
                     .Some(elem) => {
                         if !first { out.push_byte(',') }
                         first = false
-                        push_canonical_cursor(elem, mut out)?
+                        push_canonical_cursor(elem, mut out, depth + 1u64)?
                         continue
                     },
                     .None => break,
@@ -75,11 +101,11 @@ priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes) fail
                 }
                 match next_f {
                     .Some(f) => {
-                        let key_str = std.text.from_utf8_slice(f.key_raw) catch {
-                            std.Malformed { .. } => fail vein.core.invalid_input("invalid_json", "invalid utf-8 object key"),
+                        let key_str = std.json.key_str(f.key_raw) catch {
+                            std.json.Bad { .. } => fail vein.core.invalid_input("invalid_json", "invalid object key"),
                         }
                         let val_buf: std.bytes.Bytes = std.bytes.Bytes.new()
-                        push_canonical_cursor(f.value, mut val_buf)?
+                        push_canonical_cursor(f.value, mut val_buf, depth + 1u64)?
                         entries.push((key_str, std.bytes.Bytes.into_vec(move val_buf)))
                         continue
                     },
@@ -93,8 +119,14 @@ priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes) fail
             }
             out.push_byte('{')
             for i in 0..entries.len() {
-                if i > 0u64 { out.push_byte(',') }
                 let (k, v_bytes) = entries[i]
+                if i > 0u64 {
+                    let (prev_k, _) = entries[i - 1u64]
+                    if k == prev_k {
+                        fail vein.core.invalid_input("duplicate_json_key", "duplicate object key '$k'")
+                    }
+                    out.push_byte(',')
+                }
                 std.json.push_str(mut out, k)
                 out.push_byte(':')
                 out.push_bytes(v_bytes.view_of())
@@ -105,8 +137,8 @@ priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes) fail
 }
 
 /// SipHash-keyed in-process `QUERY` cache wrapping `cache.Loading`.
-/// Pre-hashes `(content_type, accept, canonical_input)` with `app_sip_key` so `cache.Loading`'s
-/// unseeded `Eq + Hash` table is immune to HashDoS.
+/// Pre-hashes `(scope_key, content_type, accept, canonical_input)` with `app_sip_key` so
+/// `cache.Loading`'s unseeded `Eq + Hash` table is immune to HashDoS and cross-principal leaks.
 pub struct QueryCache {
     priv inner: cache.Loading<QueryCacheKey, CachedQueryResponse, vein.core.Error>
     priv sip_key: std.crypto.SipKey
@@ -137,6 +169,7 @@ pub fn QueryCache.stats(c: QueryCache) -> cache.Loading.Stats {
 pub fn QueryCache.compute_key(
     c: QueryCache,
     route_id: u32,
+    scope_key: str,
     content_type: str,
     accept: str,
     raw_body: [u8],
@@ -150,6 +183,8 @@ pub fn QueryCache.compute_key(
         raw_body.to_vec()
     }
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_str(scope_key)
+    buf.push_byte(0u8)
     buf.push_str(content_type)
     buf.push_byte(0u8)
     buf.push_str(accept)

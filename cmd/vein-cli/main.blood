@@ -1,23 +1,147 @@
 namespace vein.cli
 
-priv fn build_cli_spec(as_json: bool) -> cli.Spec {
-    let spec = cli.root("vein", "Agent-first CLI for the Vein Blood backend framework")
-    let spec2 = cli.with_version(move spec, "0.1.0")
-    let spec3 = if as_json { cli.with_error_style(move spec2, .Json) } else { move spec2 }
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "new", "Scaffold a minimal Vein workspace")
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "map", "Dump routes, SchemaIR, and lanes")
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "gen", "Generate static per-route-group middleware wrappers")
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "openapi", "Export or drift-check OpenAPI 3.2 spec")
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "doctor", "Audit caps, lexicon lint, and unaudited crypto/TLS")
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "guide", "Show concise offline framework guides")
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "db", "Reserved slot for deferred marrow.* SQL stack")
-    let _ = cli.sub(mut spec3, cli.ROOT_CMD, "completion", "Emit shell completions (bash|zsh|fish)")
-    spec3
+@derive(Copy)
+priv struct CliCmds {
+    pub new_id: cli.CmdId
+    pub map_id: cli.CmdId
+    pub openapi_id: cli.CmdId
+    pub doctor_id: cli.CmdId
+    pub guide_id: cli.CmdId
+    pub db_id: cli.CmdId
+    pub completion_id: cli.CmdId
 }
 
-priv fn cmd_completion(args: [str], spec: cli.Spec, as_json: bool) -> u8 needs { std.sys.Stdio } {
-    let sh_name: str = if args.len() > 0u64 { args[0].lower() } else { "bash" }
-    let shell: Option<cli.Shell> = match sh_name {
+priv fn flag_attrs(long: str, help: str) -> cli.Attrs {
+    cli.Attrs {
+        role: .Flag { long: long.clone() },
+        help: help.clone(),
+        opts: cli.ArgOptions {},
+        section: "",
+        hidden: false,
+        short_help: true,
+        complete: "",
+        choices: [],
+    }
+}
+
+priv fn opt_attrs(long: str, value_name: str, help: str, default_val: Option<str> = .None) -> cli.Attrs {
+    cli.Attrs {
+        role: .Option { long: long.clone(), value_name: value_name.clone(), default: default_val.clone() },
+        help: help.clone(),
+        opts: cli.ArgOptions {},
+        section: "",
+        hidden: false,
+        short_help: true,
+        complete: "",
+        choices: [],
+    }
+}
+
+priv fn pos_attrs(value_name: str, help: str, default_val: Option<str> = .None, choices: Vec<str> = []) -> cli.Attrs {
+    cli.Attrs {
+        role: .Positional { value_name: value_name.clone(), default: default_val.clone() },
+        help: help.clone(),
+        opts: cli.ArgOptions {},
+        section: "",
+        hidden: false,
+        short_help: true,
+        complete: "",
+        choices: choices.clone(),
+    }
+}
+
+priv fn add_json_flag(mut spec: cli.Spec, cmd: cli.CmdId) {
+    let _ = cli.arg(mut spec, cmd, "json", .Flag, flag_attrs("json", "Emit versioned JSON envelope"))
+}
+
+priv fn build_cli_spec(as_json_errors: bool) -> (cli.Spec, CliCmds) {
+    let spec = cli.root("vein", "Agent-first CLI for the Vein Blood backend framework")
+    let spec2 = cli.with_version(move spec, "0.1.0")
+    let spec3 = if as_json_errors { cli.with_error_style(move spec2, .Json) } else { move spec2 }
+    add_json_flag(mut spec3, cli.ROOT_CMD)
+
+    let new_id = cli.sub(mut spec3, cli.ROOT_CMD, "new", "Scaffold a minimal runnable Vein HTTP workspace")
+    let _ = cli.arg(mut spec3, new_id, "name", .Maybe, pos_attrs("NAME", "Project package name"))
+    let _ = cli.arg(mut spec3, new_id, "dir", .Maybe, opt_attrs("dir", "PATH", "Target output directory"))
+    let _ = cli.arg(mut spec3, new_id, "dry_run", .Flag, flag_attrs("dry-run", "Show planned actions without writing files"))
+    let _ = cli.arg(mut spec3, new_id, "diff", .Flag, flag_attrs("diff", "Show unified diff preview without writing files"))
+    let _ = cli.arg(mut spec3, new_id, "force", .Flag, flag_attrs("force", "Overwrite existing scaffold files"))
+    add_json_flag(mut spec3, new_id)
+
+    let map_id = cli.sub(mut spec3, cli.ROOT_CMD, "map", "Dump routes, SchemaIR, and lanes")
+    let _ = cli.arg(mut spec3, map_id, "registry_json", .Maybe, opt_attrs("registry-json", "PATH", "Path to registry.json", .Some("registry.json")))
+    let _ = cli.arg(mut spec3, map_id, "filter", .Maybe, opt_attrs("filter", "TEXT", "Substring filter on operation name"))
+    let _ = cli.arg(mut spec3, map_id, "protocol", .Maybe, opt_attrs("protocol", "PROTO", "Filter by protocol (e.g. http)"))
+    add_json_flag(mut spec3, map_id)
+
+    let openapi_id = cli.sub(mut spec3, cli.ROOT_CMD, "openapi", "Export or drift-check OpenAPI 3.2 spec")
+    let _ = cli.arg(mut spec3, openapi_id, "registry_json", .Maybe, opt_attrs("registry-json", "PATH", "Path to registry.json", .Some("registry.json")))
+    let _ = cli.arg(mut spec3, openapi_id, "out", .Maybe, opt_attrs("out", "PATH", "Output OpenAPI 3.2 JSON path", .Some("openapi.json")))
+    let _ = cli.arg(mut spec3, openapi_id, "check", .Flag, flag_attrs("check", "Fail with exit 2 if spec drifted"))
+    let _ = cli.arg(mut spec3, openapi_id, "dry_run", .Flag, flag_attrs("dry-run", "Show planned write without modifying files"))
+    add_json_flag(mut spec3, openapi_id)
+
+    let doctor_id = cli.sub(mut spec3, cli.ROOT_CMD, "doctor", "Audit caps, lexicon lint, and unaudited crypto/TLS")
+    let _ = cli.arg(mut spec3, doctor_id, "root", .Maybe, opt_attrs("root", "PATH", "Workspace root directory", .Some(".")))
+    let _ = cli.arg(mut spec3, doctor_id, "strict", .Flag, flag_attrs("strict", "Promote warnings to errors (exit 2)"))
+    add_json_flag(mut spec3, doctor_id)
+
+    let guide_id = cli.sub(mut spec3, cli.ROOT_CMD, "guide", "Show concise offline framework guides")
+    let _ = cli.arg(mut spec3, guide_id, "topic", .Maybe, pos_attrs("TOPIC", "Guide topic name", .Some("list")))
+    add_json_flag(mut spec3, guide_id)
+
+    let db_id = cli.sub(mut spec3, cli.ROOT_CMD, "db", "Reserved slot for deferred marrow.* SQL stack")
+    add_json_flag(mut spec3, db_id)
+
+    let completion_id = cli.sub(mut spec3, cli.ROOT_CMD, "completion", "Emit shell completions (bash|zsh|fish)")
+    let _ = cli.arg(mut spec3, completion_id, "shell", .Maybe, pos_attrs("SHELL", "Shell name", .Some("bash"), ["bash", "zsh", "fish"]))
+    add_json_flag(mut spec3, completion_id)
+
+    (spec3, CliCmds { new_id, map_id, openapi_id, doctor_id, guide_id, db_id, completion_id })
+}
+
+priv fn wants_json_errors(args: [str]) -> bool {
+    for i in 0..args.len() {
+        if args[i] == "--" { break }
+        if args[i] == "--json" { return true }
+    }
+    false
+}
+
+priv fn first_text(m: cli.Matches, cmd: cli.CmdId, field: str) -> Option<str> {
+    let vals = cli.texts(m, cmd, field)
+    if vals.len() > 0u64 {
+        .Some(vals[0].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn is_known_flag(s: str) -> bool {
+    s == "--json" || s == "--strict" || s == "--check" || s == "--dry-run" || s == "--diff" || s == "--force" || s == "--help" || s == "-h"
+}
+
+priv fn checked_opt(m: cli.Matches, cmd: cli.CmdId, field: str, flag_name: str, as_json: bool) -> Result<Option<str>, u8> needs { std.sys.Stdio } {
+    match first_text(m, cmd, field) {
+        .Some(v) if is_known_flag(v) => {
+            let rc = emit_result(Envelope {
+                ok: false,
+                command: "",
+                diagnostics: [Diagnostic { severity: "error", code: "missing_option_value", message: "flag '$flag_name' requires a value, got '$v'" }],
+            }, as_json, EXIT_USAGE_OR_DRIFT)
+            .Err(rc)
+        },
+        other => .Ok(other),
+    }
+}
+
+priv fn flag_set(m: cli.Matches, cmd: cli.CmdId, field: str) -> bool {
+    cli.count_hits(m, cmd, field) > 0u64
+}
+
+priv fn cmd_completion_parsed(sh_name: str, spec: cli.Spec, as_json: bool) -> u8 needs { std.sys.Stdio } {
+    let lower = sh_name.lower()
+    let shell: Option<cli.Shell> = match lower {
         "bash" => .Some(.Bash),
         "zsh" => .Some(.Zsh),
         "fish" => .Some(.Fish),
@@ -27,10 +151,15 @@ priv fn cmd_completion(args: [str], spec: cli.Spec, as_json: bool) -> u8 needs {
         .Some(sh) => {
             let script = cli.complete(spec, sh)
             if as_json {
+                let w = std.json.Writer.new()
+                w.object() { mut obj =>
+                    obj.field_str("shell", lower)
+                    obj.field_u64("bytes", script.len())
+                }
                 emit_result(Envelope {
                     ok: true,
                     command: "completion",
-                    data_json: .Some("{\"shell\":\"$sh_name\",\"bytes\":${script.len()}}"),
+                    data_json: .Some(w.finish()),
                 }, true, EXIT_OK)
             } else {
                 write_out_best_effort(script)
@@ -45,37 +174,64 @@ priv fn cmd_completion(args: [str], spec: cli.Spec, as_json: bool) -> u8 needs {
     }
 }
 
-/// Testable in-process CLI entry point (tested under `MemFs` + `Stdio.Capture`).
+/// Testable in-process CLI entry point powered by `std.cli` (`cli.matches` + `cli.report`).
+/// Tested under `MemFs` + `Stdio.Capture`.
 pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let as_json = has_flag(args.view_of(), "--json")
+    let json_err_mode = wants_json_errors(args.view_of())
+    let (spec, ids) = build_cli_spec(json_err_mode)
+
     if args.len() == 0u64 {
-        let spec = build_cli_spec(as_json)
-        let help = cli.help(spec, cli.ROOT_CMD, .Short)
+        write_out_best_effort(cli.help(spec, cli.ROOT_CMD, .Short))
+        return EXIT_USAGE_OR_DRIFT
+    }
+
+    let m = match try cli.matches(move spec, args) {
+        .Ok(parsed) => parsed,
+        .Err(u) => return cli.report(move u),
+    }
+
+    let chosen = cli.chosen(m, cli.ROOT_CMD)
+    let as_json = flag_set(m, cli.ROOT_CMD, "json") || flag_set(m, chosen, "json")
+
+    if chosen == cli.ROOT_CMD {
+        let (hspec, _) = build_cli_spec(as_json)
         if as_json {
             return emit_result(Envelope {
                 ok: false,
                 command: "",
-                diagnostics: [Diagnostic { severity: "error", code: "missing_subcommand", message: "pass a subcommand: new, map, gen, openapi, doctor, guide, db, completion" }],
+                diagnostics: [Diagnostic { severity: "error", code: "missing_subcommand", message: "pass a subcommand: new, map, openapi, doctor, guide, db, completion" }],
             }, true, EXIT_USAGE_OR_DRIFT)
         }
-        write_out_best_effort(help)
+        write_out_best_effort(cli.help(hspec, cli.ROOT_CMD, .Short))
         return EXIT_USAGE_OR_DRIFT
     }
 
-    let sub = args[0].clone()
-    let rest: Vec<str> = []
-    for i in 1u64..args.len() {
-        rest.push(args[i].clone())
+    if chosen == ids.new_id {
+        let name = first_text(m, ids.new_id, "name") ?? ""
+        let dir = match checked_opt(m, ids.new_id, "dir", "--dir", as_json) { .Ok(v) => v, .Err(rc) => return rc }
+        return cmd_new_parsed(move name, move dir, flag_set(m, ids.new_id, "dry_run"), flag_set(m, ids.new_id, "diff"), flag_set(m, ids.new_id, "force"), as_json)
     }
-
-    match sub {
-        "new" => cmd_new(rest.view_of(), as_json),
-        "map" => cmd_map(rest.view_of(), as_json),
-        "gen" => cmd_gen(rest.view_of(), as_json),
-        "openapi" => cmd_openapi(rest.view_of(), as_json),
-        "doctor" => cmd_doctor(rest.view_of(), as_json),
-        "guide" => cmd_guide(rest.view_of(), as_json),
-        "db" => emit_result(Envelope {
+    if chosen == ids.map_id {
+        let reg_path = (match checked_opt(m, ids.map_id, "registry_json", "--registry-json", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "registry.json"
+        let filter = (match checked_opt(m, ids.map_id, "filter", "--filter", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? ""
+        let proto = (match checked_opt(m, ids.map_id, "protocol", "--protocol", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? ""
+        return cmd_map_parsed(move reg_path, filter, proto, as_json)
+    }
+    if chosen == ids.openapi_id {
+        let reg_path = (match checked_opt(m, ids.openapi_id, "registry_json", "--registry-json", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "registry.json"
+        let out_path = (match checked_opt(m, ids.openapi_id, "out", "--out", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "openapi.json"
+        return cmd_openapi_parsed(move reg_path, move out_path, flag_set(m, ids.openapi_id, "check"), flag_set(m, ids.openapi_id, "dry_run"), as_json)
+    }
+    if chosen == ids.doctor_id {
+        let root = (match checked_opt(m, ids.doctor_id, "root", "--root", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "."
+        return cmd_doctor_parsed(root, flag_set(m, ids.doctor_id, "strict"), as_json)
+    }
+    if chosen == ids.guide_id {
+        let topic = first_text(m, ids.guide_id, "topic") ?? "list"
+        return cmd_guide_parsed(topic, as_json)
+    }
+    if chosen == ids.db_id {
+        return emit_result(Envelope {
             ok: false,
             command: "db",
             diagnostics: [Diagnostic {
@@ -83,23 +239,19 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 code: "deferred",
                 message: "SQL stack (marrow.*) is deferred to a separate track; vein db is reserved",
             }],
-        }, as_json, EXIT_USAGE_OR_DRIFT),
-        "completion" => cmd_completion(rest.view_of(), build_cli_spec(as_json), as_json),
-        "--help" | "-h" | "help" => {
-            let spec = build_cli_spec(as_json)
-            write_out_best_effort(cli.help(spec, cli.ROOT_CMD, .Short))
-            EXIT_OK
-        },
-        _ => emit_result(Envelope {
-            ok: false,
-            command: sub.clone(),
-            diagnostics: [Diagnostic {
-                severity: "error",
-                code: "unknown_subcommand",
-                message: "unknown subcommand '$sub'; run `vein --help`",
-            }],
-        }, as_json, EXIT_USAGE_OR_DRIFT),
+        }, as_json, EXIT_USAGE_OR_DRIFT)
     }
+    if chosen == ids.completion_id {
+        let sh = first_text(m, ids.completion_id, "shell") ?? "bash"
+        let (cspec, _) = build_cli_spec(as_json)
+        return cmd_completion_parsed(sh, cspec, as_json)
+    }
+
+    emit_result(Envelope {
+        ok: false,
+        command: "",
+        diagnostics: [Diagnostic { severity: "error", code: "unknown_subcommand", message: "unknown subcommand; run `vein --help`" }],
+    }, as_json, EXIT_USAGE_OR_DRIFT)
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {

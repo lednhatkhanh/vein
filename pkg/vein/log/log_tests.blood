@@ -113,11 +113,19 @@ test "Redactor scrubs secrets, strips ANSI/control chars, and omits QUERY bodies
     assert find_field_str(r, "safe") == .Some("ok !")
     ring.close()
 
-    // OSC/BEL, OSC/ST, truncated ESC/CSI sequences, extra_sensitive_keys, log_query_bodies opt-in, and span redaction.
+    // OSC/BEL, OSC/ST, truncated ESC/CSI sequences, multi-byte UTF-8 after unclosed CSI,
+    // C1/U+2028/U+2029 stripping, extra_sensitive_keys, log_query_bodies opt-in, and span redaction.
     assert sanitize_str("a\x1b]0;title\x07b") == "ab"
     assert sanitize_str("a\x1b]2;title\x1b\\b") == "ab"
     assert sanitize_str("ok\x1b[31") == "ok"
     assert sanitize_str("ok\x1b") == "ok"
+    assert sanitize_str("hello\x1b[é€") == "helloé€"
+    assert sanitize_str("a\u{0085}b\u{2028}c\u{2029}d") == "a b c d"
+    assert is_sensitive_key("proxy-authorization", [])
+    assert is_sensitive_key("access_token", [])
+    assert is_sensitive_key("private_key", [])
+    assert is_sensitive_key("session_id", [])
+    assert is_sensitive_key("passwd", [])
 
     let ring2 = log.Ring.Buffer.new(16u64)
     let custom_cfg = RedactConfig { log_query_bodies: true, extra_sensitive_keys: ["x-tenant-secret"] }
@@ -230,8 +238,28 @@ priv fn count_occurrences(haystack: str, needle: str) -> u64 {
     count
 }
 
-test "Sink emits CRI-safe JSONL, PrettyDev, min_level filtering, spans, and deduplicates trace fields" {
-    let lock = std.sync.Shared.new_mutex<u64>(0u64)
+test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with parent_id, PrettyDev, and deduplicates trace fields" {
+    let nan_val = 0.0f64 / 0.0f64
+    let inf_val = 1.0f64 / 0.0f64
+    let float_rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Info,
+        target: "vein.float",
+        ts_ns: 500i64,
+        ctx: .None,
+        parent_id: .None,
+        msg: "floats",
+        fields: [log.OwnedField.float("nan", nan_val), log.OwnedField.float("inf", inf_val), log.OwnedField.float("ok", 1.5f64)],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let float_line = format_jsonl_line(float_rec, DEFAULT_MAX_LINE_BYTES)
+    let fcur = std.json.Cursor.new(std.bytes.of_str(float_line).view_of())
+    assert fcur.field("nan")?.kind()? == .Null
+    assert fcur.field("inf")?.kind()? == .Null
+    assert fcur.field("ok")?.as_f64()? == 1.5f64
+
+    let lock = new_sink_state()
     defer std.sync.Shared.release_mutex(move lock)
     let lock_json = lock.share()
     defer std.sync.Shared.release_mutex(move lock_json)
@@ -249,7 +277,7 @@ test "Sink emits CRI-safe JSONL, PrettyDev, min_level filtering, spans, and dedu
     assert sc.is_some()
 
     provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
-        // 1. OtelJson on Stdout: drops Debug, deduplicates trace envelope fields, emits SpanBegin + SpanEnd.
+        // 1. OtelJson on Stdout: drops Debug, deduplicates trace envelope fields, emits root + child SpanBegin/SpanEnd.
         provide { Sink(Config { output: .Stdout, format: .OtelJson, min_level: .Info }, lock_json) } {
             std.Log.debug("dropped", [])
             std.Log.log(.Info, "vein.access", "req", [
@@ -258,20 +286,32 @@ test "Sink emits CRI-safe JSONL, PrettyDev, min_level filtering, spans, and dedu
                 std.log.Field.Bool("trace_sampled", false),
                 std.log.Field.Str("route", "/notes"),
             ], sc)
+            let root_sp = std.Log.span("root.op", [])
             let sp = std.Log.span_at(.Info, "vein.work", sc, "db.query", [std.log.Field.Uint("rows", 3u64)])
             sp.end_with(.Ok, [std.log.Field.Bool("ok", true)])
+            root_sp.end_with(.Ok, [])
         }
         let stdout = std.sys.Stdio.Capture.stdout_text()?
         assert !stdout.contains("dropped")
         let lines = stdout.lines()
-        assert lines.len() == 3u64
+        // req + root.begin + db.begin + db.end + root.end = 5 lines
+        assert lines.len() == 5u64
         assert count_occurrences(lines[0], "\"trace_id\"") == 1u64
         assert !lines[0].contains("dup_should_drop")
         let c0 = std.json.Cursor.new(std.bytes.of_str(lines[0]).view_of())
         assert c0.field("trace_id")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
         assert c0.field("trace_sampled")?.as_bool()?
-        let c2 = std.json.Cursor.new(std.bytes.of_str(lines[2]).view_of())
-        assert c2.field("msg")?.as_str()? == "span.end"
+        let c_root_begin = std.json.Cursor.new(std.bytes.of_str(lines[1]).view_of())
+        assert c_root_begin.field("kind")?.as_str()? == "span_begin"
+        assert c_root_begin.field("msg")?.as_str()? == "root.op"
+        let c_child_begin = std.json.Cursor.new(std.bytes.of_str(lines[2]).view_of())
+        assert c_child_begin.field("parent_span_id")?.as_str()? == "00f067aa0ba902b7"
+        assert c_child_begin.field("span_id")?.as_str()? != "00f067aa0ba902b7"
+        let c_child_end = std.json.Cursor.new(std.bytes.of_str(lines[3]).view_of())
+        assert c_child_end.field("msg")?.as_str()? == "span.end"
+        assert c_child_end.field("kind")?.as_str()? == "span_end"
+        assert c_child_end.field("status")?.as_str()? == "ok"
+        assert c_child_end.field("parent_span_id")?.as_str()? == "00f067aa0ba902b7"
         std.sys.Stdio.Capture.clear_stdout()
 
         // 2. Stderr routing.

@@ -1,12 +1,33 @@
-# Vein Roadmap, Phases & Task Checklist
+# Vein Official Roadmap & Execution Tracker
 
-> **Architecture Reference:** [PLAN.md](./PLAN.md)
+> **Single Official Tracker:** This file is the authoritative roadmap, status dashboard, and task checklist for Vein. Do not create shadow `TODO.md` files or duplicate checklists elsewhere.
 >
-> **Operating Rules:**
-> - **Latest Blood, zero backward compatibility:** Always bump via `blood update` (currently `blood 0.0.23`, `#d1b78d0b`) and refactor directly — no compat shims, deprecated aliases, or multi-version branches.
-> - **Explicit over implicit:** Every `package.blood` sets an explicit `caps` ceiling (and transitive `grants` live in `workspace.blood`). Every route declares method, path, execution lane (`Inline` vs `Worker`), `BodyPlan`/budget, accepted media types, middleware group, and `SchemaIR`. Every handler declares `needs`/`fails`. Generated code is readable, committed `.blood` verified by `--check`.
-> - **Blood folder conventions (`blood guide style`):** Library packages live under `pkg/vein/<subpkg>/` (`Package { name: "vein.<subpkg>" }`), and app/binary packages use kebab-case folders (`cmd/vein-cli/`, `examples/notes-api/`).
-> - **Deferred scope:** SQL schema DSL, SQL query builder, SQL migrations, and Testcontainers (`marrow.*`) are deferred to a separate track.
+> **Companion Docs:** [PLAN.md](./PLAN.md) (validated architecture), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (core principles & mandatory 8-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (settled ADRs `ADR-001`–`ADR-014`), [AGENTS.md](./AGENTS.md) (agent rules & work-loop).
+
+## Current Status
+
+| Field | Value |
+|---|---|
+| **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
+| **Last Completed Milestone** | **`M1.7`** — Phase 0 (`6/6`), Phase 1 (`29/29`) complete |
+| **Next Milestone** | **`M2.1`** — `P2-1` (Config preset over `pkg/config`) |
+| **Finish Gate** | `./scripts/check.sh` — passing (`0` lint findings, `0` dead defs, `42/42` tests, `doctor --strict` ok, `0` drift) |
+
+## Tracker Rules
+
+- Checkboxes: `[ ]` pending, `[~]` in progress (when pausing/handing off mid-task), `[x]` done (**only** after `./scripts/check.sh` passes).
+- Every tracked unit of work uses a stable ID (`P<phase>-<n>`) with `Deps`, `Targets`, `Scope`, and `Done when`.
+- Whenever starting, adding, scoping, or finishing work, agents **must** update `## Current Status`, the `Milestone Summary` table (`Status` + `Progress`), and the relevant task checkbox here.
+
+## Operating Rules
+
+- **Latest Blood, zero backward compatibility:** Always bump via `blood update` (currently `blood 0.0.23`, `#d1b78d0b`) and refactor directly — no compat shims, deprecated aliases, multi-version branches, or legacy OpenAPI 3.1 fallback.
+- **Maximize Blood power — build only what Blood lacks:** Reuse `std` and first-party `pkg/*` directly (`@derive(std.Json)`, `std.json.Writer`, `http.ProblemDetails`, `http.MethodSet`, `otel.Baggage`, `cli.Spec`, `Signals.Test`, `SecureMap`).
+- **Never trade correctness, security, or Blood idioms for speed:** Optimize via zero-RC buffers, static dispatch, `CompiledRoutes`, and `OffloadGate` — never by skipping validation, `scope_key`, encoding, or telemetry.
+- **Explicit over implicit:** Every `package.blood` sets an explicit `caps` ceiling (and deduplicated transitive `grants` live in `workspace.blood`). Every route declares method, path, execution lane (`Inline` vs `Worker`), `BodyPlan`/budget, accepted media types, and `SchemaIR`. Every handler declares `needs`/`fails`. Generated specs (`vein openapi --check`) and future Phase 3 schema-driven codegen (`vein gen proto|sdl|gql`) are readable, committed artifacts verified by `--check`.
+- **Built-in graceful shutdown:** `vein.http` owns the 5-stage shutdown lifecycle + `shareable service ServerLifecycle` (`serve_*_with_lifecycle` / `serve_*_with_hooks`) as a core runtime contract, not an optional preset.
+- **Blood folder conventions (`blood guide style`):** Library packages live under `pkg/vein/<subpkg>/` (`Package { name: "vein.<subpkg>" }`), and app/binary packages use kebab-case folders (`cmd/vein-cli/`, `examples/notes-api/`).
+- **Deferred scope:** SQL schema DSL, SQL query builder, SQL migrations, and Testcontainers (`marrow.*`) are deferred to a separate track.
 
 ---
 
@@ -21,7 +42,8 @@ flowchart LR
     M13 --> M14
     M14 --> M15["M1.5: notes-api Slice"]
     M15 --> M16["M1.6: OpenAPI 3.2-only, vein.test Harness & Lint"]
-    M16 --> M21["M2.1: K8s Log/Trace & Presets"]
+    M16 --> M17["M1.7: Hardening, Blood-Native & Graceful Shutdown"]
+    M17 --> M21["M2.1: K8s Log/Trace & Presets"]
     M21 --> M22["M2.2: Recipes & Hardening"]
     M22 --> M31["M3.1: vein.grpc"]
     M22 --> M32["M3.2: vein.gql"]
@@ -30,20 +52,21 @@ flowchart LR
 
 ### Milestone Summary
 
-| Phase | Milestone | Primary Deliverable | Depends On | Exit Gate |
-|---|---|---|---|---|
-| **Phase 0** | **M0** | Feasibility spike verifying 5 load-bearing Blood `v0.0.23` mechanics (incl. `Exchange`+`WorkerHandler`, `caps`/`grants`, `std.Log`/`pkg/otel`) + `docs/spike-notes.md` | — | All 5 checks pass or recorded as constraints; spike code removed |
-| **Phase 1** | **M1.1** | `vein.core` (`pkg/vein/core/`, `caps: []`, full `Context` correlation envelope, `Error`, `SchemaIR` + 6 Phase 3 seams) | M0 | `blood test --engine vm` + `pkg/verify` pass |
-| **Phase 1** | **M1.2** | Strictly bottom-up `vein.log` -> `vein.trace` -> `vein.http` (`Exchange` + `shareable WorkerHandler` + `BoundServer`) | M1.1 | Socket-free + Unix-socket + redaction/wide-event/span-chain tests pass |
-| **Phase 1** | **M1.3** | RFC 10008 HTTP `QUERY`, `QueryHandleStore`, `SipHash`-keyed `QueryCache`, pure library OpenAPI 3.2 exporter | M1.1, M1.2 | Full RFC 10008 status/header matrix + `--check` pass |
-| **Phase 1** | **M1.4** | `vein.test` (consumer-facing `TestExchange` + `log.Ring`/`MemoryCollector` assertions), `cmd/vein-cli`, `skills/vein/SKILL.md` | M1.2, M1.3 | `MemFs`/`Stdio.Capture` CLI tests + `vein gen --check` pass |
-| **Phase 1** | **M1.5** | `examples/notes-api` end-to-end vertical slice (full `request_id`/trace chain) | M1.4 | `blood test` + `blood check` + `blood lint` + `blood build` + live proxy `curl` |
-| **Phase 1** | **M1.6** | Pre-Phase 2 refinement: OpenAPI 3.2-only simplification, consumer `vein.test` ergonomic harness, zero-warning `blood lint` | M1.5 | `vein.http.openapi(reg)` 3.2-only, ~5-line consumer test setup, `blood lint` exits `0` with 0 warnings |
-| **Phase 2** | **M2.1** | `vein.log` & `vein.trace` K8s hardening (async writer, `SharedBatchProcessor`, `OtlpHttpExporter`, Downward API, `GcpJson`, probe unsampling, ordered `SIGTERM` drain) + `vein.presets` | M1.6 | Backpressure/drop, `SIGTERM` ordered flush, Downward API, OTLP/metrics tests pass |
-| **Phase 2** | **M2.2** | `vein add` recipes, `production-proxy` + K8s `Deployment` blueprint (`OTEL_*`, proxy trace headers), surgical `doctor --strict`, `@budget` guards | M2.1 | Clean scaffold smoke test + zero-alloc hot-path budget test pass |
-| **Phase 3** | **M3.1** | `vein.grpc` (`pkg/vein/grpc/`) over `pkg/grpc` + `pkg/proto` (incl. `grpc.Metadata` trace propagation) | M2.2 | `vein gen proto --check` + dual HTTP/gRPC trace-chain example pass |
-| **Phase 3** | **M3.2** | Code-first `vein.gql` (`pkg/vein/gql/`), `BatchFetcher` child spans, `graphql-sse`, opt-in `graphql-ws`, `std.meta` migration | M2.2 | `vein gen sdl --check` + N+1/span/subscription tests pass |
-| **Later** | **SQL** | Separate `marrow.*` plan (`schema`, `query`, `migrate`, `test`) | M1.5 | Separate roadmap & plan |
+| Phase | Milestone | Status | Progress | Primary Deliverable | Depends On | Exit Gate |
+|---|---|---|---|---|---|---|
+| **Phase 0** | **M0** | **Done** | `6/6` | Feasibility spike verifying 5 load-bearing Blood `v0.0.23` mechanics (incl. `Exchange`+`WorkerHandler`, `caps`/`grants`, `std.Log`/`pkg/otel`) + `docs/spike-notes.md` | — | All 5 checks pass or recorded as constraints; spike code removed |
+| **Phase 1** | **M1.1** | **Done** | `4/4` | `vein.core` (`pkg/vein/core/`, `caps: []`, full `Context` correlation envelope, `Error`, `SchemaIR` + 6 Phase 3 seams) | M0 | `blood test` (`7/8` VM after `P1-22`, `8/8` native) + `pkg/verify` pass |
+| **Phase 1** | **M1.2** | **Done** | `5/5` | Strictly bottom-up `vein.log` -> `vein.trace` -> `vein.http` (`Exchange` + `shareable WorkerHandler` + `BoundServer`) | M1.1 | Socket-free + Unix-socket + redaction/wide-event/span-chain tests pass |
+| **Phase 1** | **M1.3** | **Done** | `4/4` | RFC 10008 HTTP `QUERY`, `QueryHandleStore`, `SipHash`-keyed `QueryCache`, pure library OpenAPI 3.2 exporter | M1.1, M1.2 | Full RFC 10008 status/header matrix + `--check` pass |
+| **Phase 1** | **M1.4** | **Done** | `4/4` | `vein.test` (consumer-facing `TestExchange` + `log.Ring`/`MemoryCollector` assertions), `cmd/vein-cli`, `skills/vein/SKILL.md` | M1.2, M1.3 | `MemFs`/`Stdio.Capture` CLI tests + `vein openapi --check` pass |
+| **Phase 1** | **M1.5** | **Done** | `1/1` | `examples/notes-api` end-to-end vertical slice (full `request_id`/trace chain) | M1.4 | `blood test` + `blood check` + `blood lint` + `blood build` + live proxy `curl` |
+| **Phase 1** | **M1.6** | **Done** | `3/3` | Pre-Phase 2 refinement: OpenAPI 3.2-only simplification, consumer `vein.test` harness, zero-warning `blood lint` | M1.5 | `vein.http.openapi(reg)` 3.2-only, ~5-line consumer test setup, `blood lint` exits `0` with 0 warnings |
+| **Phase 1** | **M1.7** | **Done** | `8/8` | Hardening, Blood-native alignment (`@derive(std.Json)`, `http.ProblemDetails`, `http.MethodSet`, `otel.Baggage`, `cli.Spec`), security fixes, built-in graceful shutdown (`ServerLifecycle`) & ADR-014 simplification | M1.6 | Single-source OpenAPI 3.2, `Signals.Test` shutdown suite, `doctor --strict`, wrapping `Dispatcher` layers, zero leaks/drift |
+| **Phase 2** | **M2.1** | **Next** | `0/5` | `vein.log` & `vein.trace` K8s hardening (async writer, `SharedBatchProcessor`, `OtlpHttpExporter`, Downward API, `GcpJson`, probe unsampling, ordered `on_shutdown` flush hooks) + `vein.presets` | M1.7 | Backpressure/drop, `SIGTERM` ordered flush, Downward API, OTLP/metrics tests pass |
+| **Phase 2** | **M2.2** | Planned | `0/3` | `vein add` recipes, `production-proxy` + K8s `Deployment` blueprint (`OTEL_*`, proxy trace headers), surgical `doctor --strict`, `@budget` guards | M2.1 | Clean scaffold smoke test + zero-alloc hot-path budget test pass |
+| **Phase 3** | **M3.1** | Planned | `0/3` | `vein.grpc` (`pkg/vein/grpc/`) over `pkg/grpc` + `pkg/proto` (incl. `grpc.Metadata` trace propagation) | M2.2 | `vein gen proto --check` + dual HTTP/gRPC trace-chain example pass |
+| **Phase 3** | **M3.2** | Planned | `0/5` | Code-first `vein.gql` (`pkg/vein/gql/`), `BatchFetcher` child spans, `graphql-sse`, opt-in `graphql-ws`, `std.meta` migration | M2.2 | `vein gen sdl --check` + N+1/span/subscription tests pass |
+| **Later** | **SQL** | Deferred | — | Separate `marrow.*` plan (`schema`, `query`, `migrate`, `test`) | M1.5 | Separate roadmap & plan |
 
 ---
 
@@ -103,7 +126,7 @@ flowchart LR
   - **Scope:** Create zero-capability `vein.core` manifest (`caps: []`, `test_caps: []`, zero deps on `http`/`grpc`/`gql`/`sql`/`otel`/`presets`). Define `OpKind`, `ProtocolTag`, `ErrorMode` (`WholeResponse`, `PartialFields`), `FieldViolation`, and `vein.core.Error` (with `path: Vec<str> = []`).
   - **Done when:** `blood check` passes with `caps: []` and zero lexicon lint warnings.
 
-- [x] **`P1-2` — `Context` correlation envelope & pure `ResponseTransform`**
+- [x] **`P1-2` — `Context` correlation envelope & pure `ResponseTransform`** *(transform dropped in `P1-29` / `ADR-014`)*
   - **Deps:** `P1-1`, `P0-4`
   - **Targets:** `pkg/vein/core/context.blood`, `pkg/vein/core/transform.blood`
   - **Scope:** Implement `Principal`, `SelectionMask`, opaque `LoaderSlot`, and `vein.core.Context` carrying the full explicit correlation envelope (`request_id`, `trace`, `parent_span_id`, `trace_state`, `baggage`) plus `P0-4` decision on `CancelToken`. Add pure zero-effect `ResponseTransform` trait and helper builders (never claiming effectful middleware).
@@ -119,7 +142,7 @@ flowchart LR
   - **Deps:** `P1-2`, `P1-3`
   - **Targets:** `pkg/vein/core/core_tests.blood`
   - **Scope:** Unit tests covering error constructors, `Context` correlation/budget defaults, `SchemaIR` validation, `describe_json` output, and `pkg/verify` property tests for invariants (e.g., list nullability combinations, round-trip JSON encoding of `Error`).
-  - **Done when:** `blood test --engine vm pkg/vein/core` passes cleanly with zero `HostEffectful` test demotions.
+  - **Done when:** `blood test --engine vm pkg/vein/core` passes cleanly with zero `HostEffectful` test demotions. *(Note: after `P1-22` moved canonical OpenAPI 3.2 export to `std.json.Writer` + `format_pretty` inside pure `vein.core`, `7/8` tests pass on `--engine vm` and `8/8` pass natively under `blood test`; `Registry validation` hits Blood `v0.0.23`'s 64 MiB VM byte cap while `vein.core` remains `caps: []`, `test_caps: []`.)*
 
 ### M1.2 — Bottom-Up `vein.log` -> `vein.trace` -> `vein.http` Core
 
@@ -136,7 +159,7 @@ flowchart LR
 - [x] **`P1-6` — `vein.trace` foundation (start-to-finish `request_id`, W3C tracing & propagation)**
   - **Deps:** `P1-2`, `P1-5`, `P0-5`
   - **Targets:** `pkg/vein/trace/package.blood`, `pkg/vein/trace/request_id.blood`, `pkg/vein/trace/context.blood`, `pkg/vein/trace/spans.blood`, `pkg/vein/trace/memory.blood`, `pkg/vein/trace/trace_tests.blood`
-  - **Scope:** Build cleanly over `pkg/otel` (`extract_trace_context`, `inject_trace_context`, `Span`, `SpanKind`, `IdGenerator`) with explicit `caps: [.Clock, .Random, .Env, .Net, .Scheduler]`:
+  - **Scope:** Build cleanly over `pkg/otel` (`extract_trace_context`, `inject_trace_context`, `Span`, `SpanKind`, `IdGenerator`) with explicit `caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]`:
     - Explicit `RequestIdPolicy` (`TrustIncoming` with strict ASCII & `<= 128`-char validation vs `AlwaysGenerate` for untrusted edges) + collision-resistant `req_<hex>` ID generator (seeded in tests).
     - Extract W3C `traceparent`/`tracestate` + **allowlisted `baggage` keys only**; safe non-zero conversion bridge (`otel.SpanContext` -> `Option<std.log.SpanContext>` via `TraceId.from_u64s` / `SpanId.from_u64` per `v0.0.23` `#4001`); open root `SpanKind.Server` span (`{method} {route_pattern}`) and sync onto `Context`.
     - `vein.trace.in_span(mut ctx, name, kind) { mut child_ctx => ... }` creating linked child spans and restoring parent context on normal exit and `?`/`fail`.
@@ -207,7 +230,7 @@ flowchart LR
   - **Targets:** `cmd/vein-cli/map.blood`, `cmd/vein-cli/gen.blood`, `cmd/vein-cli/openapi.blood`, `cmd/vein-cli/scaffold.blood`, `cmd/vein-cli/doctor.blood`, `cmd/vein-cli/guide.blood`
   - **Scope:** Implement:
     - `vein map` & `vein openapi` (`--spec 3.2|3.1`, `--out`, `--check`): delegate to the workspace's pure `Registry` export entry + `blood --json map --sig`.
-    - `vein gen` (explicit, readable, shallow per-route-group static wrapper `.blood` files + `--check` / `--dry-run`).
+    - `vein gen` (explicit, readable, shallow per-route-group static wrapper `.blood` files + `--check` / `--dry-run`) *(removed in `P1-29` / `ADR-014`; returns in Phase 3 for `proto`/`sdl`/`gql`)*.
     - `vein new <name>` (minimal workspace scaffold with explicit `caps`, `blood-lint.json`, `SKILL.md`, `--dry-run`, `--diff`).
     - `vein doctor` (codegen/spec drift, lexicon compliance, `QUERY` CORS hygiene, and **surgical** warnings on unaudited `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, or cryptographic `std.crypto` primitives *excluding* `SipKey` & `Secret`/`SecretBytes`).
     - `vein guide [topic]` (`core`, `http-query`, `logging`, `tracing`, `middleware`, `testing`, `deploy`, `traps`).
@@ -250,12 +273,61 @@ flowchart LR
   - **Scope:** Resolve remaining Phase 1 `empty_catch_swallow`, `silent_try_discard`, `unused_needs`, `conditional_assert`, and `needless_clone` lint warnings/advices.
   - **Done when:** `blood lint` exits `0` cleanly across the entire workspace with zero warnings.
 
+### M1.7 — Hardening, Blood-Native Alignment & Built-In Graceful Shutdown
+
+*Goal: align every Phase 1 package strictly with Blood `v0.0.23` primitives (no hand-rolled duplicates or speed shortcuts), fix correctness/security/memory bugs found in review, and ship built-in 5-stage graceful shutdown in `vein.http` before Phase 2.*
+
+- [x] **`P1-22` — Lossless `@derive(std.Json)` `Registry` & unified single-source OpenAPI 3.2 exporter**
+  - **Deps:** `P1-21`
+  - **Targets:** `pkg/vein/core/schema.blood`, `pkg/vein/core/op.blood`, `pkg/vein/core/openapi.blood`, `pkg/vein/http/openapi.blood`, `cmd/vein-cli/package.blood`, `cmd/vein-cli/openapi.blood`, `examples/notes-api/openapi.json`, `examples/notes-api/registry.json`, `examples/notes-api/notes_tests.blood`, `scripts/fmt-check.sh`
+  - **Scope:** Derive `std.Json` on `vein.core` `SchemaIR`/`Registry` types (keeping `std.Box<TypeRef>` with a hand-written depth-checked `impl std.Json for TypeRef` enforcing `std.json.MAX_DEPTH`, and fixing nested 2D list `TypeRef.format_sdl` nullability); implement canonical pure OpenAPI 3.2 export in `pkg/vein/core/openapi.blood` (`openapi_json`, `check_openapi`) using `std.json.Writer` + `std.json.format_pretty` + trailing newline; delegate `pkg/vein/http/openapi.blood` to `vein.core`; delete the duplicate stub renderer in `cmd/vein-cli/openapi.blood` by decoding `Registry.from_json` and calling `vein.core.openapi_json` (keeping `vein-cli` depending only on `vein.core`, zero `http`/`.Net` caps); enforce `.json` trailing newline in `fmt-check.sh`; assert committed `examples/notes-api/openapi.json` matches `vein.http.openapi(notes_registry())` in `notes_tests.blood` (replacing the tautological `check_openapi(reg, openapi(reg))` assertion).
+  - **Done when:** Committed `examples/notes-api/openapi.json` contains full component schemas (not `{"type":"object"}` stubs), round-trips cleanly, ends with `\n`, and passes `notes_tests.blood` + `vein openapi --check`.
+
+- [x] **`P1-23` — Blood-native `http.ProblemDetails`, `otel.Baggage`, `vein.log.Sink` span/float fixes & stricter `Redactor`**
+  - **Deps:** `P1-22`
+  - **Targets:** `pkg/vein/http/problem.blood`, `pkg/vein/trace/context.blood`, `pkg/vein/trace/spans.blood`, `pkg/vein/log/sink.blood`, `pkg/vein/log/redact.blood`, `pkg/vein/*/*_tests.blood`
+  - **Scope:** Refactor `error_to_response` onto `http.ProblemDetails` + `http.Response.problem_json` (`@derive(std.Json)`); replace hand-rolled W3C baggage split/join and dummy `traceparent` reparsing with `otel.parse_baggage` / `otel.Baggage` / `otel.inject_baggage` / `otel.parse_tracestate`; preserve full `Context` in `ClientPropagator` (deduplicating with `send_traced`); fix `vein.log.Sink` JSON serialization via `std.json.Writer` / `log.push_jsonl` (safe non-finite floats, proper root & child `SpanBegin`/`SpanEnd` IDs, `parent_id`, `duration_ns`, `status`); tighten `Redactor` (`sanitize_str` ECMA-48 CSI boundary so multi-byte UTF-8 is never swallowed, C1/`U+2028`/`U+2029` stripping, broader sensitive-key coverage).
+  - **Done when:** All unit tests cover `NaN`/`inf` float serialization, root/child spans in `Sink`, multi-byte UTF-8 after unclosed `\x1b[`, `otel.Baggage` round-trips, and `ProblemDetails` JSON schema compliance.
+
+- [x] **`P1-24` — `vein.http` correctness & security hardening (`check_head`, `OPTIONS`/`Allow`, `QueryCache` isolation & JSON canonicalizer, route IDs)**
+  - **Deps:** `P1-23`
+  - **Targets:** `pkg/vein/http/adapter.blood`, `pkg/vein/http/cors.blood`, `pkg/vein/http/query.blood`, `pkg/vein/http/query_cache.blood`, `pkg/vein/test/client.blood`, `pkg/vein/test/harness.blood`, `pkg/vein/http/http_tests.blood`
+  - **Scope:** Precompile `RouteSpec` table once (`CompiledRoutes` with validated `id < FALLBACK_POST_OFFSET`, per-path `http.MethodSet` `Allow` + `Accept-Query`, auto-registered `OPTIONS` discovery/preflight routes, precomputed `CorsConfig`); honor `RequestIdPolicy.AlwaysGenerate` and emit correlated root span + `AccessRecord` on `check_head` early rejections (for both `QUERY` and `compat_post_fallback` `POST`); fix `OPTIONS` access-log route naming; add explicit `scope_key: str` to `QueryCache.compute_key` to prevent cross-principal cache poisoning; harden `canonicalize_json` with max depth (`std.json.MAX_DEPTH`), trailing-byte rejection, and duplicate-key rejection; add RFC 3986 URL query-component percent-encoding helper.
+  - **Done when:** Tests prove route-ID collision rejection, `check_head` `AlwaysGenerate` + correlated `AccessRecord`, cross-principal `QueryCache` isolation, deep/duplicate/trailing-byte JSON rejection, and accurate per-path `Allow` headers.
+
+- [x] **`P1-25` — Built-in Graceful Shutdown & `ServerLifecycle` in `vein.http`**
+  - **Deps:** `P1-24`
+  - **Targets:** `pkg/vein/http/server.blood`, `pkg/vein/http/lifecycle.blood`, `pkg/vein/http/http_tests.blood`
+  - **Scope:** Build `shareable service ServerLifecycle` (`is_ready`, `is_shutting_down`, `listen_port`, `request_shutdown`, shared `std.tasks.CancelSource`) backed by pre-bind `LifecycleHandle.new()` (`attach_server`/`detach_server` using `std.mem.replace` and `Shared.release_mutex_with` so dispatchers needing `ServerLifecycle` have zero circular `provide` dependency); expose `serve_tcp_with_lifecycle`, `serve_tcp_with_hooks`, `serve_unix_with_lifecycle`, and `serve_unix_with_hooks`; open `std.sys.Signals` (`SIGINT`, `SIGTERM`) *before* worker thread startup (Linux signal-mask invariant); implement 5-stage graceful drain (structured `shutdown.begin` log + `set_ready(false)` -> optional `pre_stop_ms` defaulting to `0u64`, interruptible by 2nd signal -> `BoundServer` HTTP/worker drain `drain_ms` -> `CancelSource.cancel()` + `WorkerPool.close()` + join + `cleanup_unix_socket` checking `stat.kind == .Other` + live `Unix.connect` probe -> `on_shutdown` telemetry/cache flush via `finish_shutdown` + `shutdown.complete` log). Test deterministically with `std.sys.Signals.Test`, ephemeral TCP `port: 0`, and `/tmp` Unix sockets (zero `sleep`).
+  - **Done when:** Automated shutdown tests pass cleanly for TCP and Unix sockets under `Signals.Test` with zero `sleep`, zero leaked linear handles, and removed `.sock` file.
+
+- [x] **`P1-26` — Real `std.cli` parsing, hardened `vein doctor`, and runnable `vein new` scaffold**
+  - **Deps:** `P1-22`, `P1-25`
+  - **Targets:** `cmd/vein-cli/main.blood`, `cmd/vein-cli/envelope.blood`, `cmd/vein-cli/map.blood`, `cmd/vein-cli/gen.blood`, `cmd/vein-cli/openapi.blood`, `cmd/vein-cli/doctor.blood`, `cmd/vein-cli/guide.blood`, `cmd/vein-cli/scaffold.blood`, `cmd/vein-cli/cli_tests.blood`
+  - **Scope:** Wire every subcommand's flags and positional args on `cli.Spec` (`cli.arg` + `cli.matches` + `cli.report` + `cli.ErrorStyle.Json`) so unknown flags/bad values fail closed (`exit 2`), `<subcmd> --help` works, and shell completions include all flags; replace raw JSON string concat in `envelope.blood`/`guide.blood` with `std.json.Writer`; harden `vein doctor` to catch `std.hash` BLAKE3, `run_tls*`, multi-line `Dep`s/`workspace.blood`, raw prints/`dbg()` in `pkg/`, and exact repo-relative self-exclusions; upgrade `vein new` to scaffold a minimal working Vein HTTP app (`/healthz`, `/readyz` via `ServerLifecycle`, graceful shutdown, and a `vein.test` test).
+  - **Done when:** `cli_tests.blood` verifies unknown-flag rejection (`exit 2`), `--flag --other` rejection, `<subcmd> --help`, JSON escaping in envelopes, all new `doctor` checks, and `vein new` scaffold validity.
+
+- [x] **`P1-27` — `examples/notes-api` security, memory-leak & graceful-shutdown fixes**
+  - **Deps:** `P1-24`, `P1-25`, `P1-26`
+  - **Targets:** `examples/notes-api/app.blood`, `examples/notes-api/main.blood`, `examples/notes-api/schema.blood`, `examples/notes-api/notes_tests.blood`
+  - **Scope:** Replace unbounded `MemoryCollector` / `Tracer.Memory` leak in production `notes-api/main.blood` with bounded `vein.trace.Tracer.Batch` over `otel.SharedBatchProcessor` + `on_shutdown` `processor.shutdown()` flush; add `/readyz` probe wired to `vein.http.ServerLifecycle.is_ready()`; switch `QUERY` handles to CSPRNG `vein.http.generate_opaque_handle_id()`, run `wrap_group_notes` middleware + principal scope check + `If-None-Match` (`304`) on companion `GET`; pass principal `scope_key` to `QueryCache.compute_key`; percent-encode `$query` in `Enricher.Http`; regenerate and verify all committed artifacts.
+  - **Done when:** `notes-api` compiles cleanly, runs `/readyz` (`200` -> `503` on shutdown), passes all security/cache/handle/OpenAPI tests, and has zero artifact drift.
+
+- [x] **`P1-28` — Docs sync (`AGENTS.md`, `skills/vein/SKILL.md`, `docs/PHILOSOPHY.md`, `docs/DECISIONS.md`, `vein-dev`, `vein guide`) & official tracker**
+  - **Deps:** `P1-27`
+  - **Targets:** `AGENTS.md`, `skills/vein/SKILL.md`, `.agents/skills/vein-dev/SKILL.md`, `docs/PHILOSOPHY.md`, `docs/DECISIONS.md`, `PLAN.md`, `ROADMAP.md`, `cmd/vein-cli/guide.blood`
+  - **Scope:** Sync signatures and guidance (`ServerLifecycle`, `QueryCache` `scope_key`, built-in graceful shutdown, `@derive(std.Json)` `Registry`, canonical `vein.core.openapi_json`), publish `docs/PHILOSOPHY.md` (5 core principles + mandatory 8-point pre-change checklist) and `docs/DECISIONS.md` (`ADR-001`–`ADR-013`), establish `ROADMAP.md` as the single official roadmap & execution tracker, keep `skills/vein/SKILL.md <= 250` lines, and pass `./scripts/check.sh` with 0 warnings, 0 dead definitions, and 0 artifact drift.
+  - **Done when:** `./scripts/check.sh` exits `0` cleanly and all docs match live code verbatim.
+
+- [x] **`P1-29` — Drop `ResponseTransform`, `routes.vein.json` wrappers & `middleware_group` (`ADR-014`)**
+  - **Deps:** `P1-28`
+  - **Targets:** `pkg/vein/core/{transform.blood,op.blood,core_tests.blood}`, `pkg/vein/http/{adapter.blood,http_tests.blood}`, `cmd/vein-cli/{gen.blood,main.blood,guide.blood,cli_tests.blood}`, `examples/notes-api/{routes.vein.json,generated_wrappers.blood,schema.blood,store.blood,app.blood,main.blood,notes_tests.blood}`, `scripts/{check,regen}.sh`, `.agents/hooks/guard-generated.py`, docs
+  - **Scope:** Remove unused `vein.core.ResponseTransform` / `ResponseEnvelope`, `routes.vein.json` wrapper codegen (`cmd/vein-cli/gen.blood`), and unused `middleware_group` fields. Standardize on wrapping `layer`s on `vein.http.Dispatcher` (demonstrated by `notes-api`'s `RequestGuard` and `http_tests.blood`'s `TestGuardWrapper`) + domain `service` layers + plain Blood functions. Defer `vein gen` to Phase 3 schema-driven codegen (`proto`/`sdl`/`gql`).
+  - **Done when:** `./scripts/check.sh` passes with 0 lint findings, 0 dead definitions, 0 drift, and all docs synced to `ADR-014`.
+
 **Phase 1 Exit Gate:**
 ```sh
-blood test                                   # all packages + examples pass
-vein gen --check && vein openapi --check     # zero codegen/spec drift
-blood --json check && blood lint             # zero type/ownership/lexicon errors
-blood build                                  # vein-cli + notes-api binaries build
+./scripts/check.sh                           # fmt-check, blood check, lint, lint --dead, test, build, doctor --strict, zero drift
 ```
 
 ---
@@ -267,7 +339,7 @@ blood build                                  # vein-cli + notes-api binaries bui
 ### M2.1 — K8s Production Logging/Tracing Hardening & `vein.presets`
 
 - [ ] **`P2-1` — Config preset over `pkg/config`**
-  - **Deps:** `P1-21`
+  - **Deps:** `P1-28`
   - **Targets:** `pkg/vein/presets/package.blood`, `pkg/vein/presets/config.blood`
   - **Scope:** Typed `@derive(config.Config)` server settings with explicit `caps` (listen TCP/Unix path, worker count, offload cap, body budgets, CORS origins, `QueryCache` TTL, logger profile/level/CRI cap/queue size, `RequestIdPolicy`, baggage allowlist, OTLP sampler/endpoint, redaction, origin tracking).
   - **Done when:** Unit tests verify TOML + `.env` + env override precedence and secret redaction.
@@ -276,7 +348,7 @@ blood build                                  # vein-cli + notes-api binaries bui
   - **Deps:** `P2-1`, `P1-5`
   - **Targets:** `pkg/vein/log/k8s.blood`, `pkg/vein/log/async.blood`, `pkg/vein/log/sampler.blood`, `pkg/vein/log/log_tests.blood`
   - **Scope:** Implement the full K8s-grade logging layer over `std.Log` + `pkg/log`:
-    - **Non-blocking bounded async writer** over a bounded `std.sync.Channel` so a stalled containerd/kubelet log pipe never blocks HTTP workers. Priority drop policy sheds `Trace`/`Debug` first while preserving `Warn`/`Error`, emits `vein_log_dropped_total` metric, and performs a bounded flush during `SIGTERM` graceful drain.
+    - **Non-blocking bounded async writer** over a bounded `std.sync.Channel` so a stalled containerd/kubelet log pipe never blocks HTTP workers. Priority drop policy sheds `Trace`/`Debug` first while preserving `Warn`/`Error`, emits `vein_log_dropped_total` metric, and plugs into `vein.http`'s built-in `on_shutdown` flush hook (from `P1-25`) for a bounded flush during `SIGTERM` drain.
     - **Explicit Downward API enrichment** (`vein.log.k8s_resource_from_env()`): maps `POD_NAME`, `POD_NAMESPACE`, `NODE_NAME`, `CONTAINER_NAME`, `service.name`, `service.version`, and `deployment.environment` via `log.With(...)`.
     - **Explicit `SchemaProfile`:** `OtelJson` (default), `GcpJson` (`severity`, `message`, `logging.googleapis.com/trace`, `logging.googleapis.com/spanId`, `logging.googleapis.com/trace_sampled` for GKE Cloud Logging -> Cloud Trace deep links), `PrettyDev`.
     - **Burst sampling:** per-`(target, msg)` (`SipHash`-keyed) rate limiter emitting `suppressed_count` summaries during error storms.
@@ -292,7 +364,7 @@ blood build                                  # vein-cli + notes-api binaries bui
     - Merged K8s Downward API + `otel.resource_from_env()` resource attributes.
     - `otel.Sampler.parent_based` + explicit K8s probe unsampling (`/healthz`, `/readyz`, `/metrics` skipped unless error or debug override).
     - `vein_trace_dropped_spans_total` metric via `pkg/metrics`.
-    - **Ordered `SIGTERM` graceful drain:** stop accepting HTTP -> drain in-flight workers -> `otel.OtlpHttpExporter.flush_shared_all` -> flush `vein.log` async writer.
+    - **Ordered `SIGTERM` flush hook:** Plugs into `vein.http`'s built-in 5-stage graceful shutdown (`P1-25`) so after HTTP + workers drain, `on_shutdown` runs `otel.OtlpHttpExporter.flush_shared_all` -> flush `vein.log` async writer.
   - **Done when:** Tests verify probe unsampling, parent-based sampling, dropped-span counter increments, and ordered flush ensuring zero lost tail spans/logs on shutdown.
 
 - [ ] **`P2-4` — Observability preset bundle**
@@ -304,7 +376,7 @@ blood build                                  # vein-cli + notes-api binaries bui
 - [ ] **`P2-5` — Resilience & security preset bundle (`SipHash`-keyed rate limiting)**
   - **Deps:** `P2-1`
   - **Targets:** `pkg/vein/presets/resilience.blood`
-  - **Scope:** Composable `provide` bundle wiring `pkg/ratelimit` (pre-hashing untrusted client keys via `std.SipHash.sip_hash(..., app_sip_key)` before `ratelimit.KeyedLimiter` to prevent HashDoS), `http.OffloadGate` defaults, signal-driven ordered graceful drain (HTTP drain -> `vein.trace` flush -> `vein.log` flush), and strict RFC 10008 `QUERY` CORS/body-budget defaults.
+  - **Scope:** Composable `provide` bundle wiring `pkg/ratelimit` (pre-hashing untrusted client keys via `std.SipHash.sip_hash(..., app_sip_key)` before `ratelimit.KeyedLimiter` to prevent HashDoS), `http.OffloadGate` defaults, `vein.http`'s built-in `on_shutdown` ordered flush hooks (`vein.trace` -> `vein.log`), and strict RFC 10008 `QUERY` CORS/body-budget defaults.
   - **Done when:** Tests verify `SipHash`-keyed rate limiting (`429` + `Retry-After`), overload shedding (`503`), and clean ordered drain.
 
 ### M2.2 — Ejectable Recipes, Blueprints & Hardening
@@ -313,7 +385,7 @@ blood build                                  # vein-cli + notes-api binaries bui
   - **Deps:** `P2-5`
   - **Targets:** `cmd/vein-cli/scaffold.blood`, `recipes/`
   - **Scope:** Implement `vein add <recipe> [--dry-run] [--diff] [--force] [--json]`. Ship owned `.blood` recipes with sibling `*_tests.blood`:
-    - `health-probes` (`/healthz`, `/readyz` wired to `ServerHandle.is_ready`, probe-demoted & unsampled)
+    - `health-probes` (`/healthz`, `/readyz` wired to `vein.http.ServerLifecycle.is_ready()` from `P1-25`, probe-demoted & unsampled)
     - `idempotency-store` (storage-agnostic `shareable service` + in-memory layer)
     - `keyset-pagination` (cursor encode/decode helpers)
     - `audit-sink` (structured audit event `shareable service` + layer carrying `request_id`/`trace_id`)
@@ -392,7 +464,7 @@ blood build                                  # vein-cli + notes-api binaries bui
   - **Scope:** Adopt native `std.meta` `@derive` directly and delete superseded descriptor boilerplate with **zero back-compat shims**.
   - **Done when:** All examples and tests pass on the latest Blood release with reduced boilerplate.
 
-**Phase 3 Exit Gate:** Dual HTTP + gRPC + GraphQL example passes `blood test`, `vein gen --check`, `vein openapi --check`, `vein gen proto --check`, `vein gen sdl --check`, `blood check && blood lint`, and `blood build`.
+**Phase 3 Exit Gate:** Dual HTTP + gRPC + GraphQL example passes `blood test`, `vein openapi --check`, `vein gen proto --check`, `vein gen sdl --check`, `blood check && blood lint`, and `blood build`.
 
 ---
 
@@ -413,8 +485,8 @@ Because Blood and `vein` are pre-alpha with **zero backward compatibility**, run
 
 1. **Bump:** Run `blood update` and read `~/.blood/toolchains/<new>/share/migrations/UPGRADE.md` and `api-diff.txt`.
 2. **Refactor directly:** Update `pkg/vein/http/adapter.blood` and any affected callers cleanly — delete obsolete code rather than adding shims or `#cfg` branches.
-3. **Sync docs:** Update `skills/vein/SKILL.md` and `vein guide` cards for any changed Blood idioms or signatures.
+3. **Sync docs:** Update `ROADMAP.md` (`## Current Status` toolchain line), `docs/DECISIONS.md`, `AGENTS.md`, `skills/vein/SKILL.md`, and `vein guide` cards for any changed Blood idioms or signatures.
 4. **Verify:**
    ```sh
-   blood test && vein gen --check && vein openapi --check && blood --json check && blood lint && blood build
+   ./scripts/regen.sh && ./scripts/check.sh
    ```

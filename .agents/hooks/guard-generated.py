@@ -4,7 +4,6 @@ import os
 import sys
 
 GENERATED_SUFFIXES = (
-    "examples/notes-api/generated_wrappers.blood",
     "examples/notes-api/openapi.json",
     "examples/notes-api/registry.json",
 )
@@ -33,8 +32,7 @@ def main():
                         "decision": "deny",
                         "reason": (
                             f"{suffix} is a generated artifact; edit "
-                            "examples/notes-api/schema.blood, "
-                            "examples/notes-api/routes.vein.json, or cmd/vein-cli/ "
+                            "examples/notes-api/schema.blood or cmd/vein-cli/ "
                             "and run ./scripts/regen.sh instead."
                         ),
                     }

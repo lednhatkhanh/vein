@@ -16,6 +16,7 @@ pub struct StoredHandle {
     pub payload: Vec<u8>
     pub etag: str
     pub expires_at_ns: u64
+    pub owner: str = ""
 }
 
 /// Pluggable storage seam for RFC 10008 opaque `Location` / `Content-Location` handles.

@@ -6,6 +6,7 @@ pub struct HarnessConfig {
     pub tracer_seed: u64 = 42u64
     pub id_seed: u64 = 7u64
     pub redact: vein.log.RedactConfig = vein.log.RedactConfig {}
+    pub ready: bool = true
 }
 
 /// Single-call ergonomic test harness encapsulating `log.Ring`, `vein.log.Redactor`,
@@ -56,9 +57,9 @@ pub fn Harness.clear(h: Harness) {
     h.collector.clear()
 }
 
-/// Combined observability layer providing redacted `log.Ring` logging and deterministic
-/// `MemoryCollector`-backed `vein.trace.Tracer`.
-pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer needs { std.sys.Clock } {
+/// Combined observability & lifecycle layer providing redacted `log.Ring` logging,
+/// deterministic `MemoryCollector`-backed `vein.trace.Tracer`, and configurable `ServerLifecycle`.
+pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer, vein.http.ServerLifecycle needs { std.sys.Clock } {
     fn enabled(level: std.log.Level, target: str) -> bool {
         provide { std.Log.Null, log.Ring(h.ring), vein.log.Redactor(h.config.redact) } {
             std.Log.enabled(level, target)
@@ -96,6 +97,23 @@ pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer needs { std.sy
         std.sync.Shared.with_mutex(h.id_state) { mut g =>
             vein.trace.generate_request_id_from_ids(mut g)
         }
+    }
+    fn is_ready() -> bool {
+        h.config.ready
+    }
+    fn is_shutting_down() -> bool {
+        !h.config.ready
+    }
+    fn listen_port() -> u16 {
+        0u16
+    }
+    fn request_shutdown() {}
+    fn shutdown_source() -> std.tasks.CancelSource {
+        let src = std.tasks.CancelSource.new()
+        if !h.config.ready {
+            src.cancel()
+        }
+        src
     }
 }
 

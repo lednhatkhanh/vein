@@ -89,19 +89,6 @@ test "Context correlation envelope and defaults" {
     }
 }
 
-test "pure ResponseTransform applies security headers" {
-    let env = ResponseEnvelope { status: 200u16 }
-    let t = SecurityHeadersTransform {}
-    t.apply(mut env)
-    assert env.header("x-content-type-options") == .Some("nosniff")
-    assert env.header("X-Frame-Options") == .Some("DENY")
-    assert env.header("referrer-policy") == .Some("no-referrer")
-
-    let h = HeaderTransform { name: "X-Custom", value: "v1" }
-    h.apply(mut env)
-    assert env.header("x-custom") == .Some("v1")
-}
-
 test "SchemaIR list nullability property and SDL formatting" {
     verify.property(verify.TrialOptions { seed: 7u64, trials: 40u64 }) { mut t =>
         let item_nn = t.pick(2u64) == 1u64
@@ -158,10 +145,36 @@ test "Registry validation rejects OutputObject used as input and serializes dete
     let j1 = describe_json(reg)
     let j2 = describe_json(reg)
     assert j1 == j2
-    assert j1.contains("\"method\":\"QUERY\"")
-    assert j1.contains("\"output_object\"")
-    assert j1.contains("\"input_object\"")
-    assert j1.contains("\"compat_post_fallback\":true")
+    assert j1.ends_with("\n")
+    assert j1.contains("\"method\": \"QUERY\"")
+    assert j1.contains("OutputObject")
+    assert j1.contains("InputObject")
+    assert j1.contains("\"compat_post_fallback\": true")
+    let decoded_reg = Registry.from_json(j1)?
+    assert decoded_reg == reg
+
+    let oa = openapi_json(reg)
+    assert oa.ends_with("\n")
+    assert check_openapi(reg, oa)
+    assert oa.contains("\"openapi\": \"3.2.0\"")
+    assert oa.contains("\"query\":")
+    assert oa.contains("\"415\":")
+    assert oa.contains("\"422\":")
+    assert oa.contains("\"500\":")
+    assert oa.contains("\"tags\":")
+
+    // 2D nested list SDL formatting preserves both inner and outer list nullability.
+    let matrix_nn_in_null_out = list_ref(
+        list_ref(scalar_ref(.Str, true), ListNullability { item_non_null: true, list_non_null: true }),
+        ListNullability { item_non_null: true, list_non_null: false },
+    )
+    assert matrix_nn_in_null_out.format_sdl() == "[[String!]!]"
+
+    let matrix_null_in_nn_out = list_ref(
+        list_ref(scalar_ref(.Str, true), ListNullability { item_non_null: true, list_non_null: true }),
+        ListNullability { item_non_null: false, list_non_null: true },
+    )
+    assert matrix_null_in_nn_out.format_sdl() == "[[String!]]!"
 
     let bad = Registry.new("bad", "0.1.0")
     bad.add_type(TypeDef { name: "Note", kind: .OutputObject { fields: [] } })
@@ -247,14 +260,16 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
     })
     valid.validate()?
     let raw_json = describe_json(valid)
+    let decoded_valid = Registry.from_json(raw_json)?
+    assert decoded_valid == valid
     let cur = std.json.Cursor.new(std.bytes.of_str(raw_json).view_of())
     assert cur.field("service_name")?.as_str()? == "svc"
     assert cur.field("version")?.as_str()? == "2.0.0"
-    assert raw_json.contains("\"deprecated\":\"old\"")
-    assert raw_json.contains("\"args\":[{\"name\":\"limit\"")
+    assert raw_json.contains("\"deprecated\": \"old\"")
+    assert raw_json.contains("\"name\": \"limit\"")
 }
 
-test "Context.with_principal preserves correlation envelope and ResponseEnvelope replaces headers case-insensitively" {
+test "Context.with_principal preserves correlation envelope" {
     let ctx = Context.new("req_priv", .Grpc)
     let tid = std.log.TraceId.from_u64s(1u64, 2u64)
     let sid = std.log.SpanId.from_u64(3u64)
@@ -282,10 +297,4 @@ test "Context.with_principal preserves correlation envelope and ResponseEnvelope
         .Some(p) => assert p.subject == "alice",
         .None => assert false,
     }
-
-    let env = ResponseEnvelope { status: 200u16 }
-    env.set_header("X-Custom", "first")
-    env.set_header("x-custom", "second")
-    assert env.headers.len() == 1u64
-    assert env.header("X-CUSTOM") == .Some("second")
 }

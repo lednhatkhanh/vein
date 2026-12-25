@@ -4,10 +4,28 @@ Vein is a protocol-agnostic backend framework on Blood `v0.0.23` (`#d1b78d0b`) w
 
 ## Core Laws
 
-1. **Track latest Blood** — zero back-compat shims; fix call sites directly.
-2. **Explicit over implicit** — declare `caps`, route lanes (`Inline`/`Worker`), `BodyPlan`, media types, and `needs`/`fails` explicitly.
-3. **Zero SQL deps in `vein.*`** — database stacks live outside this repo (future `marrow.*`; `vein db` is a reserved stub).
-4. **Pure core ceiling** — `pkg/vein/core/package.blood` MUST remain `caps: []` and `deps: []` (`verify` in `test_deps` only).
+1. **Track latest Blood** — zero back-compat shims; fix call sites directly; keep OpenAPI `3.2` only.
+2. **Maximize Blood power** — build only what Blood lacks; reuse `std` and first-party `pkg/*` (`@derive(std.Json)`, `std.json.Writer`, `http.ProblemDetails`, `http.MethodSet`, `otel.Baggage`, `cli.Spec`, `Signals.Test`, `SecureMap`).
+3. **Never trade correctness, security, or Blood idioms for speed** — optimize via zero-RC buffers, static dispatch, `CompiledRoutes`, and `OffloadGate`, never by skipping validation, `scope_key`, encoding, or telemetry.
+4. **Explicit over implicit** — declare `caps`, route lanes (`Inline`/`Worker`), `BodyPlan`, media types, `needs`/`fails`, and opt-in `compat_post_fallback` explicitly.
+5. **Built-in graceful shutdown** — `vein.http` owns the 5-stage shutdown lifecycle + `shareable service ServerLifecycle` (`serve_*_with_lifecycle` / `serve_*_with_hooks`).
+6. **Pure core & zero SQL deps** — `pkg/vein/core/package.blood` MUST remain `caps: []` and `deps: []` (`verify` in `test_deps` only); zero SQL deps inside `vein.*` (`marrow.*` deferred; `vein db` is a reserved stub).
+
+## Required Reading & Official Tracker
+
+Before designing or changing APIs, architecture, or behavior, consult these sources:
+
+| Document | Purpose |
+|---|---|
+| [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) | Engineering principles & **mandatory 8-point pre-change checklist** |
+| [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-014`) |
+| [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) | **Official roadmap & execution tracker** — check `## Current Status` first; never create shadow `TODO.md` files |
+| [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) | Validated architecture plan & risk register |
+| [docs/spike-notes.md](file:///Users/klausle/workspace/vein/docs/spike-notes.md) | Empirical Blood `v0.0.23` mechanics & pitfalls |
+| [.agents/skills/vein-dev/SKILL.md](file:///Users/klausle/workspace/vein/.agents/skills/vein-dev/SKILL.md) | Contributor runbook (adding APIs, fixing bugs, testing matrix) |
+| [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) | Consumer guide & "Write This / Not" cheat sheet (`<= 250` lines) |
+
+Record any new or reversed architectural decision in [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md).
 
 ## Security Boundary
 
@@ -17,12 +35,12 @@ Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx) and forw
 
 | Package | Path | `caps` | Role |
 |---|---|---|---|
-| `vein.core` | `pkg/vein/core/` | `[]` | `SchemaIR`, `Context`, 13-variant `Error`, `ResponseTransform`, `Registry`, `describe_json` |
-| `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe atomic JSONL (`<= 14 KiB`), `Redactor`, `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` |
-| `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, W3C trace/baggage allowlist, `in_span*`, `ClientPropagator`, `MemoryCollector` |
-| `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `AdapterExchange`/`AdapterWorker`, RFC 9457, RFC 10008 `QUERY`, `QueryHandleStore`, `QueryCache`, OpenAPI 3.2 |
-| `vein.test` | `pkg/vein/test/` | full test ceiling (`test_deps` only) | `Harness`, `Harness.Runtime`, `with_app`, `TestExchange` (runs both lanes), `expect_*` |
-| `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | `new`, `map`, `gen`, `openapi`, `doctor`, `guide`, `db`, `completion` |
+| `vein.core` | `pkg/vein/core/` | `[]` | `SchemaIR`, `Context`, 13-variant `Error`, `@derive(std.Json)` `Registry`, `describe_json`, `openapi_json` |
+| `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe atomic JSONL (`std.json.Writer`, `<= 14 KiB`), `SinkState`, `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` |
+| `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `Tracer.Batch`, `MemoryCollector` |
+| `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `CompiledRoutes`, `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, `ServerLifecycle` + 5-stage graceful shutdown (`serve_*_with_lifecycle`/`serve_*_with_hooks`), `http.ProblemDetails`, RFC 10008 `QUERY`, `QueryHandleStore`, `scope_key`-isolated `QueryCache` |
+| `vein.test` | `pkg/vein/test/` | full test ceiling (`test_deps` only) | `Harness`, `Harness.Runtime` (incl. `ServerLifecycle`), `with_app`, `TestExchange` (runs both lanes), `expect_*` |
+| `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | `new`, `map`, `openapi`, `doctor`, `guide`, `db`, `completion` |
 | `notes-api` | `examples/notes-api/` | full app ceiling | End-to-end reference app & drift-checked generated artifacts |
 
 ## Agent Work-Loop
@@ -35,7 +53,7 @@ Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx) and forw
    - `./scripts/check.sh fast pkg/vein/<pkg>` (runs `fmt-check.sh` + targeted `blood test`)
 3. **Formatting & hygiene** (`blood fmt` is not yet implemented in Blood `0.0.23`):
    - `./scripts/fmt-check.sh [--fix]` (enforces LF, 4-space indent, no trailing whitespace, single EOF newline, no `/* */` comments, and duplicate-key-free JSON)
-4. **Regenerate artifacts** — after editing `examples/notes-api/schema.blood`, `examples/notes-api/routes.vein.json`, or `cmd/vein-cli/`:
+4. **Regenerate artifacts** — after editing `examples/notes-api/schema.blood` or `cmd/vein-cli/`:
    - `./scripts/regen.sh`
 5. **Finish gate (mandatory before completing any task)**:
    - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli` & `notes-api`, runs `vein doctor --strict`, and checks zero drift on `examples/notes-api`)
@@ -53,7 +71,6 @@ Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx) and forw
 ## Generated Files (Do Not Hand-Edit)
 
 - `examples/notes-api/registry.json`
-- `examples/notes-api/generated_wrappers.blood`
 - `examples/notes-api/openapi.json`
 
 A `PreToolUse` hook denies direct edits to these files. Change their sources and run `./scripts/regen.sh`.
@@ -67,4 +84,8 @@ A `PreToolUse` hook denies direct edits to these files. Change their sources and
 
 ## Docs Sync
 
-When adding/changing public APIs, CLI flags, or completing roadmap items, update `ROADMAP.md` and `skills/vein/SKILL.md` (keep `skills/vein/SKILL.md <= 250` lines).
+When adding/changing public APIs, CLI flags, architecture, or roadmap items:
+- Update [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) (`## Current Status`, Milestone Summary table, and task checkboxes — mark `[x]` only after `./scripts/check.sh` passes).
+- Update [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) for any new or superseded architectural decision.
+- Update [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) for architecture/risk changes and [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) if core principles change.
+- Update [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) (keep `<= 250` lines).

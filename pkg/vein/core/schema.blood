@@ -15,22 +15,6 @@ pub enum ScalarKind {
     Bytes
 }
 
-pub fn ScalarKind.as_str(kind: ScalarKind) -> str {
-    match kind {
-        .Str => "str",
-        .Bool => "bool",
-        .Int32 => "int32",
-        .Int64 => "int64",
-        .Float64 => "float64",
-        .Id => "id",
-        .Uuid => "uuid",
-        .DateTime => "datetime",
-        .Decimal => "decimal",
-        .Json => "json",
-        .Bytes => "bytes",
-    }
-}
-
 /// Type reference preserving explicit list AND element nullability (Phase 3 GraphQL seam).
 @derive(Eq, Show)
 pub enum TypeRef {
@@ -47,7 +31,7 @@ pub fn named_ref(name: str, non_null: bool = true) -> TypeRef {
     .Named { name: name.clone(), non_null }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct ListNullability {
     pub item_non_null: bool = true
     pub list_non_null: bool = true
@@ -65,7 +49,7 @@ pub fn TypeRef.is_non_null(t: TypeRef) -> bool {
     }
 }
 
-/// GraphQL-style signature notation (e.g., `[String!]!`, `[Note]`).
+/// GraphQL-style signature notation (e.g., `[String!]!`, `[[Note!]]!`).
 pub fn TypeRef.format_sdl(t: TypeRef) -> str {
     match t {
         .Scalar { kind, non_null } => {
@@ -92,14 +76,113 @@ pub fn TypeRef.format_sdl(t: TypeRef) -> str {
             let inner_name = match inner_raw {
                 .Scalar { kind, .. } => TypeRef.format_sdl(.Scalar { kind, non_null: item_non_null }),
                 .Named { name, .. } => TypeRef.format_sdl(.Named { name: name.clone(), non_null: item_non_null }),
-                .List { .. } => TypeRef.format_sdl(inner_raw),
+                .List { item: nested, item_non_null: nested_inn, .. } => {
+                    TypeRef.format_sdl(.List { item: nested.clone(), item_non_null: nested_inn, list_non_null: item_non_null })
+                },
             }
             if list_non_null { "[$inner_name]!" } else { "[$inner_name]" }
         },
     }
 }
 
-@derive(Eq, Show)
+priv fn write_type_ref_json(mut w: std.json.Writer, x: TypeRef) {
+    w.object() { mut ow =>
+        match x {
+            .Scalar { kind, non_null } => {
+                ow.field_object("Scalar") { mut inner =>
+                    inner.field<ScalarKind>("kind", kind)
+                    inner.field_bool("non_null", non_null)
+                }
+            },
+            .Named { name, non_null } => {
+                ow.field_object("Named") { mut inner =>
+                    inner.field_str("name", name)
+                    inner.field_bool("non_null", non_null)
+                }
+            },
+            .List { item, item_non_null, list_non_null } => {
+                ow.field_object("List") { mut inner =>
+                    inner.key("item")
+                    write_type_ref_json(mut inner, item.view().clone())
+                    inner.field_bool("item_non_null", item_non_null)
+                    inner.field_bool("list_non_null", list_non_null)
+                }
+            },
+        }
+    }
+}
+
+priv fn bad_type_ref(at: u64, expected: str, found: std.json.Token = .Other) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: expected.clone(), found }
+}
+
+priv fn decode_type_ref_from_cursor(c: std.json.Cursor, depth: u64) -> TypeRef fails { std.json.Bad } {
+    if depth >= std.json.MAX_DEPTH {
+        fail bad_type_ref(c.offset(), "TypeRef within MAX_DEPTH", .Open)
+    }
+    let iter = c
+    let first = iter.next_field()?
+    let f = match first {
+        .Some(fld) => fld,
+        .None => fail bad_type_ref(c.offset(), "TypeRef variant object", .Close),
+    }
+    let variant = f.key_str()?
+    let val_cur = f.value
+    let parsed: TypeRef = match variant {
+        "Scalar" => {
+            let kind = val_cur.field("kind")?.decode<ScalarKind>()?
+            let non_null = val_cur.bool_or("non_null", true)?
+            .Scalar { kind, non_null }
+        },
+        "Named" => {
+            let name = val_cur.field("name")?.as_str()?
+            let non_null = val_cur.bool_or("non_null", true)?
+            .Named { name, non_null }
+        },
+        "List" => {
+            let item_cur = val_cur.field("item")?
+            let item = decode_type_ref_from_cursor(item_cur, depth + 1u64)?
+            let item_non_null = val_cur.bool_or("item_non_null", true)?
+            let list_non_null = val_cur.bool_or("list_non_null", true)?
+            list_ref(move item, ListNullability { item_non_null, list_non_null })
+        },
+        _ => fail bad_type_ref(c.offset(), "Scalar, Named, or List variant", .Str),
+    }
+    if iter.next_field()?.is_some() {
+        fail bad_type_ref(iter.offset(), "single TypeRef variant field", .Str)
+    }
+    parsed
+}
+
+impl std.Json for TypeRef {
+    fn to_json(x: TypeRef, mut out: [u8], mut at: u64) {
+        let w = std.json.Writer.new()
+        write_type_ref_json(mut w, x)
+        std.json.put(mut out, mut at, w.finish())
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> TypeRef fails { std.json.Bad } {
+        TypeRef.from_json_at(bytes, mut at, 0u64)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TypeRef fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start >= bytes.len() {
+            fail bad_type_ref(start, "TypeRef", .End)
+        }
+        std.json.check_depth_at(bytes, start, depth)?
+        let slice = bytes[start..bytes.len()]
+        let cur = std.json.Cursor.new(slice)
+        let res = decode_type_ref_from_cursor(cur, depth)?
+        let end_cur = cur
+        end_cur.skip_value()?
+        at = start + end_cur.offset()
+        res
+    }
+    fn absent() -> TypeRef fails { std.json.Bad } {
+        fail bad_type_ref(0u64, "TypeRef", .Missing)
+    }
+}
+
+@derive(Eq, Show, std.Json)
 pub struct ArgDef {
     pub name: str
     pub kind: TypeRef
@@ -107,13 +190,13 @@ pub struct ArgDef {
     pub default_json: Option<str> = .None
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct EntityKeyRef {
     pub type_name: str
     pub key_field: str
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct FieldDef {
     pub name: str
     pub kind: TypeRef
@@ -124,24 +207,16 @@ pub struct FieldDef {
 }
 
 /// Distinct InputObject vs OutputObject (Phase 3 GraphQL seam).
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum TypeKind {
     InputObject { fields: Vec<FieldDef> }
     OutputObject { fields: Vec<FieldDef> }
     Enum { values: Vec<str> }
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct TypeDef {
     pub name: str
     pub doc: str = ""
     pub kind: TypeKind
-}
-
-pub fn TypeKind.as_str(kind: TypeKind) -> str {
-    match kind {
-        .InputObject { .. } => "input_object",
-        .OutputObject { .. } => "output_object",
-        .Enum { .. } => "enum",
-    }
 }

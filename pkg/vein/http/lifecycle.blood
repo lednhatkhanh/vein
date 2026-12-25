@@ -1,0 +1,162 @@
+namespace vein.http
+
+/// Shareable server lifecycle & readiness service exposed to handlers, `/readyz` probes,
+/// and workers across the reactor and `WorkerPool`.
+pub shareable service ServerLifecycle {
+    fn is_ready() -> bool
+    fn is_shutting_down() -> bool
+    fn listen_port() -> u16
+    fn request_shutdown()
+    fn shutdown_source() -> std.tasks.CancelSource
+}
+
+@derive(Copy)
+pub struct LifecycleState {
+    pub ready: bool = false
+    pub shutting_down: bool = false
+    pub port: u16 = 0u16
+}
+
+/// Thread-safe, refcounted handle backing `ServerLifecycle.Live`.
+/// Created BEFORE `BoundServer.bind` so `provide { ServerLifecycle.Live(lc), MyDispatcher }`
+/// has zero circular dependency. Release every handle via `LifecycleHandle.release`.
+pub struct LifecycleHandle {
+    priv state: std.sync.Shared<std.sync.Mutex<LifecycleState>>
+    priv handle_slot: std.sync.Shared<std.sync.Mutex<Option<http.ServerHandle>>>
+    priv cancel: std.tasks.CancelSource
+}
+
+pub fn LifecycleHandle.new() -> LifecycleHandle {
+    LifecycleHandle {
+        state: std.sync.Shared.new_mutex<LifecycleState>(LifecycleState {}),
+        handle_slot: std.sync.Shared.new_mutex<Option<http.ServerHandle>>(.None),
+        cancel: std.tasks.CancelSource.new(),
+    }
+}
+
+pub fn LifecycleHandle.share(lc: LifecycleHandle) -> LifecycleHandle {
+    LifecycleHandle {
+        state: lc.state.share(),
+        handle_slot: lc.handle_slot.share(),
+        cancel: lc.cancel.share(),
+    }
+}
+
+pub fn LifecycleHandle.attach_server(lc: LifecycleHandle, move handle: http.ServerHandle) {
+    let port = handle.port()
+    let prev: Option<http.ServerHandle> = std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
+        std.mem.replace(mut slot, .Some(move handle))
+    }
+    match prev {
+        .Some(old) => old.release(),
+        .None => (),
+    }
+    std.sync.Shared.with_mutex(lc.state) { mut st =>
+        st.port = port
+        if !st.shutting_down {
+            st.ready = true
+        }
+    }
+}
+
+pub fn LifecycleHandle.detach_server(lc: LifecycleHandle) {
+    let prev: Option<http.ServerHandle> = std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
+        std.mem.take(mut slot)
+    }
+    match prev {
+        .Some(old) => old.release(),
+        .None => (),
+    }
+}
+
+pub fn LifecycleHandle.mark_shutting_down(lc: LifecycleHandle) {
+    std.sync.Shared.with_mutex(lc.state) { mut st =>
+        st.ready = false
+        st.shutting_down = true
+    }
+    std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
+        match slot {
+            .Some(h) => h.set_ready(false),
+            .None => (),
+        }
+    }
+}
+
+pub fn LifecycleHandle.request_shutdown(lc: LifecycleHandle) {
+    lc.mark_shutting_down()
+    std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
+        match slot {
+            .Some(h) => h.shutdown(),
+            .None => (),
+        }
+    }
+}
+
+pub fn LifecycleHandle.is_ready(lc: LifecycleHandle) -> bool {
+    let flag_ready = std.sync.Shared.with_mutex(lc.state) { mut st =>
+        st.ready && !st.shutting_down
+    }
+    if !flag_ready {
+        return false
+    }
+    std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
+        match slot {
+            .Some(h) => h.is_ready(),
+            .None => flag_ready,
+        }
+    }
+}
+
+pub fn LifecycleHandle.is_shutting_down(lc: LifecycleHandle) -> bool {
+    let flagged = std.sync.Shared.with_mutex(lc.state) { mut st =>
+        st.shutting_down
+    }
+    if flagged {
+        return true
+    }
+    std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
+        match slot {
+            .Some(h) => h.is_stopping(),
+            .None => false,
+        }
+    }
+}
+
+pub fn LifecycleHandle.listen_port(lc: LifecycleHandle) -> u16 {
+    std.sync.Shared.with_mutex(lc.state) { mut st => st.port }
+}
+
+pub fn LifecycleHandle.cancel_workers(lc: LifecycleHandle) {
+    lc.cancel.cancel()
+}
+
+pub fn LifecycleHandle.release(move lc: LifecycleHandle) {
+    lc.cancel.close()
+    std.sync.Shared.release_mutex_with(move lc.handle_slot) { move slot =>
+        match slot {
+            .Some(old) => old.release(),
+            .None => (),
+        }
+    }
+    std.sync.Shared.release_mutex(move lc.state)
+}
+
+/// Live `ServerLifecycle` backed by `LifecycleHandle` (`ready`, `shutting_down`, `port`,
+/// optional attached `http.ServerHandle`, and shared `std.tasks.CancelSource`).
+pub layer ServerLifecycle.Live(lc: LifecycleHandle): ServerLifecycle {
+    fn is_ready() -> bool {
+        lc.is_ready()
+    }
+    fn is_shutting_down() -> bool {
+        lc.is_shutting_down()
+    }
+    fn listen_port() -> u16 {
+        lc.listen_port()
+    }
+    fn request_shutdown() {
+        lc.request_shutdown()
+    }
+    fn shutdown_source() -> std.tasks.CancelSource {
+        lc.cancel.share()
+    }
+}

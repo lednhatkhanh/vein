@@ -75,7 +75,26 @@ pub fn in_span_result<R: ?Discard>(
     }
 }
 
-/// Injects `X-Request-Id`, `traceparent`, `tracestate`, and allowlisted `baggage` into outgoing HTTP headers.
+priv fn child_context_for_span(ctx: vein.core.Context, span: otel.Span, parent_sc: otel.SpanContext) -> vein.core.Context {
+    vein.core.Context {
+        request_id: ctx.request_id.clone(),
+        protocol: ctx.protocol,
+        principal: ctx.principal.clone(),
+        trace: to_log_span_context(span.context),
+        parent_span_id: to_log_span_id(parent_sc.span_id),
+        trace_state: ctx.trace_state.clone(),
+        baggage: ctx.baggage.clone(),
+        deadline_ns: ctx.deadline_ns,
+        cancelled: ctx.cancelled,
+        selection: ctx.selection.clone(),
+        max_depth: ctx.max_depth,
+        max_cost: ctx.max_cost,
+        loaders: ctx.loaders,
+    }
+}
+
+/// Injects `X-Request-Id`, `traceparent`, `tracestate`, and allowlisted `baggage` into outgoing HTTP headers
+/// using `otel.inject_trace_context` and `otel.inject_baggage`.
 pub fn inject_http(ctx: vein.core.Context, mut headers: http.ClientHeaders, allowlist: [str]) {
     if !ctx.request_id.is_empty() {
         if (try headers.set(REQUEST_ID_HEADER, ctx.request_id)).is_err() {
@@ -91,9 +110,9 @@ pub fn inject_http(ctx: vein.core.Context, mut headers: http.ClientHeaders, allo
         },
         .None => (),
     }
-    let bag_hdr = format_baggage_header(ctx.baggage.view_of(), allowlist)
-    if !bag_hdr.is_empty() {
-        if (try headers.set("baggage", bag_hdr)).is_err() {
+    let bag = build_allowlisted_baggage(ctx.baggage.view_of(), allowlist)
+    if !bag.is_empty() {
+        if (try otel.inject_baggage(bag, mut headers)).is_err() {
             return
         }
     }
@@ -114,21 +133,7 @@ pub fn send_traced(
     span.set_str("http.request.method", http.method_name(req.method))
     span.set_str("url.full", req.url)
 
-    let child_ctx = vein.core.Context {
-        request_id: ctx.request_id.clone(),
-        protocol: ctx.protocol,
-        principal: ctx.principal.clone(),
-        trace: to_log_span_context(span.context),
-        parent_span_id: to_log_span_id(parent_sc.span_id),
-        trace_state: ctx.trace_state.clone(),
-        baggage: ctx.baggage.clone(),
-        deadline_ns: ctx.deadline_ns,
-        cancelled: ctx.cancelled,
-        selection: ctx.selection.clone(),
-        max_depth: ctx.max_depth,
-        max_cost: ctx.max_cost,
-        loaders: ctx.loaders,
-    }
+    let child_ctx = child_context_for_span(ctx, span, parent_sc)
     inject_http(child_ctx, mut req.headers, allowlist)
 
     try {
@@ -164,14 +169,7 @@ pub layer ClientPropagator(ctx: vein.core.Context, allowlist: Vec<str>): http.Cl
         span.set_str("url.full", req.url)
 
         let child_req = req.clone()
-        let child_ctx = vein.core.Context {
-            request_id: ctx.request_id.clone(),
-            protocol: ctx.protocol,
-            trace: to_log_span_context(span.context),
-            parent_span_id: to_log_span_id(parent_sc.span_id),
-            trace_state: ctx.trace_state.clone(),
-            baggage: ctx.baggage.clone(),
-        }
+        let child_ctx = child_context_for_span(ctx, span, parent_sc)
         inject_http(child_ctx, mut child_req.headers, allowlist.view_of())
 
         try {

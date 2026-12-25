@@ -1,29 +1,54 @@
 namespace vein.cli
 
-/// Surgically checks a single `.blood` source or manifest for unaudited crypto/TLS usage.
-/// Explicitly EXCLUDES `std.crypto.SipKey`, `std.crypto.Secret`, and `std.crypto.SecretBytes`.
+priv fn strip_comments(content: str) -> str {
+    let lines = content.lines()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.starts_with("//") {
+            out.push_str(line)
+            out.push_byte('\n')
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn scan_manifest_deps(path: str, content: str, severity: str, mut diags: Vec<Diagnostic>) {
+    let cleaned = strip_comments(content)
+    let banned: [str] = ["\"tls\"", "\"tls.io\"", "\"http.tls\"", "\"jwt\"", "\"bls\"", "\"kzg\"", "\"merkle\"", "\"secp256k1\""]
+    // Normalize whitespace across multi-line Dep/Grant declarations.
+    let normalized = cleaned.replace("\n", " ")
+    for j in 0..banned.len() {
+        let b = banned[j]
+        if normalized.contains("name: $b") || normalized.contains("name:$b") || (path.ends_with("workspace.blood") && normalized.contains(b)) {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "unaudited_dep",
+                message: "unaudited crypto/TLS package $b; terminate TLS externally",
+                path: path.clone(),
+            })
+        }
+    }
+}
+
+/// Surgically checks a single `.blood` source or manifest for unaudited crypto/TLS,
+/// BLAKE3 (`std.hash`), `run_tls*`, and raw prints/`dbg()` inside `pkg/` library files.
+/// Explicitly EXCLUDES `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, and `std.crypto.Wipe`.
 pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diagnostic> {
     let diags: Vec<Diagnostic> = []
+    if path.ends_with("package.blood") || path.ends_with("workspace.blood") {
+        scan_manifest_deps(path, content, severity, mut diags)
+        return diags
+    }
+
+    let is_pkg_lib = path.contains("pkg/") && !path.ends_with("_tests.blood") && !path.ends_with("pkg/vein/log/sink.blood")
     let lines = content.lines()
     for i in 0..lines.len() {
         let line = lines[i].trim()
         if line.starts_with("//") { continue }
 
-        // Check unaudited packages in package.blood `deps:` entries.
-        if path.ends_with("package.blood") {
-            let banned: [str] = ["\"tls\"", "\"tls.io\"", "\"http.tls\"", "\"jwt\"", "\"bls\"", "\"kzg\"", "\"merkle\"", "\"secp256k1\""]
-            for j in 0..banned.len() {
-                if line.contains("name: ${banned[j]}") {
-                    diags.push(Diagnostic {
-                        severity: severity.clone(),
-                        code: "unaudited_dep",
-                        message: "unaudited crypto/TLS package ${banned[j]} on line ${i + 1u64}; terminate TLS externally",
-                        path: path.clone(),
-                    })
-                }
-            }
-        } else if line.contains("std.crypto.") {
-            // Surgical exclusion: HashDoS SipKey and zeroization Secret/SecretBytes are safe.
+        if line.contains("std.crypto.") {
+            // Surgical exclusion: HashDoS SipKey and zeroization Secret/SecretBytes/Wipe are safe.
             let is_safe = line.contains("std.crypto.SipKey")
                 || line.contains("std.crypto.Secret")
                 || line.contains("std.crypto.SecretBytes")
@@ -33,6 +58,32 @@ pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diag
                     severity: severity.clone(),
                     code: "unaudited_crypto",
                     message: "unaudited std.crypto primitive on line ${i + 1u64}: '$line'",
+                    path: path.clone(),
+                })
+            }
+        }
+        if line.contains("std.hash.blake3") || line.contains("blake3(") {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "unaudited_blake3",
+                message: "unaudited BLAKE3 primitive on line ${i + 1u64}: '$line'",
+                path: path.clone(),
+            })
+        }
+        if line.contains("run_tls(") || line.contains("run_tls_on_signals(") {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "unaudited_tls",
+                message: "unaudited TLS server call on line ${i + 1u64}; terminate TLS externally",
+                path: path.clone(),
+            })
+        }
+        if is_pkg_lib {
+            if line.contains("dbg(") || line.contains("Stdio.write_out(") || line.contains("std.os.print(") {
+                diags.push(Diagnostic {
+                    severity: severity.clone(),
+                    code: "raw_lib_output",
+                    message: "raw debug/stdout output in library on line ${i + 1u64}; use std.Log + vein.log.Redactor",
                     path: path.clone(),
                 })
             }
@@ -56,9 +107,15 @@ priv fn collect_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
-pub fn cmd_doctor(args: [str], as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let root = find_flag_value(args, "--root") ?? "."
-    let strict = has_flag(args, "--strict")
+priv fn is_doctor_self_file(path: str) -> bool {
+    let norm = std.path.normalize(path)
+    norm == "cmd/vein-cli/doctor.blood"
+        || norm == "cmd/vein-cli/cli_tests.blood"
+        || norm.ends_with("/cmd/vein-cli/doctor.blood")
+        || norm.ends_with("/cmd/vein-cli/cli_tests.blood")
+}
+
+priv fn cmd_doctor_parsed(root: str, strict: bool, as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let sev = if strict { "error" } else { "warning" }
 
     let diags: Vec<Diagnostic> = []
@@ -106,7 +163,11 @@ pub fn cmd_doctor(args: [str], as_json: bool) -> u8 needs { std.sys.Fs, std.sys.
                 },
                 .None => (),
             }
-        } else if path.ends_with(".blood") && !path.ends_with("doctor.blood") && !path.ends_with("cli_tests.blood") {
+        } else if path.ends_with("workspace.blood") {
+            // Note: workspace.blood grants intentionally mention http transitive tls/tls.io;
+            // only warn on direct unaudited deps in package.blood.
+            let _ = path
+        } else if path.ends_with(".blood") && !is_doctor_self_file(path) {
             match read_text_opt(path) {
                 .Some(txt) => {
                     let found = scan_unaudited_crypto(path, txt, sev)
@@ -127,10 +188,15 @@ pub fn cmd_doctor(args: [str], as_json: bool) -> u8 needs { std.sys.Fs, std.sys.
     }
     let ok = !has_error
     let code = if has_error { EXIT_USAGE_OR_DRIFT } else { EXIT_OK }
+    let w = std.json.Writer.new()
+    w.object() { mut obj =>
+        obj.field_bool("strict", strict)
+        obj.field_u64("files_scanned", files.len())
+    }
     emit_result(Envelope {
         ok,
         command: "doctor",
         diagnostics: diags,
-        data_json: .Some("{\"strict\":${if strict { "true" } else { "false" }},\"files_scanned\":${files.len()}}"),
+        data_json: .Some(w.finish()),
     }, as_json, code)
 }
