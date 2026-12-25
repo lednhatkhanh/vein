@@ -18,6 +18,7 @@ Before designing or changing APIs, architecture, or behavior, consult these sour
 
 | Document | Purpose |
 |---|---|
+| [README.md](file:///Users/klausle/workspace/vein/README.md) | Project overview, quick start, package/CLI index |
 | [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) | Engineering principles & **mandatory 9-point pre-change checklist** |
 | [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-015`) |
 | [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) | **Official roadmap & execution tracker** — check `## Current Status` first; never create shadow `TODO.md` files |
@@ -38,7 +39,7 @@ Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx) and forw
 |---|---|---|---|
 | `vein.core` | `pkg/vein/core/` | `[]` | `SchemaIR`, `Context`, 13-variant `Error`, `@derive(std.Json)` `Registry`, `describe_json`, `openapi_json` |
 | `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe atomic JSONL (`std.json.Writer`, `<= 14 KiB`), `SinkState`, `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` |
-| `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `Tracer.Batch`, `MemoryCollector` |
+| `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `new_tracer_state()` (CSPRNG), `Tracer.Batch`, `MemoryCollector` |
 | `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `CompiledRoutes`, `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, `ServerLifecycle` + 5-stage graceful shutdown (`serve_*_with_lifecycle`/`serve_*_with_hooks`), `http.ProblemDetails`, RFC 10008 `QUERY`, `QueryHandleStore`, `scope_key`-isolated `QueryCache` |
 | `vein.test` | `pkg/vein/test/` | full test ceiling (`test_deps` only) | `Harness`, `Harness.Runtime` (incl. `ServerLifecycle`), `with_app`, `TestExchange` (runs both lanes), `expect_*` |
 | `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | `new`, `map`, `openapi`, `doctor`, `guide`, `db`, `completion` |
@@ -86,6 +87,7 @@ A `PreToolUse` hook denies direct edits to these files. Change their sources and
 ## Docs Sync
 
 When adding/changing public APIs, CLI flags, architecture, or roadmap items:
+- Update [README.md](file:///Users/klausle/workspace/vein/README.md) when user-facing packages, CLI flags, or quick-start commands change.
 - Update [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) (`## Current Status`, Milestone Summary table, and task checkboxes — mark `[x]` only after `./scripts/check.sh` passes).
 - Update [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) for any new or superseded architectural decision.
 - Update [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) for architecture/risk changes and [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) if core principles change.

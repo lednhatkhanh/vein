@@ -35,7 +35,7 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/notes-
 | `vein.core` | Pure tests + `verify.property`; avoid `str.clear()` (demotes pure tests to `HostEffectful`). |
 | `vein.log` | `Clock.Fixed` + `new_sink_state()` + `log.Ring.Buffer` (or `Stdio.Capture` for `Sink`); test ANSI/C1/UTF-8/secret/`QUERY` redaction, non-finite floats, spans, and CRI truncation. |
 | `vein.trace` | `Clock.Test` + `Tracer.Memory` + `http.Client.Stub` (incl. `StubRoute.err`); test `otel.Baggage`/`parse_tracestate`; release `MemoryCollector` and `Shared` mutexes via `defer`. |
-| `vein.http` | `Clock.Test`, `Random.Fixed`, `CompiledRoutes`, `AdapterExchange` + `http.TestServer`, `Signals.Test`, `TempDir.new_in("/tmp", "vs")`, `std.json.Cursor` parsing on OpenAPI/Problem Details. |
+| `vein.http` | `Clock.Test`, `Random.Fixed`, `CompiledRoutes`, `AdapterExchangeCompiled`/`AdapterWorkerCompiled` + `http.TestServer`, `Signals.Test`, `TempDir.new_in("/tmp", "vs")`, `std.json.Cursor` parsing on OpenAPI/Problem Details. |
 | `vein.test` | `Harness` + `with_app` + `TestExchange` (dispatches both `Inline` and `Worker` lanes); test negative assertion paths and `ServerLifecycle` readiness. |
 | `vein-cli` | `MemFs()` + `Stdio.Capture` + `Env.Test` + `Clock.Fixed`; name fixture files distinctly (`doctor.blood` uses exact repo-relative self-exclusions). |
 | `notes-api` | `Harness` + `with_app` + `app.query_json` + `http.Client.Stub`; release `QueryCache`, `NotesState`, and `HandleMapState` via `defer`. |
@@ -51,4 +51,4 @@ Run `./scripts/check.sh`. It runs in order:
 5. `blood test` — all workspace tests.
 6. Build `vein-cli` & `notes-api`, run `vein doctor --strict --json`, and verify zero drift on `examples/notes-api/{registry.json,openapi.json}` (including `--export-openapi`).
 
-After `./scripts/check.sh` passes, update `ROADMAP.md` (`## Current Status`, Milestone Summary progress, and task checkboxes) and add/update an ADR in `docs/DECISIONS.md` if an architectural decision changed.
+After `./scripts/check.sh` passes, update `ROADMAP.md` (`## Current Status`, Milestone Summary progress, and task checkboxes), update `README.md` if user-facing packages/CLI changed, and add/update an ADR in `docs/DECISIONS.md` if an architectural decision changed.

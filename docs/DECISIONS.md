@@ -2,7 +2,7 @@
 
 > Authoritative log of settled architectural, runtime, security, and API decisions for Vein (`blood 0.0.23`, `#d1b78d0b`).
 >
-> Check this file before proposing changes that touch package boundaries, HTTP/QUERY semantics, lifecycle/shutdown, JSON/OpenAPI, CLI behavior, or testing. See [PHILOSOPHY.md](./PHILOSOPHY.md) for principles and the pre-change checklist, and [ROADMAP.md](../ROADMAP.md) for official task tracking.
+> Check this file before proposing changes that touch package boundaries, HTTP/QUERY semantics, lifecycle/shutdown, JSON/OpenAPI, CLI behavior, or testing. See [README.md](../README.md) (overview), [PHILOSOPHY.md](./PHILOSOPHY.md) (principles & 9-point pre-change checklist), and [ROADMAP.md](../ROADMAP.md) (official tracker).
 
 ---
 
@@ -72,7 +72,7 @@
 - **Status:** Accepted (`M1.7` `P1-22`)
 - **Decision:** Derive `std.Json` on `vein.core` `SchemaIR` / `Registry` types (`ListNullability`, `ArgDef`, `EntityKeyRef`, `FieldDef`, `TypeKind`, `TypeDef`, `HttpBinding`, `OpDef`, `Registry`) and implement canonical OpenAPI 3.2 export inside pure `pkg/vein/core/openapi.blood` (`openapi_json`, `check_openapi`), using `std.json.Writer` + `std.json.format_pretty` + trailing `\n`. Have `pkg/vein/http/openapi.blood` delegate directly to `vein.core`, and have `cmd/vein-cli/openapi.blood` decode `registry.json` via `Registry.from_json` and call `vein.core.openapi_json`.
 - **Why:** Eliminates the duplicate stub renderer that previously emitted `{"type":"object"}` schemas in `examples/notes-api/openapi.json`, while keeping `vein-cli` depending solely on `vein.core` (zero `http` / `.Net` capability creep).
-- **Consequences / Guardrails:** Blood `v0.0.23` `@derive(std.Json)` does not support self-recursive enums, so `TypeRef` keeps `std.Box<TypeRef>` with a hand-written `impl std.Json for TypeRef` enforcing `std.json.MAX_DEPTH` via `std.json.check_depth_at`. `vein.core`'s `Registry validation` test hits the 64 MiB `--engine vm` byte cap after switching OpenAPI export to `std.json.Writer` + `format_pretty`, so 7/8 pass on `--engine vm` and 8/8 pass natively under `blood test`. Keep `scripts/fmt-check.sh` enforcing LF + single trailing `\n` + duplicate-key-free JSON.
+- **Consequences / Guardrails:** Blood `v0.0.23` `@derive(std.Json)` does not support self-recursive enums, so `TypeRef` keeps `std.Box<TypeRef>` with a hand-written `impl std.Json for TypeRef` enforcing `std.json.MAX_DEPTH` via `std.json.check_depth_at`. `vein.core`'s `Registry validation` test hits the 64 MiB `--engine vm` byte cap after switching OpenAPI export to `std.json.Writer` + `format_pretty`, so `6/7` pass on `--engine vm` and `7/7` pass natively under `blood test`. Keep `scripts/fmt-check.sh` enforcing LF + single trailing `\n` + duplicate-key-free JSON.
 
 ## ADR-008: RFC 10008 HTTP `QUERY` Security & Caching Defaults
 - **Status:** Accepted (`P0-3`, `M1.3`, refined `M1.7` `P1-24` & `P1-27`)

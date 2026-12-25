@@ -21,10 +21,18 @@ Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 |---|---|---|
 | `vein.core` | `pkg/vein/core/` | `caps: []` — `SchemaIR`, `Context`, `Error` (13 variants), `@derive(std.Json)` `Registry`, `describe_json`, canonical `openapi_json` (`3.2`) |
 | `vein.log` | `pkg/vein/log/` | CRI-safe atomic JSONL (`std.json.Writer`, `<= 14 KiB`), `new_sink_state()` (root/child spans), `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` + `2xx` probe demotion |
-| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span`/`in_span_result`, `ClientPropagator`, `Tracer.Batch`, `MemoryCollector` |
+| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span`/`in_span_result`, `ClientPropagator`, `new_tracer_state()`, `Tracer.Batch`, `MemoryCollector` |
 | `vein.http` | `pkg/vein/http/` | `CompiledRoutes` (`http.MethodSet` `Allow`), `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, `ServerLifecycle` + 5-stage graceful shutdown (`serve_*_with_lifecycle` / `serve_*_with_hooks`), `http.ProblemDetails`, RFC 10008 `QUERY`, `QueryHandleStore`, `scope_key`-isolated `QueryCache` |
 | `vein.test` | `pkg/vein/test/` | `Harness`, `Harness.Runtime` (incl. `ready` toggle for `ServerLifecycle`), `with_app`, `TestExchange` (both lanes + shared `check_request_head`), `query()`, non-trapping `expect_*` |
 | `vein-cli` | `cmd/vein-cli/` | `std.cli` (`cli.matches`/`cli.report`): `new`, `map`, `openapi` (single-source), `doctor`, `guide`, `completion`, reserved `db` stub |
+
+## CLI Quick Reference
+
+- `vein new <name> [--dir <path>] [--dry-run] [--diff] [--force] [--json]`
+- `vein map [--registry-json <path>] [--filter <text>] [--protocol <proto>] [--json]`
+- `vein openapi [--registry-json <path>] [--out <path>] [--check] [--dry-run] [--json]`
+- `vein doctor [--root <path>] [--strict] [--json]`
+- `vein guide [topic] [--json]` · `vein completion [bash|zsh|fish] [--json]` · `vein db [--json]` (reserved)
 
 ## Write This / Not (`blood 0.0.23`)
 

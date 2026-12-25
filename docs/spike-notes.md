@@ -2,6 +2,7 @@
 
 > **Toolchain:** `blood 0.0.23 (#d1b78d0b, store vintage #ce5d0f30)` on macOS arm64.
 > **Outcome:** **19/19** spike tests passed, `blood check` clean, `blood lint` verified `{"lexicon": true}`. No blocking compiler ICEs or architectural mismatches. Throwaway `cmd/spike/` has been deleted.
+> **Companion Docs:** [README.md](../README.md), [DECISIONS.md](./DECISIONS.md) (`ADR-001`–`ADR-015`), [PLAN.md](../PLAN.md).
 
 ---
 
@@ -79,7 +80,7 @@
     - Result: `"inner(outer(base(x)))"`.
     - Exact event trace: `[passthrough:base, inner:enter, outer:enter, base:x, outer:exit, inner:exit, drop:inner, drop:outer, drop:base]`.
   - Confirms left-to-right stacking puts the **rightmost** wrapping layer closest to the body, `..` forwards unimplemented ops cleanly, and `defer` cleanups run strictly LIFO.
-- **Static per-route-group wrapper:**
+- **Static per-route-group wrapper** *(superseded in Phase 1 `P1-29` / `ADR-014`: Vein standardized on wrapping `Dispatcher` layers + plain guard functions instead of generated wrappers)*:
   - Calling `mw_auth` (`needs { AuthService } fails { AuthError }`), `mw_audit` (`needs { AuditService }`), and `handle_create` (`fails { DomainError }`) inside a single static wrapper `group_authed_create(...) needs { AuthService, AuditService } fails { AuthError, DomainError }` compiles and wires cleanly inside `shareable service http.WorkerHandler` with zero traits or stored closures.
 - **`std.tasks.CancelToken` vs `CancelSource` placement in `vein.core.Context`:**
   - Within a single scope, `CancelToken` can sit inside a plain struct (`struct SpikeCtxWithToken { pub request_id: str, pub cancel: Option<std.tasks.CancelToken> = .None }`).
