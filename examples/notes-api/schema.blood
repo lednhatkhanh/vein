@@ -90,6 +90,7 @@ pub fn notes_registry() -> vein.core.Registry {
             method: "POST",
             path: "/notes",
             lane: .Worker,
+            success_status: 201u16,
         }),
     })
     reg.add_op(vein.core.OpDef {
@@ -108,6 +109,7 @@ pub fn notes_registry() -> vein.core.Registry {
             supports_equivalent_uri: true,
             supports_snapshot_uri: true,
             sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+            deprecation_at: .Some(1_767_225_600i64),
         }),
     })
     reg

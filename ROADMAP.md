@@ -2,14 +2,14 @@
 
 > **Single Official Tracker:** This file is the authoritative roadmap, status dashboard, and task checklist for Vein. Do not create shadow `TODO.md` files or duplicate checklists elsewhere.
 >
-> **Companion Docs:** [PLAN.md](./PLAN.md) (validated architecture), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (core principles & mandatory 8-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (settled ADRs `ADR-001`–`ADR-014`), [AGENTS.md](./AGENTS.md) (agent rules & work-loop).
+> **Companion Docs:** [PLAN.md](./PLAN.md) (validated architecture), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (core principles & mandatory 9-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (settled ADRs `ADR-001`–`ADR-015`), [AGENTS.md](./AGENTS.md) (agent rules & work-loop).
 
 ## Current Status
 
 | Field | Value |
 |---|---|
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
-| **Last Completed Milestone** | **`M1.7`** — Phase 0 (`6/6`), Phase 1 (`29/29`) complete |
+| **Last Completed Milestone** | **`M1.8`** — Phase 0 (`6/6`), Phase 1 (`34/34`) complete |
 | **Next Milestone** | **`M2.1`** — `P2-1` (Config preset over `pkg/config`) |
 | **Finish Gate** | `./scripts/check.sh` — passing (`0` lint findings, `0` dead defs, `42/42` tests, `doctor --strict` ok, `0` drift) |
 
@@ -22,6 +22,7 @@
 ## Operating Rules
 
 - **Latest Blood, zero backward compatibility:** Always bump via `blood update` (currently `blood 0.0.23`, `#d1b78d0b`) and refactor directly — no compat shims, deprecated aliases, multi-version branches, or legacy OpenAPI 3.1 fallback.
+- **Pragmatic standards-first (Blood standards & open specs — `ADR-015`):** Follow Blood `std`, first-party `pkg/*`, and `blood guide style`/`naming` lexicon before writing custom code; adopt normative open specs fully/partially where they delete code or fix bugs/interop (RFC 9110/9111/10008/9457/9651/9745/7493, OpenAPI 3.2.0 / JSON Schema 2020-12, W3C Trace Context/Baggage, OTel SDK, CRI, ECMA-48) and skip low-ROI spec bloat.
 - **Maximize Blood power — build only what Blood lacks:** Reuse `std` and first-party `pkg/*` directly (`@derive(std.Json)`, `std.json.Writer`, `http.ProblemDetails`, `http.MethodSet`, `otel.Baggage`, `cli.Spec`, `Signals.Test`, `SecureMap`).
 - **Never trade correctness, security, or Blood idioms for speed:** Optimize via zero-RC buffers, static dispatch, `CompiledRoutes`, and `OffloadGate` — never by skipping validation, `scope_key`, encoding, or telemetry.
 - **Explicit over implicit:** Every `package.blood` sets an explicit `caps` ceiling (and deduplicated transitive `grants` live in `workspace.blood`). Every route declares method, path, execution lane (`Inline` vs `Worker`), `BodyPlan`/budget, accepted media types, and `SchemaIR`. Every handler declares `needs`/`fails`. Generated specs (`vein openapi --check`) and future Phase 3 schema-driven codegen (`vein gen proto|sdl|gql`) are readable, committed artifacts verified by `--check`.
@@ -43,7 +44,8 @@ flowchart LR
     M14 --> M15["M1.5: notes-api Slice"]
     M15 --> M16["M1.6: OpenAPI 3.2-only, vein.test Harness & Lint"]
     M16 --> M17["M1.7: Hardening, Blood-Native & Graceful Shutdown"]
-    M17 --> M21["M2.1: K8s Log/Trace & Presets"]
+    M17 --> M18["M1.8: Standards & Blood-Stdlib Alignment"]
+    M18 --> M21["M2.1: K8s Log/Trace & Presets"]
     M21 --> M22["M2.2: Recipes & Hardening"]
     M22 --> M31["M3.1: vein.grpc"]
     M22 --> M32["M3.2: vein.gql"]
@@ -62,7 +64,8 @@ flowchart LR
 | **Phase 1** | **M1.5** | **Done** | `1/1` | `examples/notes-api` end-to-end vertical slice (full `request_id`/trace chain) | M1.4 | `blood test` + `blood check` + `blood lint` + `blood build` + live proxy `curl` |
 | **Phase 1** | **M1.6** | **Done** | `3/3` | Pre-Phase 2 refinement: OpenAPI 3.2-only simplification, consumer `vein.test` harness, zero-warning `blood lint` | M1.5 | `vein.http.openapi(reg)` 3.2-only, ~5-line consumer test setup, `blood lint` exits `0` with 0 warnings |
 | **Phase 1** | **M1.7** | **Done** | `8/8` | Hardening, Blood-native alignment (`@derive(std.Json)`, `http.ProblemDetails`, `http.MethodSet`, `otel.Baggage`, `cli.Spec`), security fixes, built-in graceful shutdown (`ServerLifecycle`) & ADR-014 simplification | M1.6 | Single-source OpenAPI 3.2, `Signals.Test` shutdown suite, `doctor --strict`, wrapping `Dispatcher` layers, zero leaks/drift |
-| **Phase 2** | **M2.1** | **Next** | `0/5` | `vein.log` & `vein.trace` K8s hardening (async writer, `SharedBatchProcessor`, `OtlpHttpExporter`, Downward API, `GcpJson`, probe unsampling, ordered `on_shutdown` flush hooks) + `vein.presets` | M1.7 | Backpressure/drop, `SIGTERM` ordered flush, Downward API, OTLP/metrics tests pass |
+| **Phase 1** | **M1.8** | **Done** | `5/5` | Pragmatic standards-first & Blood-stdlib alignment (`std.url`/`std.enc`/`http.Body.len`, RFC 9651/9745/9110/9111/9457/7493, OpenAPI 3.2/JSON Schema 2020-12, CSPRNG `Tracer.new` & OTel `.Unset`, `@derive(std.Json)` `notes-api`) | M1.7 | All RFC/OpenAPI/OTel conformance tests + `./scripts/check.sh` pass |
+| **Phase 2** | **M2.1** | **Next** | `0/5` | `vein.log` & `vein.trace` K8s hardening (async writer, `SharedBatchProcessor`, `OtlpHttpExporter`, Downward API, `GcpJson`, probe unsampling, ordered `on_shutdown` flush hooks) + `vein.presets` | M1.8 | Backpressure/drop, `SIGTERM` ordered flush, Downward API, OTLP/metrics tests pass |
 | **Phase 2** | **M2.2** | Planned | `0/3` | `vein add` recipes, `production-proxy` + K8s `Deployment` blueprint (`OTEL_*`, proxy trace headers), surgical `doctor --strict`, `@budget` guards | M2.1 | Clean scaffold smoke test + zero-alloc hot-path budget test pass |
 | **Phase 3** | **M3.1** | Planned | `0/3` | `vein.grpc` (`pkg/vein/grpc/`) over `pkg/grpc` + `pkg/proto` (incl. `grpc.Metadata` trace propagation) | M2.2 | `vein gen proto --check` + dual HTTP/gRPC trace-chain example pass |
 | **Phase 3** | **M3.2** | Planned | `0/5` | Code-first `vein.gql` (`pkg/vein/gql/`), `BatchFetcher` child spans, `graphql-sse`, opt-in `graphql-ws`, `std.meta` migration | M2.2 | `vein gen sdl --check` + N+1/span/subscription tests pass |
@@ -325,6 +328,40 @@ flowchart LR
   - **Scope:** Remove unused `vein.core.ResponseTransform` / `ResponseEnvelope`, `routes.vein.json` wrapper codegen (`cmd/vein-cli/gen.blood`), and unused `middleware_group` fields. Standardize on wrapping `layer`s on `vein.http.Dispatcher` (demonstrated by `notes-api`'s `RequestGuard` and `http_tests.blood`'s `TestGuardWrapper`) + domain `service` layers + plain Blood functions. Defer `vein gen` to Phase 3 schema-driven codegen (`proto`/`sdl`/`gql`).
   - **Done when:** `./scripts/check.sh` passes with 0 lint findings, 0 dead definitions, 0 drift, and all docs synced to `ADR-014`.
 
+### M1.8 — Pragmatic Standards-First & Blood-Stdlib Alignment (`ADR-015`)
+
+*Goal: align every Phase 1 package with Blood `v0.0.23` standard library/`pkg/*` primitives and high-ROI open specs (RFC 9110/9111/9457/9651/9745/7493, RFC 10008, OpenAPI `3.2.0` / JSON Schema `2020-12`, W3C Trace Context Level 1, OTel SDK CSPRNG/status/redaction), explicitly skipping low-ROI spec bloat recorded in `ADR-015`.*
+
+- [x] **`P1-30` — Blood `v0.0.23` `std` & `pkg/*` deduplication**
+  - **Deps:** `P1-29`
+  - **Targets:** `pkg/vein/http/{query.blood,handles.blood,adapter.blood,problem.blood,codec.blood}`, `pkg/vein/trace/request_id.blood`, `pkg/vein/log/{sink.blood,redact.blood}`, `cmd/vein-cli/map.blood`, `examples/notes-api/app.blood`
+  - **Scope:** Replace hand-rolled `percent_encode_query_component` loop with `std.url.encode_component` (and `std.url.push_with_query(..., .Percent)` in `notes-api`); replace manual hex loops in `generate_request_id` and `generate_opaque_handle_id` with `std.enc.hex_str`; replace duplicate `match res.body` byte-length blocks with `http.Body.len()`; replace custom `status_title` table with `http.ProblemDetails.from_status`; reuse `log.own_fields` and `log.level_at_least` in `vein.log.Sink`; replace allocating `.lower()` ASCII equality checks with zero-alloc `std.text.eq_ignore_ascii_case`. (Kept zero-alloc SSO `as_str() -> str` per `ADR-015`.)
+  - **Done when:** Zero duplicated stdlib/`pkg/*` helpers remain and `blood test` + `blood lint` pass cleanly.
+
+- [x] **`P1-31` — Pragmatic HTTP, `QUERY` & Structured Fields RFC conformance (RFC 10008, RFC 9651, RFC 9745, RFC 9110, RFC 9111, RFC 9457)**
+  - **Deps:** `P1-30`
+  - **Targets:** `pkg/vein/http/{query.blood,codec.blood,problem.blood,adapter.blood,http_tests.blood}`, `pkg/vein/test/client.blood`, `examples/notes-api/{app.blood,notes_tests.blood}`
+  - **Scope:** Replace legacy `Deprecation: true` with RFC 9745 Structured Field Date (`@<unix-epoch-seconds>`); add `normalize_accept_query_item` validating/normalizing RFC 9651 `Accept-Query` List items (quoting non-token media ranges, lowercasing param keys, rejecting `q=`) at `CompiledRoutes.compile`; upgrade `matches_if_none_match` and `check_query_conditions` to support weak `W/`/`w/` ETags, comma-separated ETag lists, and `304 Not Modified` on `QUERY`; emit `Vary: Accept` when `produced_media_types.len() > 1` and add token-aware `has_cache_directive`; default `ProblemDetails.type` to RFC 9457 `"about:blank"` (omitted on wire unless `ServerOptions.problem_type_base_uri` is set) and emit `WWW-Authenticate` on `401` only when `ServerOptions.www_authenticate` is non-empty. (Skipped full `Accept` float `q` ranking, `Link: rel="deprecation"`, and RFC 8785 float canonicalization per `ADR-015`.)
+  - **Done when:** Table-driven RFC conformance tests cover RFC 9745 `@epoch`, RFC 9651 `Accept-Query`, weak/multi-tag `If-None-Match` (`304` on `QUERY`), `Vary: Accept`, `has_cache_directive`, opt-in `WWW-Authenticate`, and `"about:blank"` Problem Details.
+
+- [x] **`P1-32` — OpenAPI `3.2.0` & JSON Schema `2020-12` pragmatic compliance**
+  - **Deps:** `P1-31`
+  - **Targets:** `pkg/vein/core/{op.blood,openapi.blood,core_tests.blood}`, `examples/notes-api/{schema.blood,registry.json,openapi.json}`
+  - **Scope:** Fix duplicate `operationId` when `compat_post_fallback: true` by emitting unique `"${op.name}_post_compat"` on the deprecated `POST` operation; emit JSON Schema `2020-12` nullability (`"type": ["<t>", "null"]` for scalars/arrays and `"anyOf": [{"$ref": ...}, {"type": "null"}]` for `$ref`); emit `FieldViolation` and `ProblemDetails.errors` (plus optional `type`/`instance`); honor `HttpBinding.success_status` (`201`/`204`), `deprecation_at`, `accepted_media_types`, `{}` for `ScalarKind.Json`, drop non-standard `"format": "id"`/`"decimal"`, and add `"default"` `ProblemDetails` response. Validate `success_status` (`2xx`) and `accepted_media_types` (no `q=`) in `Registry.validate`.
+  - **Done when:** Exported OpenAPI 3.2 documents have globally unique `operationId`s, lossless JSON Schema `2020-12` nullability, accurate status/media/error schemas, and pass unit + drift tests.
+
+- [x] **`P1-33` — CSPRNG production tracer, OTel span rules & RFC 7493 I-JSON log safety**
+  - **Deps:** `P1-30`
+  - **Targets:** `pkg/vein/trace/{memory.blood,spans.blood,trace_tests.blood}`, `pkg/vein/http/adapter.blood`, `pkg/vein/log/{sink.blood,log_tests.blood}`, `cmd/vein-cli/{scaffold.blood,doctor.blood,cli_tests.blood}`, `examples/notes-api/main.blood`
+  - **Scope:** Add `vein.trace.new_tracer_state()` (CSPRNG `otel.Tracer.new`); replace deterministic `otel.Tracer.seeded` in `examples/notes-api/main.blood` and `vein new` (`scaffold.blood`); add missing `otel` dep to `vein new`; flag non-test `Tracer.seeded(` / `IdGenerator.seeded(` in `vein doctor` (`seeded_prod_tracer`); leave non-error span status `.Unset`, mark `>= 400` client spans `.Error`, call `otel.Span.record_error` + `error.type` on `in_span_result` errors, use low-cardinality HTTP client span names (`GET`), strip `userinfo@` credentials via `sanitize_url_credentials` before recording `url.full`, and guard/prefix reserved envelope keys + deduplicate user keys in `vein.log.Sink` per RFC 7493 (I-JSON). (Skipped draft `traceresponse` and nested OTel Log Data Model JSON per `ADR-015`.)
+  - **Done when:** `vein new` includes `otel` + CSPRNG tracer, `vein doctor` catches `seeded_prod_tracer`, spans match `.Unset`/`.Error`/`record_error`/low-cardinality rules, and `vein.log.Sink` emits zero duplicate JSON keys.
+
+- [x] **`P1-34` — `@derive(std.Json)` reference app & scaffold alignment + docs sync**
+  - **Deps:** `P1-31`, `P1-32`, `P1-33`
+  - **Targets:** `examples/notes-api/{store.blood,app.blood,registry.json,openapi.json}`, `cmd/vein-cli/{scaffold.blood,guide.blood}`, `skills/vein/SKILL.md`, `docs/{PHILOSOPHY,DECISIONS}.md`, `AGENTS.md`, `PLAN.md`, `ROADMAP.md`
+  - **Scope:** Replace raw JSON string concatenation (`encode_notes_json`, probe literals) and manual `Cursor` parsing in `examples/notes-api` and `vein new` with `@derive(std.Json)` structs + `std.json.decode_bytes` / `http.Response.json`; sync `vein guide`, `skills/vein/SKILL.md` (`<= 250` lines), `ADR-015`, `PHILOSOPHY.md`, `PLAN.md`, `AGENTS.md`, and regenerate `examples/notes-api/{registry.json,openapi.json}`.
+  - **Done when:** `./scripts/regen.sh && ./scripts/check.sh` exits `0` with 0 lint findings, 0 dead definitions, and 0 drift.
+
 **Phase 1 Exit Gate:**
 ```sh
 ./scripts/check.sh                           # fmt-check, blood check, lint, lint --dead, test, build, doctor --strict, zero drift
@@ -339,7 +376,7 @@ flowchart LR
 ### M2.1 — K8s Production Logging/Tracing Hardening & `vein.presets`
 
 - [ ] **`P2-1` — Config preset over `pkg/config`**
-  - **Deps:** `P1-28`
+  - **Deps:** `P1-34`
   - **Targets:** `pkg/vein/presets/package.blood`, `pkg/vein/presets/config.blood`
   - **Scope:** Typed `@derive(config.Config)` server settings with explicit `caps` (listen TCP/Unix path, worker count, offload cap, body budgets, CORS origins, `QueryCache` TTL, logger profile/level/CRI cap/queue size, `RequestIdPolicy`, baggage allowlist, OTLP sampler/endpoint, redaction, origin tracking).
   - **Done when:** Unit tests verify TOML + `.env` + env override precedence and secret redaction.
@@ -349,7 +386,7 @@ flowchart LR
   - **Targets:** `pkg/vein/log/k8s.blood`, `pkg/vein/log/async.blood`, `pkg/vein/log/sampler.blood`, `pkg/vein/log/log_tests.blood`
   - **Scope:** Implement the full K8s-grade logging layer over `std.Log` + `pkg/log`:
     - **Non-blocking bounded async writer** over a bounded `std.sync.Channel` so a stalled containerd/kubelet log pipe never blocks HTTP workers. Priority drop policy sheds `Trace`/`Debug` first while preserving `Warn`/`Error`, emits `vein_log_dropped_total` metric, and plugs into `vein.http`'s built-in `on_shutdown` flush hook (from `P1-25`) for a bounded flush during `SIGTERM` drain.
-    - **Explicit Downward API enrichment** (`vein.log.k8s_resource_from_env()`): maps `POD_NAME`, `POD_NAMESPACE`, `NODE_NAME`, `CONTAINER_NAME`, `service.name`, `service.version`, and `deployment.environment` via `log.With(...)`.
+    - **Explicit Downward API enrichment** (`vein.log.k8s_resource_from_env()`): maps `POD_NAME`, `POD_NAMESPACE`, `NODE_NAME`, `CONTAINER_NAME` to OpenTelemetry Semantic Convention resource attributes (`k8s.pod.name`, `k8s.namespace.name`, `k8s.node.name`, `k8s.container.name`, `service.name`, `service.version`, `deployment.environment.name`) via `log.With(...)`, aligned with the OpenTelemetry Log Data Model.
     - **Explicit `SchemaProfile`:** `OtelJson` (default), `GcpJson` (`severity`, `message`, `logging.googleapis.com/trace`, `logging.googleapis.com/spanId`, `logging.googleapis.com/trace_sampled` for GKE Cloud Logging -> Cloud Trace deep links), `PrettyDev`.
     - **Burst sampling:** per-`(target, msg)` (`SipHash`-keyed) rate limiter emitting `suppressed_count` summaries during error storms.
     - **Dynamic runtime level reload:** `Atomic<u8>` override (via `SIGHUP` or explicit admin hook) with optional automatic TTL revert.
@@ -361,7 +398,7 @@ flowchart LR
   - **Targets:** `pkg/vein/trace/k8s.blood`, `pkg/vein/trace/trace_tests.blood`
   - **Scope:** Build K8s-ready distributed tracing over `pkg/otel`:
     - Non-blocking `otel.SharedBatchProcessor` + `otel.OtlpHttpExporter` (`OtlpProtocol.Protobuf`, `Compression.Gzip`, `otel.OtlpHttpConfig.from_env()`).
-    - Merged K8s Downward API + `otel.resource_from_env()` resource attributes.
+    - Merged K8s Downward API + `otel.resource_from_env()` resource attributes using OpenTelemetry Semantic Conventions (`v1.29+`: `service.name`, `service.version`, `deployment.environment.name`, `k8s.pod.name`, `k8s.namespace.name`, `k8s.node.name`, `k8s.container.name`).
     - `otel.Sampler.parent_based` + explicit K8s probe unsampling (`/healthz`, `/readyz`, `/metrics` skipped unless error or debug override).
     - `vein_trace_dropped_spans_total` metric via `pkg/metrics`.
     - **Ordered `SIGTERM` flush hook:** Plugs into `vein.http`'s built-in 5-stage graceful shutdown (`P1-25`) so after HTTP + workers drain, `on_shutdown` runs `otel.OtlpHttpExporter.flush_shared_all` -> flush `vein.log` async writer.
@@ -385,8 +422,8 @@ flowchart LR
   - **Deps:** `P2-5`
   - **Targets:** `cmd/vein-cli/scaffold.blood`, `recipes/`
   - **Scope:** Implement `vein add <recipe> [--dry-run] [--diff] [--force] [--json]`. Ship owned `.blood` recipes with sibling `*_tests.blood`:
-    - `health-probes` (`/healthz`, `/readyz` wired to `vein.http.ServerLifecycle.is_ready()` from `P1-25`, probe-demoted & unsampled)
-    - `idempotency-store` (storage-agnostic `shareable service` + in-memory layer)
+    - `health-probes` (`/healthz`, `/readyz` wired to `vein.http.ServerLifecycle.is_ready()` from `P1-25`, Kubernetes probe conventions, probe-demoted & unsampled)
+    - `idempotency-store` (storage-agnostic `shareable service` + in-memory layer following IETF `Idempotency-Key` header specification `draft-ietf-httpapi-idempotency-key-header`)
     - `keyset-pagination` (cursor encode/decode helpers)
     - `audit-sink` (structured audit event `shareable service` + layer carrying `request_id`/`trace_id`)
     - `proxy-auth` (trusted reverse-proxy header extractor, explicitly warning against unaudited `pkg/jwt`)
@@ -437,7 +474,7 @@ flowchart LR
 - [ ] **`P3-4` — Deterministic SDL export & query depth/cost budgets**
   - **Deps:** `P2-8`
   - **Targets:** `pkg/vein/gql/package.blood`, `pkg/vein/gql/sdl.blood`, `pkg/vein/gql/budget.blood`, `cmd/vein-cli/gen_gql.blood`
-  - **Scope:** Export `schema.graphql` from `SchemaIR` (`vein gen sdl --check`) honoring `InputObject`/`OutputObject`, list/element nullability, `doc`, `deprecated`, and custom scalars. Enforce `max_depth` and `max_cost` limits before execution.
+  - **Scope:** Export `schema.graphql` from `SchemaIR` (`vein gen sdl --check`) honoring `InputObject`/`OutputObject`, list/element nullability, `doc`, `deprecated`, and custom scalars, serving GraphQL over HTTP (`application/graphql-response+json`). Enforce `max_depth` and `max_cost` limits before execution.
   - **Done when:** SDL snapshots are deterministic and over-budget queries fail cleanly with `vein.core.Error`.
 
 - [ ] **`P3-5` — Static per-type enum dispatchers & `PartialFields` errors**
@@ -455,7 +492,7 @@ flowchart LR
 - [ ] **`P3-7` — Subscriptions (`graphql-sse` first, opt-in `graphql-ws`)**
   - **Deps:** `P3-5`, `P0-5`
   - **Targets:** `pkg/vein/gql/sse.blood`, `pkg/vein/gql/ws.blood`
-  - **Scope:** Ship `graphql-sse` over `http.SseHub` (verifying prompt cross-task wakeup via `claim_reactor`). Optionally add `graphql-ws` by building a minimal server-side WebSocket frame codec over `http.DetachedConn` (since `pkg/http` only ships `WsClient`/`WsConn`).
+  - **Scope:** Ship `graphql-sse` over `http.SseHub` (verifying prompt cross-task wakeup via `claim_reactor`). Optionally add `graphql-ws` reusing `pkg/http`'s existing RFC 6455 frame codec (`http.ws_decode_frame` / `http.ws_encode_frame`) with only the server-side upgrade handshake and `graphql-ws` subprotocol state machine over `http.DetachedConn`.
   - **Done when:** Concurrent subscription publish/disconnect tests pass cleanly without leaking handles.
 
 - [ ] **`P3-8` — Direct `std.meta` `@derive` migration (when upstream stabilizes)**

@@ -9,9 +9,124 @@ pub struct QueryPolicy {
     pub produced_media_types: Vec<str> = ["application/json"]
     pub max_body: u64 = 1_048_576u64
     pub compat_post_fallback: bool = false
+    pub deprecation_at: Option<i64> = .None
     pub sunset: str = ""
     pub trust_body_keyed_shared_cache: bool = false
     pub sensitive: bool = false
+}
+
+priv fn is_sf_token_start(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '*'
+}
+
+priv fn is_sf_token_char(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z')
+        || (b >= 'a' && b <= 'z')
+        || (b >= '0' && b <= '9')
+        || b == '!'
+        || b == '#'
+        || b == '$'
+        || b == '%'
+        || b == '&'
+        || b == '\''
+        || b == '*'
+        || b == '+'
+        || b == '-'
+        || b == '.'
+        || b == '^'
+        || b == '_'
+        || b == '`'
+        || b == '|'
+        || b == '~'
+        || b == ':'
+        || b == '/'
+}
+
+priv fn is_sf_token(s: str) -> bool {
+    let n = s.len()
+    if n == 0u64 || !is_sf_token_start(s.byte(0u64)) {
+        return false
+    }
+    for i in 1u64..n {
+        if !is_sf_token_char(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_sf_param_key(s: str) -> bool {
+    let n = s.len()
+    if n == 0u64 {
+        return false
+    }
+    let b0 = s.byte(0u64)
+    if !((b0 >= 'a' && b0 <= 'z') || b0 == '*') {
+        return false
+    }
+    for i in 1u64..n {
+        let b = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' || b == '*') {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates and normalizes one RFC 10008 / RFC 9651 Structured Field List item for `Accept-Query`.
+/// Rejects empty values and `q=` weights; quotes non-token media ranges; lowercases parameter keys.
+pub fn normalize_accept_query_item(raw: str) -> str fails { vein.core.Error } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail vein.core.invalid_input("invalid_accept_query", "Accept-Query media range must not be empty")
+    }
+    let parts = trimmed.split(";")
+    let base = parts[0].trim().lower()
+    if !base.contains("/") {
+        fail vein.core.invalid_input("invalid_accept_query", "Accept-Query media range '$base' must contain '/'")
+    }
+    let slash_pos = match try base.find("/") {
+        .Ok(p) => p,
+        .Err(_) => fail vein.core.invalid_input("invalid_accept_query", "Accept-Query media range '$base' must contain '/'"),
+    }
+    if slash_pos == 0u64 || slash_pos + 1u64 >= base.len() {
+        fail vein.core.invalid_input("invalid_accept_query", "Accept-Query media range '$base' has empty type or subtype")
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if is_sf_token(base) {
+        out.push_str(base)
+    } else {
+        std.json.push_str(mut out, base)
+    }
+    for i in 1u64..parts.len() {
+        let param = parts[i].trim()
+        if param.is_empty() { continue }
+        match try param.find("=") {
+            .Ok(eq) => {
+                let k = param[0..eq].trim().lower()
+                let v = param[(eq + 1u64)..param.len()].trim()
+                if k == "q" {
+                    fail vein.core.invalid_input("invalid_accept_query", "Accept-Query forbids quality parameter 'q='")
+                }
+                if !is_sf_param_key(k) {
+                    fail vein.core.invalid_input("invalid_accept_query", "Accept-Query parameter key '$k' is not a valid RFC 9651 key")
+                }
+                out.push_byte(';')
+                out.push_str(k)
+                out.push_byte('=')
+                out.push_str(v)
+            },
+            .Err(_) => {
+                let k = param.lower()
+                if !is_sf_param_key(k) {
+                    fail vein.core.invalid_input("invalid_accept_query", "Accept-Query parameter '$k' is not a valid RFC 9651 key")
+                }
+                out.push_byte(';')
+                out.push_str(k)
+            },
+        }
+    }
+    out.to_str() ?? base
 }
 
 /// Formats Structured Field `Accept-Query` header (e.g., `application/json, application/graphql`).
@@ -21,7 +136,11 @@ pub fn format_accept_query(accepted: [str]) -> str {
         if i > 0u64 {
             out.push_str(", ")
         }
-        out.push_str(accepted[i])
+        let formatted = match try normalize_accept_query_item(accepted[i]) {
+            .Ok(v) => v,
+            .Err(_) => accepted[i].trim(),
+        }
+        out.push_str(formatted)
     }
     out.to_str() ?? "application/json"
 }
@@ -35,7 +154,8 @@ pub fn validate_query_request(req: http.Request, policy: QueryPolicy) -> (str, s
 }
 
 /// Builds an RFC 10008 `QUERY` response with safe caching, type-separated `Location`/`Content-Location`,
-/// optional `ETag`, and `Deprecation`/`Sunset` headers when served via opt-in `POST` fallback.
+/// optional `ETag`, `Vary: Accept` when multiple media types are produced, and RFC 9745
+/// `Deprecation: @<unix-epoch>` + `Sunset` headers when served via opt-in `POST` fallback or deprecated.
 pub fn build_query_response(
     result: QueryResult,
     policy: QueryPolicy,
@@ -60,9 +180,14 @@ pub fn build_query_response(
         "private"
     }
     let res2 = res.with_header("Cache-Control", cache_ctrl)
+    let res2b = if !result.see_other && policy.produced_media_types.len() > 1u64 {
+        res2.with_header("Vary", "Accept")
+    } else {
+        res2
+    }
     let res3 = match result.etag {
-        .Some(tag) => res2.with_header("ETag", tag),
-        .None => res2,
+        .Some(tag) => res2b.with_header("ETag", tag),
+        .None => res2b,
     }
     let res4 = match result.equivalent_uri {
         .Some(uri) => res3.with_header("Location", uri),
@@ -72,8 +197,9 @@ pub fn build_query_response(
         .Some(uri) => res4.with_header("Content-Location", uri),
         .None => res4,
     }
-    if is_post_fallback {
-        let res6 = res5.with_header("Deprecation", "true")
+    if is_post_fallback || policy.deprecation_at.is_some() {
+        let dep_ts = policy.deprecation_at ?? 0i64
+        let res6 = res5.with_header("Deprecation", "@$dep_ts")
         if !policy.sunset.is_empty() {
             res6.with_header("Sunset", policy.sunset)
         } else {
@@ -92,49 +218,94 @@ pub fn build_discovery_response(allow_header: str, accepted_query: [str], is_hea
         .with_header("Accept-Query", format_accept_query(accepted_query))
 }
 
-/// Delegates conditional request checks (`If-None-Match` / `If-Modified-Since`) to `http.check_conditions`.
+/// Token-aware check for a directive inside a `Cache-Control` header (e.g., `"no-transform"`).
+pub fn has_cache_directive(header: Option<str>, directive: str) -> bool {
+    let raw = match header {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let parts = raw.split(",")
+    for i in 0..parts.len() {
+        let item = parts[i].trim()
+        let name = match try item.find("=") {
+            .Ok(eq) => item[0..eq].trim(),
+            .Err(_) => item,
+        }
+        if std.text.eq_ignore_ascii_case(name, directive) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn strip_weak_etag(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2u64 && (t.byte(0u64) == 'W' || t.byte(0u64) == 'w') && t.byte(1u64) == '/' {
+        t[2u64..t.len()].trim()
+    } else {
+        t
+    }
+}
+
+priv fn split_etag_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = raw.len()
+    let start: u64 = 0u64
+    let in_quotes: bool = false
+    for i in 0..n {
+        let b = raw.byte(i)
+        if b == '"' {
+            in_quotes = !in_quotes
+        } else if b == ',' && !in_quotes {
+            let item = raw[start..i].trim()
+            if !item.is_empty() {
+                out.push(item)
+            }
+            start = i + 1u64
+        }
+    }
+    if start < n {
+        let tail = raw[start..n].trim()
+        if !tail.is_empty() {
+            out.push(tail)
+        }
+    }
+    out
+}
+
+/// Delegates conditional request checks (`If-None-Match` / `If-Modified-Since`).
+/// For HTTP `QUERY`, returns `.NotModified` on `If-None-Match` match (RFC 10008 / RFC 9110 §8.8.3).
 pub fn check_query_conditions(move req: http.Request, etag: Option<str>) -> http.Precondition {
+    if req.method() == .Query {
+        return if matches_if_none_match(req, etag) { .NotModified } else { .Proceed }
+    }
     let wire = req.wire()
     let raw = req.into_rx()
     http.check_conditions(wire, raw.view_of(), .None, etag)
 }
 
-/// Non-consuming variant that preserves `req` by checking `If-None-Match` directly against `etag`.
+/// Non-consuming RFC 9110 §8.8.3 weak `If-None-Match` comparison supporting `*`, `W/`/`w/`,
+/// and comma-separated ETag lists.
 pub fn matches_if_none_match(req: http.Request, etag: Option<str>) -> bool {
     match (req.header("if-none-match"), etag) {
         (.Some(inm), .Some(tag)) => {
-            let trimmed = inm.trim()
-            trimmed == "*" || trimmed == tag.trim()
+            let target = strip_weak_etag(tag)
+            let candidates = split_etag_list(inm)
+            for i in 0..candidates.len() {
+                let c = candidates[i]
+                if c == "*" || strip_weak_etag(c) == target {
+                    return true
+                }
+            }
+            false
         },
         _ => false,
     }
 }
 
-priv fn is_rfc3986_unreserved(b: u8) -> bool {
-    (b >= 'A' && b <= 'Z')
-        || (b >= 'a' && b <= 'z')
-        || (b >= '0' && b <= '9')
-        || b == '-'
-        || b == '.'
-        || b == '_'
-        || b == '~'
-}
-
-/// Percent-encodes a URL query component per RFC 3986 (leaving only unreserved bytes literal).
+/// Percent-encodes a URL query component per RFC 3986 via `std.url.encode_component`.
 pub fn percent_encode_query_component(raw: str) -> str {
-    let hex = "0123456789ABCDEF"
-    let bytes = std.bytes.of_str(raw)
-    let bs = bytes.view_of()
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    for i in 0..bs.len() {
-        let b = bs[i]
-        if is_rfc3986_unreserved(b) {
-            out.push_byte(b)
-        } else {
-            out.push_byte('%')
-            out.push_byte(hex.byte((b >> 4u8).to_u64()))
-            out.push_byte(hex.byte((b & 0x0fu8).to_u64()))
-        }
-    }
-    out.to_str() ?? ""
+    let out: str = ""
+    std.url.encode_component(mut out, raw)
+    out
 }

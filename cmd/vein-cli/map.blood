@@ -37,7 +37,7 @@ pub fn cmd_map_parsed(move reg_path: str, filter: str, proto: str, as_json: bool
         }
         match op.http {
             .Some(hb) => {
-                if !proto.is_empty() && proto.lower() != "http" {
+                if !proto.is_empty() && !std.text.eq_ignore_ascii_case(proto, "http") {
                     continue
                 }
                 lines.push("${hb.method} ${hb.path} (${hb.lane.as_str()}) -> ${op.name}")

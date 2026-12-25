@@ -7,8 +7,8 @@ description: Build, test, inspect, and ship Vein backend services on Blood v0.0.
 
 Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 
-- **Core rules:** Track latest Blood (zero back-compat shims, OpenAPI 3.2-only), maximize Blood power (build only what Blood lacks), never trade correctness/security/idioms for speed, explicit over implicit (`caps`, route lanes, `BodyPlan`, media types, `needs`/`fails`), built-in 5-stage graceful shutdown, zero SQL deps inside `vein.*`.
-- **Contributors:** Read `docs/PHILOSOPHY.md` (8-point checklist), `docs/DECISIONS.md` (ADRs), and `ROADMAP.md` (official tracker) before changing framework code.
+- **Core rules:** Track latest Blood (zero back-compat shims, OpenAPI 3.2-only), standards-first (Blood std/pkg/lexicon + IETF/W3C/OpenAPI 3.2/JSON Schema 2020-12/OTel SemConv/CRI specs), maximize Blood power (build only what Blood lacks), never trade correctness/security/idioms for speed, explicit over implicit (`caps`, route lanes, `BodyPlan`, media types, `needs`/`fails`), built-in 5-stage graceful shutdown, zero SQL deps inside `vein.*`.
+- **Contributors:** Read `docs/PHILOSOPHY.md` (9-point checklist), `docs/DECISIONS.md` (ADRs), and `ROADMAP.md` (official tracker) before changing framework code.
 - **Fast inner loop:**
   1. `blood test` (or `blood test --engine vm pkg/vein/core`)
   2. `vein openapi --check`
@@ -38,7 +38,8 @@ Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 | `QueryCache.compute_key(route_id, scope_key, ...)` | omitting tenant/principal `scope_key` (cross-principal cache leak) |
 | `vein.log.new_sink_state()` | raw `Shared<Mutex<u64>>` for `vein.log.Sink` |
 | `vein.http.ServerLifecycle.is_ready()` + `serve_*_with_hooks` | unbounded `MemoryCollector` or missing `on_shutdown` flush in prod |
-| `vein.http.percent_encode_query_component(q)` | raw `$q` interpolation in outbound URL query strings |
+| `vein.trace.new_tracer_state()` (CSPRNG) for `Tracer.Batch` | `otel.Tracer.seeded` in production (tests only; flagged by `vein doctor`) |
+| `std.url.push_with_query(mut u, base, "q", q, .Percent)` / `std.url.encode_component` | raw `$q` interpolation in outbound URL query strings |
 | `vein.test.Harness` + `Harness.Runtime` + `with_app` | manual `Ring`/`MemoryCollector`/`Tracer`/`TestExchange` wiring or bare `http.TestServer` |
 | `std.tasks.CancelSource.share()` across `fork`/`Channel` | moving `CancelToken` across tasks |
 | `std.SecureMap.with_key(sip_key)` / `std.SipHash.sip_hash` pre-hash | unseeded `std.Map` / raw keys in `cache.Loading` |
@@ -58,7 +59,8 @@ Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 - `Accept` negotiation (`406` if unsatisfiable).
 - `Cache-Control: private` by default (`no-store` if sensitive; opt into shared caching explicitly).
 - `QueryResult.with_equivalent_uri` (`Location` / `303`) vs `.with_snapshot_uri` (`Content-Location`); companion `GET` auto-registered via `RouteSpec.handle_prefix`.
-- `compat_post_fallback: true` is strictly opt-in (emits `Deprecation: true` + `Sunset`).
+- `compat_post_fallback: true` is strictly opt-in (emits RFC 9745 `Deprecation: @<epoch>` + `Sunset`).
+- `Accept-Query` items are validated per RFC 9651 (`q=` rejected); `Vary: Accept` emitted when multiple media types are produced; `If-None-Match` supports weak `W/` + comma lists (`304` on `QUERY`).
 - `vein.http.cors_config_for_routes` explicitly includes `QUERY` in `allow_methods` (`pkg/http` default omits it).
 
 ## Security Boundary

@@ -121,11 +121,13 @@ test "Redactor scrubs secrets, strips ANSI/control chars, and omits QUERY bodies
     assert sanitize_str("ok\x1b") == "ok"
     assert sanitize_str("hello\x1b[é€") == "helloé€"
     assert sanitize_str("a\u{0085}b\u{2028}c\u{2029}d") == "a b c d"
+    assert is_sensitive_key("Authorization", [])
     assert is_sensitive_key("proxy-authorization", [])
     assert is_sensitive_key("access_token", [])
     assert is_sensitive_key("private_key", [])
     assert is_sensitive_key("session_id", [])
     assert is_sensitive_key("passwd", [])
+    assert is_query_body_key("QUERY_BODY")
 
     let ring2 = log.Ring.Buffer.new(16u64)
     let custom_cfg = RedactConfig { log_query_bodies: true, extra_sensitive_keys: ["x-tenant-secret"] }
@@ -333,4 +335,36 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
         assert pretty.contains("n=-2")
         assert pretty.contains("ok=true")
     }
+
+    // RFC 7493 (I-JSON): reserved envelope keys are prefixed and duplicate user keys are deduplicated.
+    let ijson_rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Info,
+        target: "vein.ijson",
+        ts_ns: 999i64,
+        ctx: .None,
+        parent_id: .None,
+        msg: "real_msg",
+        fields: [
+            log.OwnedField.str("level", "error"),
+            log.OwnedField.str("msg", "spoofed"),
+            log.OwnedField.int("ts_ns", 123i64),
+            log.OwnedField.str("k", "first"),
+            log.OwnedField.str("k", "second"),
+        ],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let ijson_line = format_jsonl_line(ijson_rec, DEFAULT_MAX_LINE_BYTES)
+    assert count_occurrences(ijson_line, "\"level\"") == 1u64
+    assert count_occurrences(ijson_line, "\"msg\"") == 1u64
+    assert count_occurrences(ijson_line, "\"ts_ns\"") == 1u64
+    assert count_occurrences(ijson_line, "\"k\"") == 1u64
+    let icur = std.json.Cursor.new(std.bytes.of_str(ijson_line).view_of())
+    assert icur.field("level")?.as_str()? == "info"
+    assert icur.field("field_level")?.as_str()? == "error"
+    assert icur.field("msg")?.as_str()? == "real_msg"
+    assert icur.field("field_msg")?.as_str()? == "spoofed"
+    assert icur.field("field_ts_ns")?.as_i64()? == 123i64
+    assert icur.field("k")?.as_str()? == "first"
 }

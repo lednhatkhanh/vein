@@ -24,6 +24,7 @@
 | [ADR-012](#adr-012-fail-closed-stdcli-parsing--stdjsonwriter-envelopes) | Fail-Closed `std.cli` Parsing & `std.json.Writer` Envelopes | Accepted |
 | [ADR-013](#adr-013-consumer-only-veintest-with-harness--dual-lane-testexchange) | Consumer-Only `vein.test` With `Harness` & Dual-Lane `TestExchange` | Accepted |
 | [ADR-014](#adr-014-two-tier-blood-native-composition-wrapping-layers--plain-functions) | Two-Tier Blood-Native Composition (Wrapping Layers + Plain Functions) | Accepted |
+| [ADR-015](#adr-015-pragmatic-standards-first-governance-blood-stdlib-lexicon--normative-open-specs) | Pragmatic Standards-First Governance (Adopt / Partial / Skip) | Accepted |
 
 ---
 
@@ -77,7 +78,7 @@
 - **Status:** Accepted (`P0-3`, `M1.3`, refined `M1.7` `P1-24` & `P1-27`)
 - **Decision:** Enforce strict no-sniff `Content-Type` (`400`), unsupported media type (`415` + `Accept-Query`), validation (`422`), `Accept` negotiation (`406`), auto-registered per-path `OPTIONS` (`Allow` from `http.MethodSet` + `Accept-Query`), default `Cache-Control: private`, and strictly opt-in `compat_post_fallback` (`Deprecation` + `Sunset`). Separate `Location` (re-execute saved query) from `Content-Location` (static snapshot) using CSPRNG handle IDs (`generate_opaque_handle_id()`) with middleware, owner check, and `If-None-Match` (`304`) on companion `GET`. Require explicit `scope_key: str` on `QueryCache.compute_key` (SipHash-keyed over `cache.Loading`) and harden `canonicalize_json` with max depth (`std.json.MAX_DEPTH`), trailing-byte rejection, and duplicate-key rejection. Explicitly include `QUERY` in `CorsConfig.allow_methods`.
 - **Why:** Prevents cross-principal cache poisoning, deterministic-hash existence leaks, parser-differential bypasses, HashDoS, and `405` companion URIs while remaining compatible with late-2026 middleboxes.
-- **Consequences / Guardrails:** Always percent-encode outbound query parameters via `vein.http.percent_encode_query_component`. Reuse `http.redirects_to_get` directly (confirmed in `P0-3` to return `false` for `301`/`302`/`307`/`308` with `.Query`).
+- **Consequences / Guardrails:** Always percent-encode outbound query parameters via `std.url.encode_component` / `std.url.push_with_query(..., .Percent)`. Reuse `http.redirects_to_get` directly (confirmed in `P0-3` to return `false` for `301`/`302`/`307`/`308` with `.Query`). Per [ADR-015](#adr-015-pragmatic-standards-first-governance-blood-stdlib-lexicon--normative-open-specs), `M1.8` upgraded `Deprecation` to RFC 9745 `@<unix-timestamp>` Structured Field Date and `Accept-Query` to validated RFC 9651 List items.
 
 ## ADR-009: External TLS Termination & Surgical Unaudited-Crypto Ban
 - **Status:** Accepted (`M0`, refined `M1.7` `P1-26`)
@@ -119,6 +120,21 @@
   Defer `vein gen` until Phase 3 schema-driven codegen (`vein gen proto`, `vein gen sdl`, `vein gen gql`).
 - **Why:** ~70% of traditional middleware already lives in `execute_request_compiled`. `ResponseTransform` had zero non-test callers and duplicated `http.Response` with an intermediate `ResponseEnvelope`. `routes.vein.json` wrappers could only pass `(mut ctx, method, path)` (no request headers, no response mutation, no `around` / `defer` control), duplicated `needs` in unchecked JSON, and forced extra drift machinery to guard sequential function calls. `middleware_group` was never enforced by `vein.http` or `vein-cli`.
 - **Consequences / Guardrails:** Keep `vein.core` free of HTTP-shaped response envelopes. Demonstrate wrapping `Dispatcher` layers end-to-end in `examples/notes-api` (`RequestGuard`) and `pkg/vein/http/http_tests.blood` (`TestGuardWrapper`). Reintroduce `vein gen` cleanly in Phase 3 for schema-driven codegen only.
+
+## ADR-015: Pragmatic Standards-First Governance (Blood Stdlib, Lexicon & Normative Open Specs)
+- **Status:** Accepted (`M1.8`, `P1-30`–`P1-34`)
+- **Decision:** Base Vein APIs, wire formats, schema exports, and telemetry on authoritative Blood `v0.0.23+` standards (`std`, first-party `pkg/*`, `blood guide style`/`naming`) and normative open specs — **pragmatically, never blindly**:
+  - **Adopt fully:** Blood `std`/`pkg/*` deduplication (`std.url.encode_component`/`push_with_query`, `std.enc.hex_str`, `http.Body.len()`, `http.ProblemDetails.from_status`, `log.own_fields`, `log.level_at_least`, `std.text.eq_ignore_ascii_case`, `http.ws_decode_frame`/`ws_encode_frame`), CSPRNG `vein.trace.new_tracer_state()` (`otel.Tracer.new`) in production + `vein new` `otel` dep + `vein doctor` `seeded_prod_tracer` check, RFC 9745 `Deprecation: @<epoch>`, RFC 7493 reserved/duplicate-key guard in `vein.log.Sink`, and `@derive(std.Json)` in `notes-api` & `vein new`.
+  - **Adopt partially (80/20):** OpenAPI `3.2.0` / JSON Schema `2020-12` (unique `${op.name}_post_compat` `operationId`, nullable unions / `anyOf`, `FieldViolation` + `ProblemDetails.errors`, per-op `success_status`, `accepted_media_types`, `{}` for `ScalarKind.Json`, `"default"` problem response without enumerating every 4xx/5xx or auto-emitting handle routes); OTel spans (low-cardinality client names, credential-stripped `url.full`, `.Unset` default status, client `>= 400` `.Error`, `record_error`, keeping concise `AccessRecord` field names); RFC 10008 `Accept-Query` item validation + weak/comma-list `If-None-Match` (`304` on `QUERY`) + `Vary: Accept` (multi-media) + token `has_cache_directive`; RFC 9457 `"about:blank"` default + opt-in `WWW-Authenticate` on `401`.
+  - **Explicitly skip (low ROI / YAGNI):**
+    1. RFC 8785 (JCS) IEEE-754 float canonicalization in `QueryCache` (in-process perf cache, not signature verification).
+    2. Full RFC 9110 `Accept` float `q=` weight & specificity sorting (add only when multi-representation routes require it).
+    3. Draft W3C Trace Context Level 2 `traceresponse` header (`X-Request-Id` + opt-in `expose_traceparent` already cover debugging).
+    4. RFC 8288 `Link: rel="deprecation"` plumbing (`Deprecation: @<epoch>` + `Sunset` suffice).
+    5. Changing `ProtocolTag.as_str` / `ExecutionLane.as_str` from SSO `str` to `view str` (zero heap allocation today, matches `std.log.Level.as_str`).
+    6. Nested OpenTelemetry Log Data Model JSON envelope (keep flat CRI-safe single-line JSONL + Phase 2 `GcpJson`).
+- **Why:** Captures real bug fixes, security guarantees, validator compatibility, and code deletion without bloating the framework with low-value spec machinery.
+- **Consequences / Guardrails:** Enforce the 9-point pre-change checklist in [PHILOSOPHY.md](./PHILOSOPHY.md); `vein doctor` flags non-test `Tracer.seeded(` / `IdGenerator.seeded(`.
 
 ---
 

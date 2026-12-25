@@ -132,7 +132,11 @@ test "end-to-end span chain: Server -> in_span -> ClientPropagator with restore 
     for i in 0..spans.len() {
         assert spans[i].context.trace_id.to_hex() == "4bf92f3577b34da6a3ce929d0e0e4736"
     }
+    assert spans[0].status.code == .Unset
+    assert spans[0].name == "GET"
     assert spans[2].status.code == .Error
+    assert spans[2].events.len() == 1u64
+    assert spans[2].events[0].name == "exception"
 
     collector.release()
     c_layer.release()
@@ -158,6 +162,7 @@ test "send_traced and ClientPropagator record Ok, 5xx, and transport errors and 
 
     let stub_cfg = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/ok" }, 200u16, "fine"))
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/404" }, 404u16, "missing"))
         .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/503" }, 503u16, "down"))
         .with_route(http.StubRoute.err(.Get, .Url { url: "http://svc.local/err" }, .Connect { detail: "refused" }))
         .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/500" }, 500u16, "boom"))
@@ -187,6 +192,9 @@ test "send_traced and ClientPropagator record Ok, 5xx, and transport errors and 
                 let r_ok = send_traced(ctx, http.ClientRequest.get("http://svc.local/ok"), ["tenant"])?
                 assert r_ok.status == 200u16
 
+                let r_404 = send_traced(ctx, http.ClientRequest.get("http://svc.local/404"), ["tenant"])?
+                assert r_404.status == 404u16
+
                 let r_503 = send_traced(ctx, http.ClientRequest.get("http://svc.local/503"), ["tenant"])?
                 assert r_503.status == 503u16
 
@@ -204,20 +212,26 @@ test "send_traced and ClientPropagator record Ok, 5xx, and transport errors and 
         }
 
         let sent = http.ClientStubCtrl.requests()
-        assert sent.len() == 4u64
+        assert sent.len() == 5u64
         assert sent[0].headers.get("X-Request-Id") == .Some("req_out_1")
         assert sent[0].headers.get("baggage") == .Some("tenant=acme")
         assert sent[0].headers.get("tracestate") == .Some("vendor=abc")
     }
 
+    assert sanitize_url_credentials("https://alice:s3cr3t@svc.local/ok?q=1") == "https://svc.local/ok?q=1"
+    assert sanitize_url_credentials("https://svc.local/ok?a=@b") == "https://svc.local/ok?a=@b"
+    assert sanitize_url_credentials("http://p:a@s@svc.local/x") == "http://svc.local/x"
+
     let spans = collector.drain()
-    // ok.op, /ok, /503, /err, /500, root
-    assert spans.len() == 6u64
-    assert spans[0].status.code == .Ok
-    assert spans[1].status.code == .Ok
+    // ok.op, /ok, /404, /503, /err, /500, root
+    assert spans.len() == 7u64
+    assert spans[0].status.code == .Unset
+    assert spans[1].status.code == .Unset
+    assert spans[1].name == "GET"
     assert spans[2].status.code == .Error
     assert spans[3].status.code == .Error
     assert spans[4].status.code == .Error
+    assert spans[5].status.code == .Error
 }
 
 test "resolve_request_id, MemoryCollector.spans/clear, and Tracer.Batch work deterministically" {
@@ -233,6 +247,9 @@ test "resolve_request_id, MemoryCollector.spans/clear, and Tracer.Batch work det
     defer std.sync.Shared.release_mutex(move ts_layer)
 
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, Tracer.Batch(proc_layer, ts_layer) } {
+        let prod_ts = new_tracer_state()?
+        std.sync.Shared.release_mutex(move prod_ts)
+
         let kept = resolve_request_id(.TrustIncoming, .Some("req_valid-1"))?
         assert kept == "req_valid-1"
         let regen = resolve_request_id(.TrustIncoming, .Some("bad\nid"))?

@@ -1,40 +1,45 @@
 namespace vein.core
 
-priv fn write_scalar_schema(mut w: std.json.Writer, kind: ScalarKind) {
+priv fn write_type_or_nullable(mut w: std.json.Writer, prim: str, non_null: bool) {
+    if non_null {
+        w.field_str("type", prim)
+    } else {
+        w.field_array("type") { mut aw =>
+            aw.str(prim)
+            aw.str("null")
+        }
+    }
+}
+
+priv fn write_scalar_schema(mut w: std.json.Writer, kind: ScalarKind, non_null: bool) {
     match kind {
-        .Str => w.field_str("type", "string"),
-        .Bool => w.field_str("type", "boolean"),
+        .Str => write_type_or_nullable(mut w, "string", non_null),
+        .Bool => write_type_or_nullable(mut w, "boolean", non_null),
         .Int32 => {
-            w.field_str("type", "integer")
+            write_type_or_nullable(mut w, "integer", non_null)
             w.field_str("format", "int32")
         },
         .Int64 => {
-            w.field_str("type", "integer")
+            write_type_or_nullable(mut w, "integer", non_null)
             w.field_str("format", "int64")
         },
         .Float64 => {
-            w.field_str("type", "number")
+            write_type_or_nullable(mut w, "number", non_null)
             w.field_str("format", "double")
         },
-        .Id => {
-            w.field_str("type", "string")
-            w.field_str("format", "id")
-        },
+        .Id => write_type_or_nullable(mut w, "string", non_null),
         .Uuid => {
-            w.field_str("type", "string")
+            write_type_or_nullable(mut w, "string", non_null)
             w.field_str("format", "uuid")
         },
         .DateTime => {
-            w.field_str("type", "string")
+            write_type_or_nullable(mut w, "string", non_null)
             w.field_str("format", "date-time")
         },
-        .Decimal => {
-            w.field_str("type", "string")
-            w.field_str("format", "decimal")
-        },
-        .Json => w.field_str("type", "object"),
+        .Decimal => write_type_or_nullable(mut w, "string", non_null),
+        .Json => (),
         .Bytes => {
-            w.field_str("type", "string")
+            write_type_or_nullable(mut w, "string", non_null)
             w.field_str("format", "byte")
         },
     }
@@ -43,12 +48,26 @@ priv fn write_scalar_schema(mut w: std.json.Writer, kind: ScalarKind) {
 priv fn write_type_ref_schema(mut w: std.json.Writer, tr: TypeRef) {
     w.object() { mut ow =>
         match tr {
-            .Scalar { kind, .. } => write_scalar_schema(mut ow, kind),
-            .Named { name, .. } => ow.field_str("$$ref", "#/components/schemas/$name"),
-            .List { item, .. } => {
-                ow.field_str("type", "array")
+            .Scalar { kind, non_null } => write_scalar_schema(mut ow, kind, non_null),
+            .Named { name, non_null } => {
+                if non_null {
+                    ow.field_str("$$ref", "#/components/schemas/$name")
+                } else {
+                    ow.field_array("anyOf") { mut aw =>
+                        aw.object() { mut ro => ro.field_str("$$ref", "#/components/schemas/$name") }
+                        aw.object() { mut no => no.field_str("type", "null") }
+                    }
+                }
+            },
+            .List { item, item_non_null, list_non_null } => {
+                write_type_or_nullable(mut ow, "array", list_non_null)
+                let eff_item: TypeRef = match item.view().clone() {
+                    .Scalar { kind, .. } => .Scalar { kind, non_null: item_non_null },
+                    .Named { name, .. } => .Named { name: name.clone(), non_null: item_non_null },
+                    .List { item: inner, item_non_null: inner_inn, .. } => .List { item: inner.clone(), item_non_null: inner_inn, list_non_null: item_non_null },
+                }
                 ow.key("items")
-                write_type_ref_schema(mut ow, item.view().clone())
+                write_type_ref_schema(mut ow, eff_item)
             },
         }
     }
@@ -110,13 +129,15 @@ priv fn write_problem_response(mut w: std.json.Writer, status: str, description:
     }
 }
 
-priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, deprecated: bool) {
+priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_post_compat: bool) {
     w.object() { mut ow =>
-        ow.field_str("operationId", op.name)
+        let op_id = if is_post_compat { "${op.name}_post_compat" } else { op.name.clone() }
+        ow.field_str("operationId", op_id)
         if !op.doc.is_empty() {
             ow.field_str("summary", op.doc)
         }
-        if deprecated || op.deprecated.is_some() {
+        let is_deprecated = is_post_compat || op.deprecated.is_some() || hb.deprecation_at.is_some()
+        if is_deprecated {
             ow.field_bool("deprecated", true)
         }
         match op.input_type {
@@ -124,9 +145,19 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, depr
                 ow.field_object("requestBody") { mut rbw =>
                     rbw.field_bool("required", true)
                     rbw.field_object("content") { mut cw =>
-                        cw.field_object("application/json") { mut mw =>
-                            mw.field_object("schema") { mut sw =>
-                                sw.field_str("$$ref", "#/components/schemas/$in_t")
+                        if hb.accepted_media_types.len() == 0u64 {
+                            cw.field_object("application/json") { mut mw =>
+                                mw.field_object("schema") { mut sw =>
+                                    sw.field_str("$$ref", "#/components/schemas/$in_t")
+                                }
+                            }
+                        } else {
+                            for m in 0..hb.accepted_media_types.len() {
+                                cw.field_object(hb.accepted_media_types[m]) { mut mw =>
+                                    mw.field_object("schema") { mut sw =>
+                                        sw.field_str("$$ref", "#/components/schemas/$in_t")
+                                    }
+                                }
                             }
                         }
                     }
@@ -134,9 +165,17 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, depr
             },
             .None => (),
         }
+        let ok_status = std.text.show(hb.success_status)
+        let ok_desc = if hb.success_status == 201u16 {
+            "Created"
+        } else if hb.success_status == 204u16 {
+            "No Content"
+        } else {
+            "OK"
+        }
         ow.field_object("responses") { mut resw =>
-            resw.field_object("200") { mut okw =>
-                okw.field_str("description", "OK")
+            resw.field_object(ok_status) { mut okw =>
+                okw.field_str("description", ok_desc)
                 okw.field_object("headers") { mut hw =>
                     write_header_schema(mut hw, "X-Request-Id")
                     if hb.method == "QUERY" {
@@ -148,17 +187,19 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, depr
                             write_header_schema(mut hw, "Content-Location", "uri-reference")
                         }
                     }
-                    if deprecated {
+                    if is_post_compat || hb.deprecation_at.is_some() {
                         write_header_schema(mut hw, "Deprecation")
                         if !hb.sunset.is_empty() {
                             write_header_schema(mut hw, "Sunset")
                         }
                     }
                 }
-                okw.field_object("content") { mut cw =>
-                    cw.field_object("application/json") { mut mw =>
-                        mw.field_object("schema") { mut sw =>
-                            sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                if hb.success_status != 204u16 {
+                    okw.field_object("content") { mut cw =>
+                        cw.field_object("application/json") { mut mw =>
+                            mw.field_object("schema") { mut sw =>
+                                sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                            }
                         }
                     }
                 }
@@ -169,15 +210,28 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, depr
             }
             write_problem_response(mut resw, "422", "Unprocessable Content")
             write_problem_response(mut resw, "500", "Internal Server Error")
+            write_problem_response(mut resw, "default", "Error response")
         }
     }
 }
 
 priv fn write_problem_details_schema(mut w: std.json.Writer) {
+    w.field_object("FieldViolation") { mut ow =>
+        ow.field_str("type", "object")
+        ow.field_array("required") { mut rw =>
+            rw.str("path")
+            rw.str("code")
+            rw.str("message")
+        }
+        ow.field_object("properties") { mut pw =>
+            pw.field_object("path") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("code") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("message") { mut fw => fw.field_str("type", "string") }
+        }
+    }
     w.field_object("ProblemDetails") { mut ow =>
         ow.field_str("type", "object")
         ow.field_array("required") { mut rw =>
-            rw.str("type")
             rw.str("title")
             rw.str("status")
             rw.str("code")
@@ -190,8 +244,15 @@ priv fn write_problem_details_schema(mut w: std.json.Writer) {
             pw.field_object("status") { mut fw => fw.field_str("type", "integer") }
             pw.field_object("code") { mut fw => fw.field_str("type", "string") }
             pw.field_object("detail") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("instance") { mut fw => fw.field_str("type", "string") }
             pw.field_object("request_id") { mut fw => fw.field_str("type", "string") }
             pw.field_object("trace_id") { mut fw => fw.field_str("type", "string") }
+            pw.field_object("errors") { mut fw =>
+                fw.field_str("type", "array")
+                fw.field_object("items") { mut iw =>
+                    iw.field_str("$$ref", "#/components/schemas/FieldViolation")
+                }
+            }
         }
     }
 }

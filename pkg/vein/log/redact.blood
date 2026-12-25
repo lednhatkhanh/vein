@@ -63,29 +63,28 @@ pub fn sanitize_str(s: str) -> str {
 }
 
 pub fn is_sensitive_key(key: str, extra: [str]) -> bool {
-    let k = key.lower()
-    if k == "authorization"
-        || k == "proxy-authorization"
-        || k == "cookie"
-        || k == "set-cookie"
-        || k == "x-api-key"
-        || k == "api_key"
-        || k == "apikey"
-        || k == "password"
-        || k == "passwd"
-        || k == "token"
-        || k == "access_token"
-        || k == "id_token"
-        || k == "refresh_token"
-        || k == "secret"
-        || k == "client_secret"
-        || k == "private_key"
-        || k == "session"
-        || k == "session_id" {
+    if std.text.eq_ignore_ascii_case(key, "authorization")
+        || std.text.eq_ignore_ascii_case(key, "proxy-authorization")
+        || std.text.eq_ignore_ascii_case(key, "cookie")
+        || std.text.eq_ignore_ascii_case(key, "set-cookie")
+        || std.text.eq_ignore_ascii_case(key, "x-api-key")
+        || std.text.eq_ignore_ascii_case(key, "api_key")
+        || std.text.eq_ignore_ascii_case(key, "apikey")
+        || std.text.eq_ignore_ascii_case(key, "password")
+        || std.text.eq_ignore_ascii_case(key, "passwd")
+        || std.text.eq_ignore_ascii_case(key, "token")
+        || std.text.eq_ignore_ascii_case(key, "access_token")
+        || std.text.eq_ignore_ascii_case(key, "id_token")
+        || std.text.eq_ignore_ascii_case(key, "refresh_token")
+        || std.text.eq_ignore_ascii_case(key, "secret")
+        || std.text.eq_ignore_ascii_case(key, "client_secret")
+        || std.text.eq_ignore_ascii_case(key, "private_key")
+        || std.text.eq_ignore_ascii_case(key, "session")
+        || std.text.eq_ignore_ascii_case(key, "session_id") {
         return true
     }
     for i in 0..extra.len() {
-        if k == extra[i].lower() {
+        if std.text.eq_ignore_ascii_case(key, extra[i]) {
             return true
         }
     }
@@ -93,8 +92,9 @@ pub fn is_sensitive_key(key: str, extra: [str]) -> bool {
 }
 
 pub fn is_query_body_key(key: str) -> bool {
-    let k = key.lower()
-    k == "query_body" || k == "raw_query_body" || k == "request_body_query"
+    std.text.eq_ignore_ascii_case(key, "query_body")
+        || std.text.eq_ignore_ascii_case(key, "raw_query_body")
+        || std.text.eq_ignore_ascii_case(key, "request_body_query")
 }
 
 priv fn collect_clean_strs(fields: [std.log.Field], config: RedactConfig) -> (Vec<str>, Vec<Option<u64>>) {

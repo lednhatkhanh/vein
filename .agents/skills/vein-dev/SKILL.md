@@ -9,16 +9,17 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/notes-
 
 ## Before Designing or Editing
 
-1. Walk through the **mandatory 8-point pre-change checklist** in `docs/PHILOSOPHY.md`.
+1. Walk through the **mandatory 9-point pre-change checklist** in `docs/PHILOSOPHY.md`.
 2. Check settled ADRs in `docs/DECISIONS.md` (record a new ADR or supersede an old one if changing a settled decision).
 3. Check `ROADMAP.md` (`## Current Status` and active task ID) — it is the **official roadmap & execution tracker** (never create shadow `TODO.md` files).
 
 ## Adding an API or Package
 
 1. Inspect existing signatures first: `blood map --sig 'vein.<pkg>.*'`.
-2. Respect capability ceilings in `package.blood` (`vein.core` stays `caps: []` and `deps: []`). Add any new transitive grant to `workspace.blood` **once** (duplicates are rejected).
-3. Follow `blood-lint.json` `{"lexicon": true}`: `pub` on exports, `priv` on internals, no package stutter, `Error` not `*Err`, spell out `Options`/`Config`/`Context`.
-4. Add a meaningful test exercising the new contract (and error paths) so `blood lint --dead` remains at 0 dead definitions.
+2. Verify Blood `std`/`pkg/*` reuse and normative RFC/OpenAPI/JSON Schema/OTel/CRI spec compliance (`ADR-015`).
+3. Respect capability ceilings in `package.blood` (`vein.core` stays `caps: []` and `deps: []`). Add any new transitive grant to `workspace.blood` **once** (duplicates are rejected).
+4. Follow `blood-lint.json` `{"lexicon": true}`: `pub` on exports, `priv` on internals, no package stutter, `Error` not `*Err`, spell out `Options`/`Config`/`Context`.
+5. Add a meaningful test exercising the new contract (and error paths) so `blood lint --dead` remains at 0 dead definitions.
 
 ## Fixing a Bug
 

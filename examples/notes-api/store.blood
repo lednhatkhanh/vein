@@ -1,10 +1,31 @@
 namespace notes_api
 
 @derive(Eq, Show, std.Json)
+pub struct HealthOutput {
+    pub status: str
+}
+
+@derive(Eq, Show, std.Json)
 pub struct Note {
     pub id: str
     pub title: str
     pub body: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct NoteListOutput {
+    pub notes: Vec<Note>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CreateNoteInput {
+    pub title: str
+    pub body: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SearchNotesInput {
+    pub q: str
 }
 
 pub struct NotesState {

@@ -28,28 +28,17 @@ pub fn error_status(err: vein.core.Error) -> u16 {
     }
 }
 
-priv fn status_title(status: u16) -> str {
-    match status {
-        400u16 => "Bad Request",
-        401u16 => "Unauthorized",
-        403u16 => "Forbidden",
-        404u16 => "Not Found",
-        406u16 => "Not Acceptable",
-        409u16 => "Conflict",
-        412u16 => "Precondition Failed",
-        415u16 => "Unsupported Media Type",
-        422u16 => "Unprocessable Content",
-        429u16 => "Too Many Requests",
-        503u16 => "Service Unavailable",
-        504u16 => "Gateway Timeout",
-        _ => "Internal Server Error",
-    }
-}
-
 /// Converts `vein.core.Error` into an RFC 9457 `application/problem+json` response using
-/// Blood's `http.ProblemDetails` + `http.Response.problem_json` (`@derive(std.Json)`),
-/// respecting `http.ProblemPolicy` and embedding `request_id` + `trace_id`.
-pub fn error_to_response(err: vein.core.Error, policy: http.ProblemPolicy, ctx: vein.core.Context) -> http.Response {
+/// Blood's `http.ProblemDetails` (`ProblemDetails.from_status`) + `http.Response.problem_json`
+/// (`@derive(std.Json)`), respecting `http.ProblemPolicy` and embedding `request_id` + `trace_id`.
+/// Defaults `type` to RFC 9457 `"about:blank"` (omitted on wire) unless `problem_type_base_uri` is set.
+pub fn error_to_response(
+    err: vein.core.Error,
+    policy: http.ProblemPolicy,
+    ctx: vein.core.Context,
+    problem_type_base_uri: str = "",
+    www_authenticate: str = "",
+) -> http.Response {
     let status = error_status(err)
     let code = err.code()
     let expose = policy.exposes_details()
@@ -67,12 +56,15 @@ pub fn error_to_response(err: vein.core.Error, policy: http.ProblemPolicy, ctx: 
         .Unprocessable { fields, .. } => fields.clone(),
         _ => [],
     }
+    let base_pd = http.ProblemDetails.from_status(status)
+    let kind_uri = if problem_type_base_uri.is_empty() { "" } else { "$problem_type_base_uri/$code" }
     let body = ProblemBody {
         base: http.ProblemDetails {
-            kind: "https://vein.dev/problems/$code",
-            title: status_title(status),
-            status: .Some(status),
+            kind: kind_uri,
+            title: base_pd.title,
+            status: base_pd.status,
             detail,
+            instance: "",
         },
         code,
         request_id: ctx.request_id.clone(),
@@ -87,6 +79,9 @@ pub fn error_to_response(err: vein.core.Error, policy: http.ProblemPolicy, ctx: 
         },
         .RateLimited { retry_after_secs, .. } => {
             res.with_header("Retry-After", std.text.show(retry_after_secs))
+        },
+        .Unauthenticated { .. } if !www_authenticate.is_empty() => {
+            res.with_header("WWW-Authenticate", www_authenticate)
         },
         _ => res,
     }

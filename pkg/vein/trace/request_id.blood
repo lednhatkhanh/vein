@@ -24,20 +24,9 @@ pub fn validate_request_id(raw: str) -> bool {
     true
 }
 
-priv fn push_hex_byte(mut out: std.bytes.Bytes, b: u8) {
-    let digits = "0123456789abcdef"
-    out.push_byte(digits.byte((b >> 4u8).to_u64()))
-    out.push_byte(digits.byte((b & 0x0fu8).to_u64()))
-}
-
 pub fn generate_request_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
     let raw = std.sys.Random.bytes(16u64)?
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("req_")
-    for i in 0..raw.len() {
-        push_hex_byte(mut out, raw[i])
-    }
-    out.to_str() ?? "req_0000000000000000"
+    "req_${std.enc.hex_str(raw.view_of())}"
 }
 
 pub fn generate_request_id_from_ids(mut gen: otel.IdGenerator) -> str {

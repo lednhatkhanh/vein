@@ -189,7 +189,9 @@
         "compat_post_fallback": false,
         "supports_equivalent_uri": false,
         "supports_snapshot_uri": false,
-        "sunset": ""
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
       },
       "needs_tags": []
     },
@@ -215,7 +217,9 @@
         "compat_post_fallback": false,
         "supports_equivalent_uri": false,
         "supports_snapshot_uri": false,
-        "sunset": ""
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
       },
       "needs_tags": []
     },
@@ -241,7 +245,9 @@
         "compat_post_fallback": false,
         "supports_equivalent_uri": false,
         "supports_snapshot_uri": false,
-        "sunset": ""
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
       },
       "needs_tags": []
     },
@@ -267,7 +273,9 @@
         "compat_post_fallback": false,
         "supports_equivalent_uri": false,
         "supports_snapshot_uri": false,
-        "sunset": ""
+        "sunset": "",
+        "success_status": 201,
+        "deprecation_at": null
       },
       "needs_tags": []
     },
@@ -293,7 +301,9 @@
         "compat_post_fallback": true,
         "supports_equivalent_uri": true,
         "supports_snapshot_uri": true,
-        "sunset": "Wed, 01 Dec 2027 00:00:00 GMT"
+        "sunset": "Wed, 01 Dec 2027 00:00:00 GMT",
+        "success_status": 200,
+        "deprecation_at": 1767225600
       },
       "needs_tags": []
     }

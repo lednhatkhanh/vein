@@ -10,6 +10,7 @@ pub const SEARCH_POLICY: vein.http.QueryPolicy = vein.http.QueryPolicy {
     accepted_media_types: ["application/json"],
     produced_media_types: ["application/json"],
     compat_post_fallback: true,
+    deprecation_at: .Some(1_767_225_600i64),
     sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
 }
 
@@ -57,50 +58,35 @@ pub fn notes_routes() -> Vec<vein.http.RouteSpec> {
             body_plan: .Worker {},
             op_name: "search_notes",
             compat_post_fallback: true,
+            deprecation_at: .Some(1_767_225_600i64),
             sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
             handle_prefix: .Some("/notes/queries"),
         },
     ]
 }
 
-priv fn encode_notes_json(notes: [Note]) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("{\"notes\":[")
-    for i in 0..notes.len() {
-        if i > 0u64 { out.push_byte(',') }
-        out.push_str(std.json.encode<Note>(notes[i]))
-    }
-    out.push_str("]}")
-    out.to_str() ?? "{\"notes\":[]}"
-}
-
 priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
-    let cur = std.json.Cursor.new(body_bytes)
-    let q = try { cur.field("q")?.as_str()? } catch {
+    let input = try { std.json.decode_bytes<SearchNotesInput>(body_bytes)? } catch {
         std.json.Bad { .. } => fail vein.core.unprocessable("invalid_search_query", "expected JSON object with string field 'q'"),
     }
-    if q.len() > 256u64 {
+    if input.q.len() > 256u64 {
         fail vein.core.unprocessable("query_too_long", "field 'q' must be <= 256 bytes", [
             vein.core.FieldViolation { path: "$.q", code: "max_length", message: "must be <= 256 bytes" },
         ])
     }
-    q
+    input.q
 }
 
-priv fn parse_create_note(body_bytes: [u8]) -> (str, str) fails { vein.core.Error } {
-    let cur = std.json.Cursor.new(body_bytes)
-    let title = try { cur.field("title")?.as_str()? } catch {
-        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_note", "missing string field 'title'"),
+priv fn parse_create_note(body_bytes: [u8]) -> CreateNoteInput fails { vein.core.Error } {
+    let input = try { std.json.decode_bytes<CreateNoteInput>(body_bytes)? } catch {
+        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_note", "expected JSON object with string field 'title'"),
     }
-    let body = try { cur.str_or("body", "")? } catch {
-        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_body", "field 'body' must be a string"),
-    }
-    if title.trim().is_empty() {
+    if input.title.trim().is_empty() {
         fail vein.core.unprocessable("empty_title", "title must not be empty", [
             vein.core.FieldViolation { path: "$.title", code: "required", message: "must not be empty" },
         ])
     }
-    (title, body)
+    input
 }
 
 /// Optional downstream enrichment service (real HTTP or Stub in tests) demonstrating
@@ -116,8 +102,9 @@ pub layer Enricher.Noop: Enricher {
 
 pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace.Tracer } {
     fn enrich(ctx: vein.core.Context, query: str) -> str {
-        let encoded_q = vein.http.percent_encode_query_component(query)
-        let req = http.ClientRequest.get("$endpoint?q=$encoded_q")
+        let url: str = ""
+        std.url.push_with_query(mut url, endpoint, "q", query, .Percent)
+        let req = http.ClientRequest.get(url)
         let res = provide { vein.trace.ClientPropagator(ctx.clone(), ["tenant"]) } {
             try http.Client.execute(req)
         }
@@ -146,12 +133,12 @@ pub layer NotesDispatcher(
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
         match route_id {
-            ROUTE_HEALTH => http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text("{\"status\":\"ok\"}") },
+            ROUTE_HEALTH => http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ok" }),
             ROUTE_READY => {
                 if vein.http.ServerLifecycle.is_ready() {
-                    http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text("{\"status\":\"ready\"}") }
+                    http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ready" })
                 } else {
-                    http.Response { status: 503u16, content_type: "application/json", headers: "", body: http.Body.Text("{\"status\":\"draining\"}") }
+                    http.Response.json<HealthOutput>(503u16, HealthOutput { status: "draining" })
                 }
             },
             _ => fail vein.core.not_found("route", std.text.show(route_id)),
@@ -186,7 +173,7 @@ pub layer NotesDispatcher(
                         .Equivalent => {
                             let q = parse_search_query(entry.payload.view_of())?
                             let found = NotesStore.search(q)
-                            return (http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text(encode_notes_json(found.view_of())) })
+                            return http.Response.json<NoteListOutput>(200u16, NoteListOutput { notes: found })
                                 .with_header("ETag", entry.etag)
                                 .with_header("Cache-Control", "private")
                         },
@@ -204,22 +191,19 @@ pub layer NotesDispatcher(
                 let items = vein.trace.in_span(mut ctx, "notes.store.list", .Internal) { mut _child =>
                     NotesStore.list()
                 }
-                http.Response { status: 200u16, content_type: "application/json", headers: "", body: http.Body.Text(encode_notes_json(items.view_of())) }
+                http.Response.json<NoteListOutput>(200u16, NoteListOutput { notes: items })
             },
             ROUTE_CREATE_NOTE => {
-                let (title, body) = parse_create_note(req.body_bytes())?
+                let input = parse_create_note(req.body_bytes())?
                 let created = vein.trace.in_span(mut ctx, "notes.store.create", .Internal) { mut _child =>
-                    NotesStore.create(title, body)
+                    NotesStore.create(input.title, input.body)
                 }
                 http.Response.json<Note>(201u16, created)
             },
             ROUTE_SEARCH_NOTES => {
                 let (ct, acc) = vein.http.validate_query_request(req, SEARCH_POLICY)?
                 let raw_body = req.body_bytes()
-                let no_transform = match req.header("cache-control") {
-                    .Some(cc) => cc.lower().contains("no-transform"),
-                    .None => false,
-                }
+                let no_transform = vein.http.has_cache_directive(req.header("cache-control"), "no-transform")
                 let q = parse_search_query(raw_body)?
                 let cache_key = query_cache.compute_key(ROUTE_SEARCH_NOTES, principal_sub, ct, acc, raw_body, no_transform)?
                 let now_ns = std.sys.Clock.now()
@@ -228,7 +212,7 @@ pub layer NotesDispatcher(
                         let _ = Enricher.enrich(child_ctx, q)
                         NotesStore.search(q)
                     }
-                    let json = encode_notes_json(items.view_of())
+                    let json = std.json.encode<NoteListOutput>(NoteListOutput { notes: items })
                     .Ok(vein.http.CachedQueryResponse {
                         status: 200u16,
                         content_type: acc.clone(),

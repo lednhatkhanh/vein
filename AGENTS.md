@@ -5,11 +5,12 @@ Vein is a protocol-agnostic backend framework on Blood `v0.0.23` (`#d1b78d0b`) w
 ## Core Laws
 
 1. **Track latest Blood** — zero back-compat shims; fix call sites directly; keep OpenAPI `3.2` only.
-2. **Maximize Blood power** — build only what Blood lacks; reuse `std` and first-party `pkg/*` (`@derive(std.Json)`, `std.json.Writer`, `http.ProblemDetails`, `http.MethodSet`, `otel.Baggage`, `cli.Spec`, `Signals.Test`, `SecureMap`).
-3. **Never trade correctness, security, or Blood idioms for speed** — optimize via zero-RC buffers, static dispatch, `CompiledRoutes`, and `OffloadGate`, never by skipping validation, `scope_key`, encoding, or telemetry.
-4. **Explicit over implicit** — declare `caps`, route lanes (`Inline`/`Worker`), `BodyPlan`, media types, `needs`/`fails`, and opt-in `compat_post_fallback` explicitly.
-5. **Built-in graceful shutdown** — `vein.http` owns the 5-stage shutdown lifecycle + `shareable service ServerLifecycle` (`serve_*_with_lifecycle` / `serve_*_with_hooks`).
-6. **Pure core & zero SQL deps** — `pkg/vein/core/package.blood` MUST remain `caps: []` and `deps: []` (`verify` in `test_deps` only); zero SQL deps inside `vein.*` (`marrow.*` deferred; `vein db` is a reserved stub).
+2. **Pragmatic standards-first (Blood standards & open specs — `ADR-015`)** — follow Blood's `std`, first-party `pkg/*`, and `blood guide style`/`naming` lexicon first; adopt normative open specs fully/partially where they delete code or fix real bugs/interop (RFC 9110/9111/10008/9457/9651/9745/7493, OpenAPI 3.2.0 / JSON Schema 2020-12, W3C Trace Context/Baggage, OTel SDK, CRI) and skip low-ROI spec bloat.
+3. **Maximize Blood power** — build only what Blood lacks; reuse `std` and first-party `pkg/*` (`@derive(std.Json)`, `std.json.Writer`, `http.ProblemDetails`, `http.MethodSet`, `otel.Baggage`, `cli.Spec`, `Signals.Test`, `SecureMap`).
+4. **Never trade correctness, security, or Blood idioms for speed** — optimize via zero-RC buffers, static dispatch, `CompiledRoutes`, and `OffloadGate`, never by skipping validation, `scope_key`, encoding, or telemetry.
+5. **Explicit over implicit** — declare `caps`, route lanes (`Inline`/`Worker`), `BodyPlan`, media types, `needs`/`fails`, and opt-in `compat_post_fallback` explicitly.
+6. **Built-in graceful shutdown** — `vein.http` owns the 5-stage shutdown lifecycle + `shareable service ServerLifecycle` (`serve_*_with_lifecycle` / `serve_*_with_hooks`).
+7. **Pure core & zero SQL deps** — `pkg/vein/core/package.blood` MUST remain `caps: []` and `deps: []` (`verify` in `test_deps` only); zero SQL deps inside `vein.*` (`marrow.*` deferred; `vein db` is a reserved stub).
 
 ## Required Reading & Official Tracker
 
@@ -17,8 +18,8 @@ Before designing or changing APIs, architecture, or behavior, consult these sour
 
 | Document | Purpose |
 |---|---|
-| [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) | Engineering principles & **mandatory 8-point pre-change checklist** |
-| [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-014`) |
+| [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) | Engineering principles & **mandatory 9-point pre-change checklist** |
+| [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-015`) |
 | [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) | **Official roadmap & execution tracker** — check `## Current Status` first; never create shadow `TODO.md` files |
 | [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) | Validated architecture plan & risk register |
 | [docs/spike-notes.md](file:///Users/klausle/workspace/vein/docs/spike-notes.md) | Empirical Blood `v0.0.23` mechanics & pitfalls |

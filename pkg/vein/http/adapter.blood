@@ -12,6 +12,7 @@ pub struct RouteSpec {
     pub op_name: str = ""
     pub is_probe: bool = false
     pub compat_post_fallback: bool = false
+    pub deprecation_at: Option<i64> = .None
     pub sunset: str = ""
     pub handle_prefix: Option<str> = .None
 }
@@ -25,6 +26,8 @@ pub const OPTIONS_OFFSET: u32 = 300_000u32
 
 pub struct ServerOptions {
     pub problem_policy: http.ProblemPolicy = .Redact
+    pub problem_type_base_uri: str = ""
+    pub www_authenticate: str = ""
     pub propagation: vein.trace.PropagationConfig = vein.trace.PropagationConfig {}
     pub cors_origins: Vec<str> = []
     pub cors_allow_headers: str = "Content-Type, Authorization, X-Request-Id, traceparent, tracestate, baggage"
@@ -117,7 +120,16 @@ pub fn CompiledRoutes.compile(
         }
         if r.method == .Query {
             for m in 0..r.accepted_media_types.len() {
-                push_unique_str(mut paths[idx].accept_query, r.accepted_media_types[m])
+                match try normalize_accept_query_item(r.accepted_media_types[m]) {
+                    .Ok(norm_mt) => push_unique_str(mut paths[idx].accept_query, norm_mt),
+                    .Err(e) => {
+                        fail http.RouteConflict.InvalidPattern {
+                            index: i,
+                            path: r.path.clone(),
+                            reason: e.message(),
+                        }
+                    },
+                }
             }
         }
     }
@@ -306,19 +318,17 @@ pub fn check_request_head(
                     root_span.set_str("http.route", r.path)
 
                     let error_code = e.code()
-                    let raw_res = error_to_response(e, config.problem_policy, ctx)
+                    let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
                     let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
                     let status = res.status
-                    let bytes_out: u64 = match res.body {
-                        .Empty => 0u64,
-                        .SizedEmpty { .. } => 0u64,
-                        .Text(s) => s.len(),
-                        .Bytes(bs) => bs.len(),
-                    }
+                    let bytes_out = res.body.len()
                     let end_ns = std.sys.Clock.now()
                     let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
                     root_span.set_int("http.response.status_code", status.to_i64())
-                    root_span.set_status(.Ok)
+                    if status >= 500u16 {
+                        root_span.set_str("error.type", error_code)
+                        root_span.set_status(.Error, "http_5xx")
+                    }
                     vein.trace.Tracer.finish_span(move root_span)
                     vein.log.emit_access(ctx, vein.log.AccessRecord {
                         protocol: .Http,
@@ -420,27 +430,21 @@ pub fn execute_request_compiled(
         } catch {
             e => {
                 error_code = e.code()
-                error_to_response(e, config.problem_policy, ctx)
+                error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
             },
         }
     }
 
     let res3 = finalize_response(move res, ctx, req, config, compiled.cors_config)
     let status = res3.status
-    let bytes_out: u64 = match res3.body {
-        .Empty => 0u64,
-        .SizedEmpty { .. } => 0u64,
-        .Text(s) => s.len(),
-        .Bytes(bs) => bs.len(),
-    }
+    let bytes_out = res3.body.len()
     let end_ns = std.sys.Clock.now()
     let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
 
     root_span.set_int("http.response.status_code", status.to_i64())
     if status >= 500u16 {
+        root_span.set_str("error.type", error_code)
         root_span.set_status(.Error, "http_5xx")
-    } else {
-        root_span.set_status(.Ok)
     }
     vein.trace.Tracer.finish_span(move root_span)
 
@@ -479,7 +483,7 @@ pub fn execute_request(
         .Err(_) => {
             let rid = resolve_rid(req, config.propagation.request_id_policy)
             let ctx = vein.core.Context.new(rid, .Http)
-            return http.Outcome.Reply(error_to_response(vein.core.internal(rid), config.problem_policy, ctx))
+            return http.Outcome.Reply(error_to_response(vein.core.internal(rid), config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate))
         },
     }
     execute_request_compiled(meta, mut req, config, compiled, use_worker_lane)

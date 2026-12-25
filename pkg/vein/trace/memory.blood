@@ -68,6 +68,12 @@ pub layer Tracer.Memory(
     }
 }
 
+/// Creates a CSPRNG-seeded `otel.Tracer` state for production servers (`Tracer.Batch`).
+pub fn new_tracer_state(config: otel.TracerConfig = otel.TracerConfig {}) -> std.sync.Shared<std.sync.Mutex<otel.Tracer>> needs { std.sys.Random } fails { std.os.Errno } {
+    let t = otel.Tracer.new(config.clone())?
+    std.sync.Shared.new_mutex<otel.Tracer>(move t)
+}
+
 /// Production Tracer backed by `otel.SharedBatchProcessor`.
 pub layer Tracer.Batch(
     processor: otel.SharedBatchProcessor,

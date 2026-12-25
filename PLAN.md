@@ -4,7 +4,7 @@
 >
 > **Official Roadmap & Execution Tracker:** [ROADMAP.md](./ROADMAP.md) (authoritative status, phases, milestones, task IDs, dependencies, and exit gates).
 >
-> **Governance & Agent Docs:** [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (core principles & mandatory 8-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (settled ADRs `ADR-001`–`ADR-013`), and [AGENTS.md](./AGENTS.md) (agent rules & work-loop).
+> **Governance & Agent Docs:** [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (core principles & mandatory 9-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (settled ADRs `ADR-001`–`ADR-015`), and [AGENTS.md](./AGENTS.md) (agent rules & work-loop).
 >
 > **Deferred:** SQL schema DSL, SQL query builder, SQL migrations, and Testcontainers (`marrow.*`) are intentionally **deferred for a separate plan**. Only the minimal database-agnostic boundary is documented here so `vein` never couples to a SQL layer.
 
@@ -32,21 +32,25 @@ However, validating the proposal against live **`blood 0.0.23`** exposes **four 
 
 ## Core Design Principles
 
-These five non-negotiable engineering principles govern every API, code generator, CLI contract, and upgrade decision in `vein`:
+These six non-negotiable engineering principles govern every API, code generator, CLI contract, and upgrade decision in `vein`:
 
 1. **Track Latest Blood — Zero Backward Compatibility:**
    - Both Blood and `vein` are pre-alpha. We **always bump directly to the latest Blood release (`blood update`)** and refactor cleanly with **no backward-compatibility shims, multi-version branches, deprecated aliases, or legacy fallbacks**.
    - When Blood introduces a better idiom or breaks an API, migrate straight to it and delete the old code. Keep upstream touchpoints isolated (e.g., `pkg/vein/http/adapter.blood`) so bumps stay fast and mechanical.
-2. **Maximize Blood Power — Build Only What Blood Doesn't Have:**
-   - Lean directly on Blood `v0.0.23` primitives instead of hand-rolling parsers, encoders, or protocol helpers. Specifically: `@derive(std.Json)` + `std.json.Writer` / `std.json.Doc` (never raw string-concatenated JSON), `http.ProblemDetails` + `http.Response.problem_json`, `http.MethodSet` for per-path `Allow` headers, `otel.Baggage` (`otel.parse_baggage`, `otel.extract_baggage`, `otel.inject_baggage`, `otel.parse_tracestate`), `log.push_jsonl`, full `cli.Spec` + `cli.arg` + `cli.matches` + `cli.report`, `std.Redacted<T>`, and `std.sys.Signals.Test`.
-3. **Correctness, Security & Blood Idioms Never Lose to Speed Shortcuts:**
+2. **Pragmatic Standards-First — Blood Standards & Open Specifications (`ADR-015`):**
+   - Adopt standards fully where they delete custom code or fix bugs/interop, adapt 80/20 to avoid bloat, and explicitly record skipped items in `docs/DECISIONS.md` (`ADR-015`):
+     - **Blood standards:** `std` (`std.json`, `std.url`, `std.enc`, `std.text`, `std.Log`, `std.SecureMap`, `std.SipHash`, `std.cli`, `std.sys.Signals`), first-party `pkg/*`, `blood guide style`, and `blood guide naming` lexicon.
+     - **Open specifications:** RFC 9110/9111/9112, RFC 10008, RFC 9651, RFC 9457, RFC 9745, RFC 8594, RFC 3986, RFC 8259/7493, WHATWG Fetch CORS, OpenAPI `3.2.0`, JSON Schema `2020-12`, W3C Trace Context Level 1 & Baggage, OpenTelemetry SDK (CSPRNG prod IDs, `.Unset` default status, low-cardinality client spans, redacted `url.full`), Kubernetes CRI, ECMA-48, and Phase 3 gRPC/Proto3/GraphQL-over-HTTP/RFC 6455.
+3. **Maximize Blood Power — Build Only What Blood Doesn't Have:**
+   - Lean directly on Blood `v0.0.23` primitives instead of hand-rolling parsers, encoders, or protocol helpers. Specifically: `@derive(std.Json)` + `std.json.Writer` / `std.json.Doc`, `std.url.encode_component` / `std.url.push_with_query`, `std.enc.hex_str`, `std.text.eq_ignore_ascii_case`, `http.Body.len`, `http.ProblemDetails` (`ProblemDetails.from_status`) + `http.Response.problem_json`, `http.MethodSet` for per-path `Allow` headers, `http.ws_decode_frame` / `http.ws_encode_frame`, `otel.Tracer.new` / `otel.Span.record_error` / `otel.Baggage` (`otel.parse_baggage`, `otel.extract_baggage`, `otel.inject_baggage`, `otel.parse_tracestate`), `log.own_fields` / `log.level_at_least` / `log.push_jsonl`, full `cli.Spec` + `cli.arg` + `cli.matches` + `cli.report`, `std.Redacted<T>`, and `std.sys.Signals.Test`.
+4. **Correctness, Security & Blood Idioms Never Lose to Speed Shortcuts:**
    - Speed comes from Blood's zero-RC buffers, static dispatch, precompiled route tables, and `OffloadGate` — never from skipping validation, omitting tenant/principal scope in caches, hand-concatenating JSON/URLs, or bypassing policies on fast-reject paths (`check_head`).
-4. **Explicit Over Implicit:**
+5. **Explicit Over Implicit:**
    - No magic route discovery, no hidden global state, no silent content-type sniffing, no implicit `POST` fallback, no implicit public caching, no hidden reactor-vs-worker thread switching, and no opaque macro magic.
    - Every route explicitly declares its `http.Method`, path, execution lane (`Inline` vs `Worker`), `BodyPlan` / body budget, accepted media types, and `SchemaIR` contract.
    - Every handler explicitly declares its `needs { ... }` and `fails { ... }`.
    - Generated specs (`vein openapi`) and future Phase 3 schema-driven codegen (`vein gen proto|sdl|gql`) are explicit, readable, committed artifacts drift-checked via `--check`.
-5. **Strong, Extendable, Testable Architecture (With Built-In Graceful Shutdown):**
+6. **Strong, Extendable, Testable Architecture (With Built-In Graceful Shutdown):**
    - **Built-in graceful shutdown in `vein.http` (core runtime contract, not optional preset):** Every Vein HTTP server owns a deterministic 5-stage graceful shutdown lifecycle out of the box (signal masking before worker spawn, `ServerLifecycle` readiness service over `http.ServerHandle`, optional `pre_stop_ms` load-balancer drain window with second-signal force bypass, `BoundServer` connection/worker drain up to `drain_ms`, shared `std.tasks.CancelSource` cancellation for in-flight workers, `WorkerPool` close & join, Unix domain socket file cleanup, and ordered post-HTTP `on_shutdown` flush hooks for `vein.trace` / `vein.log`).
    - **Strong:** Lean on Blood's type, effect, and ownership system for compile-time invariants — exhaustive enums, `linear` handles, compile-time `RouteConflict` checks, zero-cap `vein.core`, `std.SecureMap` for untrusted keys, `.check(...)` validation at wire boundaries, and `@budget` guards on hot paths.
    - **Extendable:** Provide open Blood-native extension seams without `dyn` or inheritance — protocol adapters over `vein.core` (`http`, future `grpc`, `gql`), open `service`/`layer` seams (incl. wrapping `vein.http.Dispatcher` layers, `QueryHandleStore`, `ServerLifecycle`, auth, cache, metrics, future DBs), explicit codec/media-type registry, plain Blood guard functions, and opt-in `vein.presets` / ejectable `vein add` recipes.
@@ -78,7 +82,8 @@ These five non-negotiable engineering principles govern every API, code generato
 | Loopback test harness | `http.TestServer`, `http.TestReq`, `http.TestRes`, `http.call_req`, `http.call_exchange`, `http.Call.Loopback` | Note: `TestReq` has `.get`/`.post`/`.put`/`.patch`/`.delete`/`.head`/`.options` — no `.query()` helper yet; wrap `TestReq.new(.Query, target)`. |
 | RFC 9457 Problem Details | `http.ProblemDetails`, `http.Problem`, `http.Response.problem_json`, `http.ProblemPolicy.{Redact, IncludeDetails}`, `http.PROBLEM_MEDIA_TYPE` | Reuse directly with `@derive(std.Json)` extension structs (no raw JSON string concatenation). |
 | Per-path HTTP method sets | `http.MethodSet` (`empty`, `insert`, `contains`, `union`, `intersect`, `len`) | Use directly for per-path `OPTIONS` / `Allow` headers instead of hardcoding static method lists. |
-| Structured JSON & safe serialization | `@derive(std.Json)`, `std.json.Writer`, `std.json.Doc`, `std.json.format_pretty`, `std.json.decode_bytes` | Use for `SchemaIR`/`Registry`, OpenAPI 3.2, `vein.log` JSONL, Problem Details, and `vein-cli` envelopes. |
+| Structured JSON & safe serialization | `@derive(std.Json)`, `std.json.Writer`, `std.json.Doc`, `std.json.format_pretty`, `std.json.decode_bytes`, `std.url.encode_component` / `std.url.push_with_query`, `std.enc.hex_str`, `std.text.eq_ignore_ascii_case`, `http.Body.len` | Use for `SchemaIR`/`Registry`, OpenAPI 3.2, `vein.log` JSONL, Problem Details, `vein-cli` envelopes, percent-encoding, hex encoding, and body lengths. |
+| WebSocket frame codec (RFC 6455) | `http.ws_decode_frame`, `http.ws_encode_frame`, `http.ws_encode_frame_into` (`pkg/http/websocket.blood`) | Reuse directly in Phase 3 `graphql-ws` over `http.DetachedConn` (only server handshake + subprotocol state machine is needed). |
 | CORS helpers | `http.CorsConfig`, `http.cors_preflight`, `http.apply_cors` | **Caveat:** default `allow_methods` is `"GET, POST, PUT, PATCH, DELETE, OPTIONS"` — **omits `QUERY`**. `vein.http` must override it explicitly. |
 | Tracing / W3C baggage / OTLP / structured logs | `pkg/otel` (`SharedBatchProcessor`, `OtlpHttpExporter`, W3C `traceparent`/`tracestate`/`Baggage`, `parse_baggage`, `extract_baggage`, `inject_baggage`, `parse_tracestate`, `Sampler`), `http.TraceContext`, `pkg/log`, `pkg/log.otlp` | Reuse `otel.Baggage` / `otel.parse_tracestate` instead of hand-rolling header split/join; `log.push_jsonl` handles safe non-finite floats. |
 | Config loading | `pkg/config` (`@derive(config.Config)`, TOML + `.env` + env + origins + redaction) | Use in `vein.presets` rather than reinventing. |
@@ -93,7 +98,7 @@ These five non-negotiable engineering principles govern every API, code generato
 |---|---|---|
 | `http.Method` is closed (10 variants); `http.parse_method` fails `http.Rejected` on unknown verbs | `HttpMethod.Custom { verb: str }` **cannot run on `pkg/http`**. | Drop arbitrary `.Custom` verbs in Phase 1; use `http.Method` directly. Revisit only if upstream `pkg/http` adds an extension variant. |
 | No general cleartext HTTP/2 (`h2c`) `Exchange` server | `BoundServer` / `Reactor` serves HTTP/1.1 (+ Linux `io_uring`); `H2Socket` is used by `accept_tls` and `pkg/grpc`. `http.h3.Server` exists over QUIC. | Terminate TLS + HTTP/2/HTTP/3 at Caddy/Envoy/nginx and forward HTTP/1.1 over local TCP or `std.sys.Unix` socket to `vein.http`. |
-| No server-side WebSocket frame codec | `pkg/http` has `WsClient`/`WsConn` only; server exposes `RouteKind.Upgrade` -> `UpgradeDetach` -> linear `DetachedConn`. | Relevant only for future `graphql-ws`; `graphql-sse` works natively without it. |
+| No server-side WebSocket handshake / subprotocol loop | `pkg/http` already ships `http.ws_decode_frame` / `http.ws_encode_frame` (RFC 6455) plus `WsClient`/`WsConn`; server exposes `RouteKind.Upgrade` -> `UpgradeDetach` -> linear `DetachedConn`. | Relevant only for future `graphql-ws` (reuse `pkg/http`'s frame codec); `graphql-sse` works natively without it. |
 | No RFC 10008 `QUERY` semantics beyond verb parsing | No `Accept-Query` `415`/`OPTIONS`/`HEAD`, no strict `Content-Type` no-sniff `400`, no `Location` vs `Content-Location` handle store + companion `GET`, no canonical query cache, no `POST` fallback with `Deprecation`/`Sunset`. | **Core differentiator of `vein.http`.** |
 | Basic OpenAPI only | `http.ApiContract.openapi()` / `http.openapi()` do not target OpenAPI 3.2 `paths.<p>.query`, RFC 9457 error schemas, or GraphQL-compatible `SchemaIR`. | Build `vein.http.openapi` exporter directly from `vein.core.SchemaIR` (OpenAPI 3.2 only). |
 | `http.TestReq` has no `.query()` helper | Minor friction in tests. | Add `vein.test.query(target)` wrapper over `http.TestReq.new(.Query, target)`. |
@@ -571,7 +576,7 @@ Keep these six seams in `vein.core` from Day 1 so Phase 3 peer protocols attach 
   - **Optional mode — Scoped Linear Channel-Actor Batching:** inside `scope { ... }` with `std.sync.Channel<LoadMsg<K, V>>`, releasing the input `Sink` in `defer` before scope exit.
 - **Subscriptions:**
   - **`graphql-sse` first:** multiplexed over HTTP/2 at the reverse proxy, standard HTTP/cookie auth, built-in `EventSource` reconnection, backed by `http.SseHub` (after verifying `claim_reactor` wakeup in Phase 0/3).
-  - **`graphql-ws` second (opt-in):** explicitly budget building a **server-side WebSocket frame codec** over `http.DetachedConn` (since `pkg/http` only provides `WsClient`/`WsConn` today).
+  - **`graphql-ws` second (opt-in):** reuse `pkg/http`'s existing RFC 6455 frame codec (`http.ws_decode_frame` / `http.ws_encode_frame`) and build only the server-side upgrade handshake + `graphql-ws` subprotocol state machine over `http.DetachedConn`.
 
 ### 5.3 `vein.grpc` Design (Phase 3)
 - Thin projection onto first-party `pkg/grpc` (`grpc.serve_reactor` / `grpc.serve_unary_reactor`, `grpc.ServerHandler` / `grpc.FastUnaryHandler`, `grpc.Metadata`, `grpc.EnvelopeLimits`) and `pkg/proto`.

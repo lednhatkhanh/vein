@@ -157,11 +157,16 @@ test "Registry validation rejects OutputObject used as input and serializes dete
     assert oa.ends_with("\n")
     assert check_openapi(reg, oa)
     assert oa.contains("\"openapi\": \"3.2.0\"")
+    assert oa.contains("\"operationId\": \"search_notes_post_compat\"")
     assert oa.contains("\"query\":")
     assert oa.contains("\"415\":")
     assert oa.contains("\"422\":")
     assert oa.contains("\"500\":")
+    assert oa.contains("\"default\":")
+    assert oa.contains("\"FieldViolation\":")
+    assert oa.contains("\"errors\":")
     assert oa.contains("\"tags\":")
+    assert !oa.contains("\"format\": \"id\"")
 
     // 2D nested list SDL formatting preserves both inner and outer list nullability.
     let matrix_nn_in_null_out = list_ref(
@@ -234,6 +239,53 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
         http: .Some(HttpBinding { method: "POST", path: "/x", compat_post_fallback: true }),
     })
     assert_validate_code(r_bad_fb, "invalid_post_fallback")
+
+    let r_bad_status = Registry.new("svc", "1.0.0")
+    r_bad_status.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
+    r_bad_status.add_op(OpDef {
+        name: "op",
+        kind: .Mutation,
+        output_type: "Out",
+        http: .Some(HttpBinding { method: "POST", path: "/x", success_status: 404u16 }),
+    })
+    assert_validate_code(r_bad_status, "invalid_success_status")
+
+    let r_bad_mt = Registry.new("svc", "1.0.0")
+    r_bad_mt.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
+    r_bad_mt.add_op(OpDef {
+        name: "op",
+        kind: .Query,
+        output_type: "Out",
+        http: .Some(HttpBinding { method: "QUERY", path: "/x", accepted_media_types: ["application/json;q=0.5"] }),
+    })
+    assert_validate_code(r_bad_mt, "invalid_accepted_media_type")
+
+    // Verify JSON Schema 2020-12 nullability, anyOf for nullable $ref, ScalarKind.Json -> {}, and 201 status.
+    let s2020 = Registry.new("svc", "2.0.0")
+    s2020.add_type(TypeDef { name: "Child", kind: .OutputObject { fields: [] } })
+    s2020.add_type(TypeDef {
+        name: "Holder",
+        kind: .OutputObject {
+            fields: [
+                FieldDef { name: "opt_s", kind: scalar_ref(.Str, false) },
+                FieldDef { name: "opt_c", kind: named_ref("Child", false) },
+                FieldDef { name: "opt_list", kind: list_ref(scalar_ref(.Int32, false), ListNullability { item_non_null: false, list_non_null: false }) },
+                FieldDef { name: "any_json", kind: scalar_ref(.Json, true) },
+            ],
+        },
+    })
+    s2020.add_op(OpDef {
+        name: "create_holder",
+        kind: .Mutation,
+        output_type: "Holder",
+        http: .Some(HttpBinding { method: "POST", path: "/holders", success_status: 201u16 }),
+    })
+    s2020.validate()?
+    let s2020_oa = openapi_json(s2020)
+    assert s2020_oa.contains("\"201\":")
+    assert s2020_oa.contains("\"anyOf\":")
+    assert s2020_oa.contains("\"null\"")
+    assert s2020_oa.contains("\"any_json\": {}")
 
     // Valid Enum used as both input and output + nested list + field args + deprecated metadata.
     let valid = Registry.new("svc", "2.0.0")

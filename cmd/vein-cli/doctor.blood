@@ -88,6 +88,15 @@ pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diag
                 })
             }
         }
+        let is_test_file = path.ends_with("_tests.blood") || path.contains("pkg/vein/test/")
+        if !is_test_file && (line.contains("Tracer.seeded(") || line.contains("IdGenerator.seeded(")) {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "seeded_prod_tracer",
+                message: "deterministic seeded tracer/ID generator on line ${i + 1u64}; use vein.trace.new_tracer_state() (CSPRNG) in production",
+                path: path.clone(),
+            })
+        }
     }
     diags
 }

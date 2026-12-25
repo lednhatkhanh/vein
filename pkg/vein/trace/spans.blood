@@ -34,7 +34,6 @@ pub fn in_span<R: ?Discard>(
     let out = body(mut ctx)
     ctx.trace = prev_trace
     ctx.parent_span_id = prev_parent
-    span.set_status(.Ok)
     Tracer.finish_span(move span)
     out
 }
@@ -63,15 +62,42 @@ pub fn in_span_result<R: ?Discard>(
     ctx.parent_span_id = prev_parent
     match res {
         .Ok(v) => {
-            span.set_status(.Ok)
             Tracer.finish_span(move span)
             .Ok(v)
         },
         .Err(e) => {
+            span.record_error(e.code(), e.message(), span.start_time_unix_nano)
+            span.set_str("error.type", e.code())
             span.set_status(.Error, e.code())
             Tracer.finish_span(move span)
             .Err(e)
         },
+    }
+}
+
+/// Strips `userinfo@` credentials from URL authority before recording `url.full` on spans.
+pub fn sanitize_url_credentials(raw_url: str) -> str {
+    let scheme_pos = match try raw_url.find("://") {
+        .Ok(p) => p,
+        .Err(_) => return raw_url.clone(),
+    }
+    let scheme_end = scheme_pos + 3u64
+    let n = raw_url.len()
+    let auth_end = loop (i: u64 = scheme_end) {
+        if i >= n { break n }
+        let b = raw_url.byte(i)
+        if b == '/' || b == '?' || b == '#' { break i }
+        continue(i + 1u64)
+    }
+    let at_pos: Option<u64> = .None
+    for i in scheme_end..auth_end {
+        if raw_url.byte(i) == '@' {
+            at_pos = .Some(i)
+        }
+    }
+    match at_pos {
+        .Some(at_idx) => "${raw_url[0..scheme_end]}${raw_url[(at_idx + 1u64)..n]}",
+        .None => raw_url.clone(),
     }
 }
 
@@ -128,10 +154,11 @@ pub fn send_traced(
         .Some(sc) => from_log_span_context(sc, ctx.trace_state),
         .None => otel.SpanContext.invalid(),
     }
-    let span = Tracer.start_span("${http.method_name(req.method)} ${req.url}", .Client, parent_sc)
+    let method_s = http.method_name(req.method)
+    let span = Tracer.start_span(method_s, .Client, parent_sc)
     span.set_str("vein.request_id", ctx.request_id)
-    span.set_str("http.request.method", http.method_name(req.method))
-    span.set_str("url.full", req.url)
+    span.set_str("http.request.method", method_s)
+    span.set_str("url.full", sanitize_url_credentials(req.url))
 
     let child_ctx = child_context_for_span(ctx, span, parent_sc)
     inject_http(child_ctx, mut req.headers, allowlist)
@@ -139,15 +166,16 @@ pub fn send_traced(
     try {
         let res = http.Client.execute(req)?
         span.set_int("http.response.status_code", res.status.to_i64())
-        if res.status >= 500u16 {
-            span.set_status(.Error, "http_5xx")
-        } else {
-            span.set_status(.Ok)
+        if res.status >= 400u16 {
+            let status_s = std.text.show(res.status)
+            span.set_str("error.type", status_s)
+            span.set_status(.Error, "http_$status_s")
         }
         Tracer.finish_span(move span)
         res
     } catch {
         err => {
+            span.set_str("error.type", "client_error")
             span.set_status(.Error, err.describe())
             Tracer.finish_span(move span)
             fail err
@@ -163,10 +191,11 @@ pub layer ClientPropagator(ctx: vein.core.Context, allowlist: Vec<str>): http.Cl
             .Some(sc) => from_log_span_context(sc, ctx.trace_state),
             .None => otel.SpanContext.invalid(),
         }
-        let span = Tracer.start_span("${http.method_name(req.method)} ${req.url}", .Client, parent_sc)
+        let method_s = http.method_name(req.method)
+        let span = Tracer.start_span(method_s, .Client, parent_sc)
         span.set_str("vein.request_id", ctx.request_id)
-        span.set_str("http.request.method", http.method_name(req.method))
-        span.set_str("url.full", req.url)
+        span.set_str("http.request.method", method_s)
+        span.set_str("url.full", sanitize_url_credentials(req.url))
 
         let child_req = req.clone()
         let child_ctx = child_context_for_span(ctx, span, parent_sc)
@@ -175,15 +204,16 @@ pub layer ClientPropagator(ctx: vein.core.Context, allowlist: Vec<str>): http.Cl
         try {
             let opened = http.Client.open(child_req)?
             span.set_int("http.response.status_code", opened.status.to_i64())
-            if opened.status >= 500u16 {
-                span.set_status(.Error, "http_5xx")
-            } else {
-                span.set_status(.Ok)
+            if opened.status >= 400u16 {
+                let status_s = std.text.show(opened.status)
+                span.set_str("error.type", status_s)
+                span.set_status(.Error, "http_$status_s")
             }
             Tracer.finish_span(move span)
             opened
         } catch {
             err => {
+                span.set_str("error.type", "client_error")
                 span.set_status(.Error, err.describe())
                 Tracer.finish_span(move span)
                 fail err

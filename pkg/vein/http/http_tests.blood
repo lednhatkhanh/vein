@@ -57,6 +57,8 @@ test "Problem Details respects Redact vs IncludeDetails policy and serializes Fi
     ])
     let b_txt = response_body_text(error_to_response(bad, .Redact, ctx))
     let b_cur = std.json.Cursor.new(std.bytes.of_str(b_txt).view_of())
+    // RFC 9457 default "about:blank" omits `type` on wire unless `problem_type_base_uri` is configured.
+    assert !b_txt.contains("\"type\":")
     let errs_arr = b_cur.field("errors")?
     match errs_arr.next_elem()? {
         .Some(first) => {
@@ -65,6 +67,14 @@ test "Problem Details respects Redact vs IncludeDetails policy and serializes Fi
         },
         .None => assert false,
     }
+
+    let custom_txt = response_body_text(error_to_response(bad, .Redact, ctx, "https://api.example/problems"))
+    assert custom_txt.contains("\"type\":\"https://api.example/problems/bad_fields\"")
+
+    let no_auth = error_to_response(vein.core.unauthenticated(), .Redact, ctx)
+    assert !no_auth.headers.contains("WWW-Authenticate")
+    let with_auth = error_to_response(vein.core.unauthenticated(), .Redact, ctx, "", "Bearer realm=\"notes\"")
+    assert with_auth.headers.contains("WWW-Authenticate: Bearer realm=\"notes\"")
 }
 
 test "CodecRegistry and codec enforce no-sniff Content-Type and RFC 9110 Accept q=0" {
@@ -126,8 +136,25 @@ test "QUERY response defaults to private cache, Location/Content-Location, and P
     assert !r_query.headers.contains("Deprecation")
 
     let r_post = build_query_response(res_obj, policy, true)
-    assert r_post.headers.contains("Deprecation: true")
+    assert r_post.headers.contains("Deprecation: @0")
     assert r_post.headers.contains("Sunset: Wed, 01 Dec 2027 00:00:00 GMT")
+    assert !r_post.headers.contains("Vary: Accept")
+
+    let dated_policy = QueryPolicy {
+        produced_media_types: ["application/json", "text/plain"],
+        compat_post_fallback: true,
+        deprecation_at: .Some(1_767_225_600i64),
+        sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+    }
+    let r_dated = build_query_response(res_obj, dated_policy, true)
+    assert r_dated.headers.contains("Deprecation: @1767225600")
+    assert r_dated.headers.contains("Vary: Accept")
+
+    assert has_cache_directive(.Some("max-age=0, No-Transform"), "no-transform")
+    assert !has_cache_directive(.Some("max-age=60, private"), "no-transform")
+    assert (try normalize_accept_query_item("3d/obj")).is_ok()
+    assert normalize_accept_query_item("3d/obj")? == "\"3d/obj\""
+    assert (try normalize_accept_query_item("application/json;q=0.5")).is_err()
 
     let r_303 = build_query_response(QueryResult { body: std.bytes.of_str("ignored") }.with_equivalent_uri("/queries/qh_eq", true), policy, false)
     assert r_303.status == 303u16
@@ -344,6 +371,11 @@ test "CompiledRoutes rejects reserved route IDs and computes exact per-path Allo
     ]
     assert (try CompiledRoutes.compile(bad_id, [], "")).is_err()
 
+    let bad_aq: Vec<RouteSpec> = [
+        RouteSpec { id: 1u32, method: .Query, path: "/bad-aq", accepted_media_types: ["application/json;q=0.5"] },
+    ]
+    assert (try CompiledRoutes.compile(bad_aq, [], "")).is_err()
+
     let routes: Vec<RouteSpec> = [
         RouteSpec { id: 1u32, method: .Get, path: "/ping" },
         RouteSpec { id: 2u32, method: .Query, path: "/search", compat_post_fallback: true },
@@ -521,6 +553,14 @@ test "AdapterExchange enforces check_head, RouteConflict, CORS preflight, Always
     rx_x.push_bytes(raw_miss.view_of())
     let req_x = http.Request.from_wire(http.WireRequest { head: head_x, body: std.bytes.Span { off: raw_miss.len().to_u32(), len: 0u32 } }, move rx_x)
     assert check_query_conditions(move req_x, .Some("\"v1\"")) == .Proceed
+
+    // QUERY weak + comma-separated If-None-Match returns .NotModified (not 412).
+    let raw_q_inm = http.TestReq.new(.Query, "/search").header("If-None-Match", "\"old\", W/\"v1\"").to_http1_bytes()?
+    let head_q = http.parse_head(raw_q_inm.view_of(), raw_q_inm.len())?
+    let rx_q: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx_q.push_bytes(raw_q_inm.view_of())
+    let req_q = http.Request.from_wire(http.WireRequest { head: head_q, body: std.bytes.Span { off: raw_q_inm.len().to_u32(), len: 0u32 } }, move rx_q)
+    assert check_query_conditions(move req_q, .Some("\"v1\"")) == .NotModified
 
     // Exercise AdapterExchange.check_head, AlwaysGenerate, expose_traceparent, matches_if_none_match, and OPTIONS.
     let collector = vein.trace.MemoryCollector.new()

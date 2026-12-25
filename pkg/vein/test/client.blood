@@ -31,7 +31,7 @@ pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { v
             .Err(_) => {
                 let rid = vein.trace.Tracer.next_request_id()
                 let ctx = vein.core.Context.new(rid, .Http)
-                http.Outcome.Reply(vein.http.error_to_response(vein.core.internal(rid), config.problem_policy, ctx))
+                http.Outcome.Reply(vein.http.error_to_response(vein.core.internal(rid), config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate))
             },
         }
     }

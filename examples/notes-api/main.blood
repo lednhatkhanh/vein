@@ -48,7 +48,16 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     let handle_state = std.sync.Shared.new_mutex<vein.http.HandleMapState>(vein.http.new_handle_map_state(sip_key, 1024u64))
     let sink_state = vein.log.new_sink_state()
-    let tracer_state = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 101u64))
+    let tracer_state = match try vein.trace.new_tracer_state() {
+        .Ok(ts) => ts,
+        .Err(_) => {
+            std.sync.Shared.release_mutex(move sink_state)
+            std.sync.Shared.release_mutex(move handle_state)
+            std.sync.Shared.release_mutex(move notes_state)
+            std.sys.Stdio.eprintln("notes-api: failed to initialize CSPRNG tracer")
+            return 1u8
+        },
+    }
     // Bounded SharedBatchProcessor prevents unbounded RAM growth (no MemoryCollector in prod).
     let processor = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("notes-api"))
     let proc_layer = processor.share()

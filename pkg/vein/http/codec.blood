@@ -56,13 +56,14 @@ pub fn validate_content_type(header: Option<str>, accepted: [str]) -> str fails 
 }
 
 priv fn media_matches(pattern: str, candidate: str) -> bool {
-    let p = pattern.lower()
-    if p == "*/*" || p == candidate {
+    if pattern == "*/*" || std.text.eq_ignore_ascii_case(pattern, candidate) {
         return true
     }
-    if p.ends_with("/*") {
-        let prefix = p[0..(p.len() - 1u64)]
-        return candidate.starts_with(prefix)
+    if pattern.ends_with("/*") {
+        let prefix = pattern[0..(pattern.len() - 1u64)]
+        if candidate.len() >= prefix.len() {
+            return std.text.eq_ignore_ascii_case(prefix, candidate[0..prefix.len()])
+        }
     }
     false
 }
@@ -73,8 +74,8 @@ priv fn is_zero_q(item: str) -> bool {
         let param = params[i].trim()
         match try param.find("=") {
             .Ok(eq) => {
-                let name = param[0..eq].trim().lower()
-                if name == "q" {
+                let name = param[0..eq].trim()
+                if std.text.eq_ignore_ascii_case(name, "q") {
                     let val = param[(eq + 1u64)..param.len()].trim()
                     if val == "0" {
                         return true

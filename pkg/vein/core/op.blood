@@ -33,6 +33,8 @@ pub struct HttpBinding {
     pub supports_equivalent_uri: bool = false
     pub supports_snapshot_uri: bool = false
     pub sunset: str = ""
+    pub success_status: u16 = 200u16
+    pub deprecation_at: Option<i64> = .None
 }
 
 @derive(Eq, Show, std.Json)
@@ -131,6 +133,15 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
             .Some(hb) => {
                 if hb.compat_post_fallback && hb.method != "QUERY" {
                     fail invalid_input("invalid_post_fallback", "operation '${op.name}' sets compat_post_fallback on non-QUERY method '${hb.method}'")
+                }
+                if hb.success_status < 200u16 || hb.success_status >= 300u16 {
+                    fail invalid_input("invalid_success_status", "operation '${op.name}' success_status ${hb.success_status} must be 2xx")
+                }
+                for m in 0..hb.accepted_media_types.len() {
+                    let mt = hb.accepted_media_types[m].trim()
+                    if !mt.contains("/") || mt.contains("q=") || mt.contains("Q=") {
+                        fail invalid_input("invalid_accepted_media_type", "operation '${op.name}' has invalid accepted media type '$mt'")
+                    }
                 }
             },
             .None => (),

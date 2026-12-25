@@ -63,6 +63,22 @@ priv fn span_status_str(status: std.log.SpanStatus) -> str {
     }
 }
 
+priv fn is_reserved_envelope_key(key: str) -> bool {
+    key == "ts_ns"
+        || key == "level"
+        || key == "target"
+        || key == "kind"
+        || key == "msg"
+        || key == "duration_ns"
+        || key == "status"
+        || key == "truncated"
+        || key == "orig_bytes"
+        || key == "trace_id"
+        || key == "span_id"
+        || key == "trace_sampled"
+        || key == "parent_span_id"
+}
+
 priv fn write_record_json(mut w: std.json.Writer, rec: log.OwnedRecord) {
     w.object() { mut obj =>
         obj.field_i64("ts_ns", rec.ts_ns)
@@ -92,6 +108,7 @@ priv fn write_record_json(mut w: std.json.Writer, rec: log.OwnedRecord) {
             },
             _ => (),
         }
+        let emitted_keys: Vec<str> = []
         for i in 0..rec.fields.len() {
             let f = rec.fields[i]
             // Avoid duplicating trace envelope keys already emitted from `rec.ctx` / `rec.parent_id`.
@@ -101,12 +118,18 @@ priv fn write_record_json(mut w: std.json.Writer, rec: log.OwnedRecord) {
             if rec.parent_id.is_some() && f.key == "parent_span_id" {
                 continue
             }
+            // RFC 7493 (I-JSON): guard reserved envelope keys and skip duplicate keys.
+            let out_key = if is_reserved_envelope_key(f.key) { "field_${f.key}" } else { f.key.clone() }
+            if emitted_keys.contains(out_key) {
+                continue
+            }
+            emitted_keys.push(out_key.clone())
             match f.value {
-                .Str(v) => obj.field_str(f.key, v),
-                .Int(v) => obj.field_i64(f.key, v),
-                .Uint(v) => obj.field_u64(f.key, v),
-                .Float(v) => obj.field_f64(f.key, v),
-                .Bool(v) => obj.field_bool(f.key, v),
+                .Str(v) => obj.field_str(out_key, v),
+                .Int(v) => obj.field_i64(out_key, v),
+                .Uint(v) => obj.field_u64(out_key, v),
+                .Float(v) => obj.field_f64(out_key, v),
+                .Bool(v) => obj.field_bool(out_key, v),
             }
         }
     }
@@ -251,23 +274,15 @@ priv fn mint_child_span_context(
     }
 }
 
-priv fn own_fields(fields: [std.log.Field]) -> Vec<log.OwnedField> {
-    let out: Vec<log.OwnedField> = []
-    for i in 0..fields.len() {
-        out.push(log.OwnedField.from_field(fields[i]))
-    }
-    out
-}
-
 /// Atomic single-line Stdout/Stderr sink safe across `WorkerPool` threads.
 /// Mints fresh child `SpanId`s (and root `TraceId`s when `parent == .None`),
 /// preserving `parent_span_id`, `duration_ns`, and `status` on `SpanEnd`.
 pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>): std.Log needs { std.sys.Stdio, std.sys.Clock } {
     fn enabled(level: std.log.Level, _target: str) -> bool {
-        level.severity() >= config.min_level.severity()
+        log.level_at_least(level, config.min_level)
     }
     fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
-        if level.severity() < config.min_level.severity() { return }
+        if !log.level_at_least(level, config.min_level) { return }
         let rec = log.OwnedRecord {
             kind: .Event,
             level,
@@ -276,7 +291,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             ctx,
             parent_id: .None,
             msg: msg.clone(),
-            fields: own_fields(fields),
+            fields: log.own_fields(fields),
             duration_ns: 0u64,
             status: .Unset,
         }
@@ -288,7 +303,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
         write_line_atomic(config, state, line)
     }
     fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
-        if level.severity() < config.min_level.severity() { return .None }
+        if !log.level_at_least(level, config.min_level) { return .None }
         let now_ns = std.sys.Clock.now()
         let (child_sc, parent_id) = match mint_child_span_context(state, parent) {
             .Some(pair) => pair,
@@ -302,7 +317,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             ctx: .Some(child_sc),
             parent_id,
             msg: name.clone(),
-            fields: own_fields(fields),
+            fields: log.own_fields(fields),
             duration_ns: 0u64,
             status: .Unset,
         }
@@ -326,7 +341,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             ctx: .Some(sc),
             parent_id: pid,
             msg: "span.end",
-            fields: own_fields(fields),
+            fields: log.own_fields(fields),
             duration_ns: dur,
             status,
         }
