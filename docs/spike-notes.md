@@ -136,3 +136,46 @@
    - Parameter defaults across packages must be closed values (literals/`const`/pure `fn`); `[str] = ["application/json"]` triggers `field_default`.
    - `provide { A, B }` rejects two providers for the same service (`ambiguous_provider`); nest `provide { http.SseHub.MemoryWithKey(...), ... }` inside `provide { Harness.Runtime(h) } { ... }`.
    - Standalone `.Git` apps provide `{ http.Client.Host }` in `main()` so `pkg/vein/*` stays free of host layers and passes `blood pkg lock` cleanly.
+
+---
+
+## Auth & Crypto Spike
+
+> **Issue:** `#17` (`docs/designs/vein-auth.md` Phase 0)
+> **Toolchain:** `blood 0.0.23 (#d1b78d0b)` on macOS arm64.
+> **Outcome:** **4/4 native, 4/4 `--engine vm` passed** — all four Open Questions are **GO**. Throwaway `cmd/spike-auth/` deleted and temporary `package.lock`/`workspace.blood` changes reverted.
+
+### Q1 — `pkg/jwt` (Gates Phase 2) — **GO**
+- **Package & caps:** `blood pkg add jwt` resolves official short name `jwt 0.1.0` (`f3fc22cb0bea`) as `Dep { name: "jwt", source: .Blood }` with **zero `caps`** and **zero transitive `workspace.blood` `grants`**. (Do not combine official short name `jwt` with `--tag`/`--branch`/`--rev`.)
+- **Supported algorithms:** `jwt.Algorithm` has `HS256` (min 32-byte key), `HS384` (min 48-byte key), `HS512` (min 64-byte key), and `EdDSA` (Ed25519, 32-byte seed/public key, 64-byte signature). Built-in `ES256`/`RS256` are not included; `jwt.verify_with(token, allowed_algs, validation, max_sig_bytes, verify_sig)` supports external verifiers if ever needed.
+- **`alg: none` & confusion rejection:** `"none"` is absent from `jwt.Algorithm` and rejected unconditionally with `jwt.Error.UnsupportedAlgorithm`. Verifying an `HS256` token with an `EdDSA` `VerifyingKey` and `Validation.new(.EdDSA, now)` fails with `jwt.Error.AlgorithmNotAllowed { actual: .HS256 }`.
+- **Headers, keys, validation & claims:**
+  - `jwt.SigningKey` / `jwt.VerifyingKey` pin their algorithm and implement `std.crypto.Wipe`.
+  - `jwt.peek_header(token)` returns `UnverifiedHeader { alg, typ, cty, kid }` (distinct from verified `Header`) for `kid`-based key lookup.
+  - `jwt.Validation.new(alg, now)` / `Validation.with_algorithms(allowed, now)` takes explicit caller-supplied `now: i64` (no ambient clock), defaults fail-closed (`require_exp: true`, `leeway: 0`, `Limits.default()` with `max_token_bytes: 16384`, `max_header_bytes: 4096`, `max_payload_bytes: 16384`, `max_header_fields: 64`, `max_payload_fields: 256`, `max_audience_entries: 64`), and supports `issuer`, `audience`, `subject`, `required_typ` (strips leading `"application/"`), `require_sub`, `require_iss`, `require_aud`, `require_nbf`, `require_iat`, `require_jti`, and `reject_future_iat`.
+  - `jwt.sign_typed<T: std.Json>` and `jwt.verify_typed<T: std.Json>` handle custom claims (`scope`, `tenant_id`) cleanly; strict base64url and duplicate JSON key rejection are built in.
+- **Verified:** Native & VM tests passed (HS256 + `kid` + custom claims round-trip, `alg: none` rejection, `HS256`-vs-`EdDSA` confusion rejection).
+
+### Q2 — `std.crypto.argon2` & `std.crypto.sha256` (Gates Phase 2) — **GO**
+- **Signatures:**
+  - `std.crypto.sha256(data: [u8]) -> [u8; 32]` (plus streaming `std.crypto.Sha256` with inherent `wipe()`, `finish_into_wipe()`, and `is_wiped()` — no `impl Wipe`).
+  - `std.crypto.argon2id(password: [u8], salt: [u8], mem_kib: u32, iterations: u32, parallelism: u32, out_len: u64) -> Vec<u8> fails { Argon2Error }` (plus `argon2`, `argon2_into`, `argon2id_into`, `Argon2Params.{rfc9106_first, rfc9106_second, validate}`). Returns raw `Vec<u8>` (no built-in PHC string formatter/parser — Phase 2 `password.blood` encodes/parses PHC using stdlib helpers). Note: `argon2id` takes `[u8]` and returns plain `Vec<u8>` (which implements `Wipe` but does not auto-wipe on drop), so Phase 2 must bridge passwords via `Secret` / explicit buffer wiping.
+  - Companion stdlib helpers verified: `std.crypto.ct_eq(a: [u8], b: [u8]) -> bool`, `std.crypto.ct_eq_fixed`, `std.crypto.Secret<T>`, `std.crypto.Wipe`, `std.enc.hex_32([u8; 32]) -> str`, `std.enc.Base64.{Standard, StandardNoPad, Url, UrlNoPad}`, `std.enc.base64_str`, `std.enc.base64_decode_vec_with`.
+- **Native `--release --opt 3` OWASP benchmark (`mem_kib = 19456`, `iterations = 2`, `parallelism = 1`, `out_len = 32`, measured via `/usr/bin/time -l <binary>`):**
+  - CPU time: `0.02s user`, `0.00s sys` (`0.35s real` including macOS process startup/dyld overhead).
+  - Peak RSS: `21,807,104` bytes (~20.8 MiB); peak memory footprint `21,332,304` bytes (~20.3 MiB), matching the 19 MiB working set tightly.
+- **VM & unit tests:** SHA-256 known-answer vector (`"hello"`) and fast Argon2id (`64 KiB, t=1, p=1`) passed on both native and `--engine vm`. (OWASP `19456 KiB` was benchmarked natively only, not under the 64 MiB `--engine vm` byte cap — justifying `PasswordHasherConfig.for_tests()` for VM/unit tests.)
+- **Blood entry/bytes notes:** `main()` entry must return `()` or `u8`; `str` has no `.as_bytes()` (use `std.bytes.of_str(s).view_of()`); `std.bytes.Bytes` uses `push_byte(u8)` and `to_str()?` raises `std.Malformed`.
+
+### Q3 — `http.Cookie`, Multi-`Set-Cookie` & `http.CorsConfig.allow_credentials` (Gates Phase 1 & 2) — **GO**
+- **`http.CorsConfig`:** Already exposes `pub allow_credentials: bool` alongside `allow_origins: Vec<str>`, `allow_methods: str`, `allow_headers: str`, and `max_age_secs: Option<u64>`. When `allow_credentials` is `true`, `"*"` entries are ignored by `pkg/http`; Phase 1 still rejects empty or `"*"` `cors_origins` in all profiles at startup.
+- **Cookies:** `http.SameSite` (`Strict`, `Lax`, `None`) and `http.CookieOptions { http_only, secure, same_site, path, max_age }` already exist in `http` — Phase 2 `cookies.blood` should reuse `http.SameSite` directly instead of redefining `CookieSameSite`.
+  - `http.Cookie.format(name, value, attrs) -> Option<str>` enforces RFC 6265 chars and returns `.None` when `same_site: .None` without `secure: true`.
+  - `http.Cookie.get(header, name) -> Option<str>` parses and trims cookie headers cleanly (`http.Cookie.{sign, verify}` also exist).
+- **Multiple `Set-Cookie` headers:** `http.Response.with_header` **replaces** matching header names (ASCII case-insensitive). Use **`http.Response.with_added_header`** and **`http.ResponseHead.with_added_header`** to append multiple `Set-Cookie` lines without overwriting (infallible on `Response`, which silently ignores invalid headers; `fails { InvalidHeader }` and wipes prior headers on `ResponseHead`).
+- **Verified:** Native & VM tests passed.
+
+### Q4 — `@derive(std.Json)` Default Fields & `vein.core` VM Headroom (Gates Phase 1) — **GO**
+- **Default-field compatibility:** `@derive(std.Json)` decodes a synthetic legacy JSON struct missing newly added defaulted `Vec<T> = []` and enum `= .Inherit` fields cleanly (`{"name":"legacy"}` -> `OldRegistry { name: "legacy", schemes: [], sec: .Inherit }`). `Option<T> = .None` / `str = ""` defaults on `Principal` and actual `examples/*/registry.json` files will be exercised directly in Phase 1 `core_tests.blood`.
+- **`vein.core` `--engine vm` baseline (`main` at `0607372`):** `8 passed, 2 refused` (both `Registry validation rejects OutputObject used as input and serializes deterministically` and `Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation` already hit the 64 MiB VM byte cap `67108864`). Keep `std.json.format_pretty` and place new Phase 1 OpenAPI tests in focused `test` blocks.
+- **Verified:** Native & VM tests passed.
