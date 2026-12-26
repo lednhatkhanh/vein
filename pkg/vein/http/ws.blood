@@ -1030,7 +1030,6 @@ pub fn run_ws_session(
 
     poll_deregister_quiet(mut poller, fd)
     poll_close_quiet(mut poller)
-    closed_d.close()
 
     rt.unregister_ws_waker(session_id)
     shutdown_src.close()
@@ -1038,6 +1037,9 @@ pub fn run_ws_session(
     waker.release()
     std.sync.Channel.close_drain(move out_ch) { move _ => () }
     rt.release_ws_permit()
+    // Release the socket only after the permit is returned so clients observing
+    // TCP EOF can immediately reconnect against bounded connection caps.
+    closed_d.close()
 
     Dispatcher.on_ws_close(route_id, ctx_close, sess_close, summary)
     emit_ws_close_log(ctx_close, sess_close.route_path, summary)
