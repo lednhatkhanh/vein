@@ -32,7 +32,7 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
 
         let db_lock = std.sync.Shared.new_mutex<bool>(false)
         defer std.sync.Shared.release_mutex(move db_lock)
-        let qc = vein.http.QueryCache.new(std.crypto.SipKey.from_bytes([5u8; 16]), 64u64, 60_000_000_000u64)?
+        let qc = vein.http.QueryCache.new(std.crypto.SipKey.from_bytes([5u8; 16]), vein.config.QueryCacheConfig { max_entries: 64u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
         defer release_qc(move qc)
 
         let jwt_secret = config.Value.from_config<vein.config.NonEmptySecret>("0123456789abcdef0123456789abcdef", "JWT_SIGNING_KEY", .Default { key: "JWT_SIGNING_KEY" })?
