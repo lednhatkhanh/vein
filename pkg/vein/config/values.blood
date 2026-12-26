@@ -149,6 +149,14 @@ pub enum LogFormat {
     Auto
 }
 
+pub fn LogFormat.as_str(fmt: LogFormat) -> str {
+    match fmt {
+        .Jsonl => "jsonl",
+        .Pretty => "pretty",
+        .Auto => "auto",
+    }
+}
+
 pub fn LogFormat.parse(raw: str) -> Option<LogFormat> {
     let t = raw.trim()
     if std.text.eq_ignore_ascii_case(t, "jsonl") || std.text.eq_ignore_ascii_case(t, "json") || std.text.eq_ignore_ascii_case(t, "otel_json") {
@@ -174,12 +182,19 @@ impl config.Value for LogFormat {
 
 /// Incoming `X-Request-Id` policy setting.
 @derive(Copy, Eq, Show)
-pub enum RequestIdMode {
+pub enum RequestIdPolicy {
     TrustIncoming
     AlwaysGenerate
 }
 
-pub fn RequestIdMode.parse(raw: str) -> Option<RequestIdMode> {
+pub fn RequestIdPolicy.as_str(p: RequestIdPolicy) -> str {
+    match p {
+        .TrustIncoming => "trust_incoming",
+        .AlwaysGenerate => "always_generate",
+    }
+}
+
+pub fn RequestIdPolicy.parse(raw: str) -> Option<RequestIdPolicy> {
     let t = raw.trim()
     if std.text.eq_ignore_ascii_case(t, "trust_incoming") || std.text.eq_ignore_ascii_case(t, "trust") {
         return .Some(.TrustIncoming)
@@ -190,9 +205,9 @@ pub fn RequestIdMode.parse(raw: str) -> Option<RequestIdMode> {
     .None
 }
 
-impl config.Value for RequestIdMode {
-    fn from_config(raw: str, key: str, origin: config.Origin) -> RequestIdMode fails { config.Error } {
-        match RequestIdMode.parse(raw) {
+impl config.Value for RequestIdPolicy {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> RequestIdPolicy fails { config.Error } {
+        match RequestIdPolicy.parse(raw) {
             .Some(m) => m,
             .None => fail invalid_value_error(key, "trust_incoming|always_generate", origin),
         }
@@ -250,4 +265,17 @@ impl config.Value for NonEmptySecret {
         }
         NonEmptySecret { inner: std.Redacted.new<str>(raw.clone()) }
     }
+}
+
+/// Reads a required non-empty secret directly from process `std.sys.Env`,
+/// bypassing `.env` / TOML `config.Snapshot` and never echoing the secret value on failure.
+pub fn env_secret(name: str) -> NonEmptySecret needs { std.sys.Env } fails { vein.core.Error } {
+    let raw = match std.sys.Env.var(name) {
+        .Some(v) => v,
+        .None => fail vein.core.invalid_input("missing_secret_env", "required secret env var '$name' is not set"),
+    }
+    if raw.trim().is_empty() {
+        fail vein.core.invalid_input("empty_secret_env", "required secret env var '$name' must not be empty")
+    }
+    NonEmptySecret { inner: std.Redacted.new<str>(raw) }
 }
