@@ -607,6 +607,7 @@ pub fn export_static(
     written = written + 1u64
 
     written = written + copy_optional_file(std.path.join(static_root, "site.js"), std.path.join(static_out, "site.js"))
+    written = written + copy_optional_file(std.path.join(static_root, "dither-anim.js"), std.path.join(static_out, "dither-anim.js"))
     let logo_src = std.path.join(static_root, "logo")
     for i in 0..LOGO_FILES.len() {
         let name = LOGO_FILES[i]

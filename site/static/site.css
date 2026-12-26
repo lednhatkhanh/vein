@@ -205,9 +205,19 @@ a {
 
 .fig-stage-lanes { aspect-ratio: 400 / 320; }
 .fig-stage-query { aspect-ratio: 420 / 220; }
+.fig-stage-duplex { aspect-ratio: 200 / 110; }
 .fig-stage-traces { aspect-ratio: 360 / 390; max-width: 260px; }
 .fig-stage-core { aspect-ratio: 380 / 385; }
 .fig-stage-cli { aspect-ratio: 420 / 250; }
+
+.fig-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 1;
+}
 
 .dither-art {
     width: 100%;
@@ -220,7 +230,10 @@ a {
 
 .fig-img {
     position: absolute;
-    height: auto;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
     display: block;
 }
 
@@ -231,6 +244,7 @@ a {
     height: 100%;
     pointer-events: none;
     overflow: visible;
+    z-index: 2;
 }
 
 .fig-caption {
