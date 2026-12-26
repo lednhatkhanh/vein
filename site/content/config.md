@@ -1,18 +1,22 @@
-`vein.config` (`pkg/vein/config/`, `caps: [Env, Fs]`) layers `.env`, profile `.env.<env>`, TOML, and environment variables directly over Blood's `pkg/config`.
+`vein.config` (`pkg/vein/config/`, `caps: [Env, Fs]`) layers profile TOML and environment variables directly over Blood's `pkg/config`. Vein does not load `.env` files implicitly — export vars in your shell or via `direnv` for local development.
 
-## `.env` Example (`.env.example`)
+## Environment Variable Example
 
-```env
-VEIN_ENV=development
-VEIN_HOST=127.0.0.1
-VEIN_PORT=8080
-VEIN_LOG=info
-VEIN_CORS_ORIGINS=https://app.example
-VEIN_RETRY_AFTER_SECS=5
-VEIN_REQUEST_ID_POLICY=trust_valid
-VEIN_BAGGAGE_ALLOWLIST=tenant
-VEIN_EXPOSE_TRACEPARENT=true
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+```sh
+export VEIN_ENV=development
+export VEIN_HOST=127.0.0.1
+export VEIN_PORT=8080
+export VEIN_WORKERS=4
+export VEIN_LOG=info
+export VEIN_MAX_BODY_BYTES=1048576
+export VEIN_QUERY_CACHE_MAX_BYTES=33554432
+export VEIN_OTLP_SHUTDOWN_TIMEOUT_MS=3000
+export VEIN_CORS_ORIGINS=https://app.example
+export VEIN_RETRY_AFTER_SECS=5
+export VEIN_REQUEST_ID_POLICY=trust_valid
+export VEIN_BAGGAGE_ALLOWLIST=tenant
+export VEIN_EXPOSE_TRACEPARENT=true
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 ```
 
 ## Loading `RuntimeConfig` & Inspecting Sources
@@ -23,21 +27,17 @@ let sources = vein.config.explain_sources(cfg)
 // Prints origin (.Env / .File / .Default) without ever printing secret values!
 ```
 
-## Parsing Secrets Safely (`NonEmptySecret`)
+## Parsing Secrets Safely (`vein.config.env_secret`)
 
-Pattern directly from `examples/tasks-api/main.blood`:
+Pattern directly from `examples/auth-api/main.blood`:
 
 ```blood
-let proxy_secret: Option<vein.config.NonEmptySecret> = match std.sys.Env.var("VEIN_PROXY_SECRET") {
-    .Some(raw) if !raw.trim().is_empty() => match try config.Value.from_config<vein.config.NonEmptySecret>(
-        raw,
-        "VEIN_PROXY_SECRET",
-        .Env { name: "VEIN_PROXY_SECRET" },
-    ) {
-        .Ok(s) => .Some(s),
-        .Err(_) => return 2u8,
+let jwt_secret = match try vein.config.env_secret("JWT_SIGNING_KEY") {
+    .Ok(s) => s,
+    .Err(e) => {
+        std.sys.Stdio.eprintln("auth-api: ${e.message()}")
+        return 2u8
     },
-    _ => .None,
 }
 ```
 
@@ -48,14 +48,14 @@ let runtime_cfg = vein.config.load_runtime_config()?
 let serve_cfg = vein.http.ServeConfig.from_runtime(runtime_cfg)
 ```
 
-`ServiceRuntime` invokes this automatically, forwarding `VEIN_HOST`, `VEIN_UNIX_SOCKET`, `VEIN_CORS_ORIGINS`, `VEIN_RETRY_AFTER_SECS`, `VEIN_REQUEST_ID_POLICY`, `VEIN_BAGGAGE_ALLOWLIST`, `VEIN_EXPOSE_TRACEPARENT`, `VEIN_LOG`/`BLOOD_LOG`, and `OTEL_EXPORTER_OTLP_ENDPOINT`.
+`ServiceRuntime` invokes this automatically, forwarding `VEIN_HOST`, `VEIN_UNIX_SOCKET`, `VEIN_WORKERS`, `VEIN_MAX_BODY_BYTES`, `VEIN_QUERY_CACHE_MAX_BYTES`, `VEIN_OTLP_SHUTDOWN_TIMEOUT_MS`, `VEIN_CORS_ORIGINS`, `VEIN_RETRY_AFTER_SECS`, `VEIN_REQUEST_ID_POLICY`, `VEIN_BAGGAGE_ALLOWLIST`, `VEIN_EXPOSE_TRACEPARENT`, `VEIN_LOG`/`BLOOD_LOG`, and explicit `enable_otlp` gating.
 
 ## Built-In Value Decoders
 
 | Decoder | Example | Guarantee |
 |---|---|---|
-| `NonEmptySecret` | `VEIN_PROXY_SECRET` | Wraps `std.Redacted<str>`; rejects blank values |
+| `NonEmptySecret` | `vein.config.env_secret("VEIN_PROXY_SECRET")` | Wraps `std.Redacted<str>`; rejects blank values |
 | `DurationMs` | `drain_ms=5000` | Bounded millisecond integer |
-| `ByteSize` | `max_bytes=1048576` | Parsed byte limit |
+| `ByteSize` | `VEIN_QUERY_CACHE_MAX_BYTES=33554432` | Parsed byte limit |
 | `CommaList` | `tenant,region` | Trimmed allowlist |
 | `SampleRatio` | `0.1` | Clamped/validated in `[0.0, 1.0]` |

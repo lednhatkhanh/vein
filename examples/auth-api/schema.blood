@@ -72,6 +72,21 @@ pub fn auth_registry() -> vein.core.Registry {
         security: .Public,
     })
     reg.add_op(vein.core.OpDef {
+        name: "login_form",
+        kind: .Mutation,
+        doc: "Browser HTML form login returning 303 redirect with opaque session cookie",
+        input_type: .Some("CredentialsInput"),
+        output_type: "LoginOutput",
+        http: .Some(vein.core.HttpBinding {
+            method: "POST",
+            path: "/login/form",
+            lane: .Worker,
+            accepted_media_types: ["application/x-www-form-urlencoded"],
+            success_status: 303u16,
+        }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
         name: "logout",
         kind: .Mutation,
         doc: "Revoke active cookie session and clear session cookie (CSRF-protected bodyless POST)",

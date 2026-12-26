@@ -56,11 +56,13 @@ Sample redacted flat JSONL `AccessRecord` (`<= 14 KiB`, ECMA-48 CSI/OSC/C1/`U+20
 {"lvl":"INFO","method":"QUERY","route":"/search","status":200,"duration_ms":18.4,"lane":"worker","request_id":"req_01j8f9c2","trace_id":"4bf92f3577b34da6","authorization":"[REDACTED]","query_cache":"hit"}
 ```
 
-## 4. Production CSPRNG Tracer (`Tracer.BatchWithProbes`)
+## 4. Production CSPRNG Tracer & Opt-In OTLP (`Tracer.Batch`)
 
 ```blood
 // Always use CSPRNG IDs in production (Tracer.seeded is test-only; flagged by vein doctor --strict).
-let tracer_state = vein.trace.new_prod_tracer_state(export_cfg)?
+let tracer_state = vein.trace.new_prod_tracer_state()?
 ```
 
-`ServiceRuntime` pumps `AsyncDrain` continuously and calls `flush_traces_and_logs` on shutdown so OTLP spans flush first and async logs flush second.
+OTLP export is **explicitly opt-in** (`ADR-024`):
+- Default `svc.serve()` compiles without `http.Client.Host`, allocates no `SharedBatchProcessor`, spawns no OTLP background task, and warns if ambient `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+- Set `enable_otlp: true` in `ServiceOptions` and call `svc.serve_with_otlp()` to export spans. On shutdown, Stage 5a runs bounded `flush_traces_bounded` (`VEIN_OTLP_SHUTDOWN_TIMEOUT_MS`) while `AsyncDrain` is still live, then Stage 5b flushes and joins `AsyncDrain`.

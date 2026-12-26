@@ -1,8 +1,8 @@
 # Vein
 
-**Agent-first, human-ergonomic** backend framework for **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30`) with explicit capability ceilings, RFC 10008 HTTP `QUERY`, first-class Server-Sent Events & RFC 6455 WebSockets, OpenAPI `3.2.0`, CRI-safe structured logging, W3C/OTLP tracing, and built-in 5-stage graceful shutdown.
+**Agent-first, human-ergonomic** backend framework for **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30`) with explicit capability ceilings, RFC 10008 HTTP `QUERY`, first-class Server-Sent Events & RFC 6455 WebSockets, OpenAPI `3.2.0`, CRI-safe structured logging, W3C tracing with opt-in OTLP, and built-in 5-stage graceful shutdown.
 
-**Status:** `v0.1.0` Ready · MIT License · terminate TLS & edge JWT externally (Caddy, Envoy `v1.40+`, nginx).
+**Status:** `v0.2.0` (Unreleased) · MIT License · terminate TLS & edge JWT externally (Caddy, Envoy `v1.40+`, nginx).
 
 ## Navigation
 
@@ -11,7 +11,7 @@
 - [Security Boundary & `ProxyAuth`](/docs/security) · [Observability](/docs/observability) · [Performance & Benchmarks](/benchmarks)
 - [Guides](/guides) · [Packages](/packages) · [Raw Markdown](/index.md) · [`/llms.txt`](/llms.txt) · [`/llms-full.txt`](/llms-full.txt)
 
-## Performance Snapshot (`v0.1.0`)
+## Performance Snapshot (`v0.1.0` baseline)
 
 Apple M5 Pro (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `VEIN_LOG=error`, zero safety shortcuts disabled):
 

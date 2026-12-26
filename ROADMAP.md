@@ -2,7 +2,7 @@
 
 > **Strategic Roadmap & Milestone Index:** Authoritative high-level roadmap and completed `v0.1.0` archive. **Post-`v0.1.0` live task tracking lives in [GitHub Issues](https://github.com/lednhatkhanh/vein/issues) and [Milestones](https://github.com/lednhatkhanh/vein/milestones)** (see [.agents/workflow.md](./.agents/workflow.md)). Do not create shadow `TODO.md` files.
 >
-> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-023`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
+> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-024`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
 
 ## Current Status
 
@@ -11,7 +11,8 @@
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
 | **Latest Release** | **`v0.1.0`** — published ([GitHub Release](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
 | **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `Backlog — Future Tracks`) |
-| **Next Milestone** | **`v0.1.1 — Docs Polish & Post-Launch`** ([`#1`](https://github.com/lednhatkhanh/vein/issues/1), auth [`#17`](https://github.com/lednhatkhanh/vein/issues/17)–[`#19`](https://github.com/lednhatkhanh/vein/issues/19)), then **`v0.2.0 — Peer Protocols`** ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)) |
+| **Active Milestone** | **`v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`** ([`#25`](https://github.com/lednhatkhanh/vein/issues/25)–[`#29`](https://github.com/lednhatkhanh/vein/issues/29), [`docs/designs/vein-v020-boundary.md`](./docs/designs/vein-v020-boundary.md)) |
+| **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — enforced in GitHub Actions CI on every PR to `main` |
 
 **Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
@@ -57,9 +58,9 @@ flowchart LR
 | **Phase 3** | **M3.4** | **Done** | `4/4` | **Agent-first ergonomics & simplification (`ADR-018`, `ADR-019`):** pruned `v0.2+` dead seams/duplicates, OpenAPI `{param}` & `RouteSpec.from_op`, zero-closure `ServiceRuntime` (`.env`/`AsyncDrain`/OTLP), all-4-hook `ProxyAuth`, typed handler/test helpers & standalone `.Git` packaging | M3.3 | `67/67` tests, `0` dead, `.env`/`AsyncDrain`/OTLP e2e, all-hook auth/helper tests, zero-FP `doctor` & out-of-repo `vein new` pass |
 | **Phase 3** | **M3.5** | **Done** | `4/4` | **`v0.1.0` Release Gate (`ADR-018`, `ADR-019`):** adversarial security suite, right-sized 2×3 benchmarks (Go `net/http` + Rust Axum), authenticated `pkg/sql` CRUD example (`tasks-api`) & release hygiene | M3.4 | Security/ASan/UBSan/fuzz suite, reproducible 2×3 benchmarks (`docs/benchmarks.md`), all 3 examples, `LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`--version`, out-of-repo `vein new` & `./scripts/check.sh` pass |
 | **Phase 3** | **M3.6** | **Shipped (`v0.1.0`); Polish in `v0.1.1`** | `2/3` | Static-first pure-Blood docs & benchmarks site (`site/`), `--export-static --base-path`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-022`, superseding `ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` polish tracked in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
-| **Phase 4** | **M4.1** | Tracked (`v0.2.0`) | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | M3.6 | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`needs-spec`) |
-| **Phase 4** | **M4.2** | Tracked (`v0.2.0`) | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws` (over Phase 3 SSE/WS), `std.meta` | M3.6 | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`needs-spec` / `blocked`) |
-| **Later** | **Redis** | Backlog | — | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | M3.6 | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (separate roadmap & plan) |
+| **Phase 4** | **M4.1** | Backlog | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | `v0.2.0` | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`Backlog — Future Tracks`, `needs-spec`) |
+| **Phase 4** | **M4.2** | Backlog | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws`, `std.meta` | `v0.2.0` | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`Backlog — Future Tracks`, `needs-spec` / `blocked`) |
+| **Later** | **Redis** | Backlog | — | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | `v0.2.0` | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`) |
 
 ---
 

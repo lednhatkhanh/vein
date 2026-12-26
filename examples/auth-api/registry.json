@@ -395,6 +395,35 @@
       "security": "Public"
     },
     {
+      "name": "login_form",
+      "kind": "Mutation",
+      "doc": "Browser HTML form login returning 303 redirect with opaque session cookie",
+      "deprecated": null,
+      "input_type": "CredentialsInput",
+      "output_type": "LoginOutput",
+      "idempotent": false,
+      "http": {
+        "method": "POST",
+        "path": "/login/form",
+        "lane": "Worker",
+        "max_body": null,
+        "accepted_media_types": [
+          "application/x-www-form-urlencoded"
+        ],
+        "produced_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "path_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 303,
+        "deprecation_at": null
+      },
+      "security": "Public"
+    },
+    {
       "name": "logout",
       "kind": "Mutation",
       "doc": "Revoke active cookie session and clear session cookie (CSRF-protected bodyless POST)",

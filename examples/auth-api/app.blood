@@ -5,6 +5,7 @@ pub const ROUTE_LOGIN: u32 = 11u32
 pub const ROUTE_LOGOUT: u32 = 12u32
 pub const ROUTE_ME: u32 = 13u32
 pub const ROUTE_SEARCH_ITEMS: u32 = 14u32
+pub const ROUTE_LOGIN_FORM: u32 = 15u32
 
 pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
     id: ROUTE_SEARCH_ITEMS,
@@ -22,17 +23,18 @@ pub fn auth_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
     vein.http.routes_from_registry(auth_registry(), [
         vein.http.RouteEntry { op_name: "register", id: ROUTE_REGISTER },
         vein.http.RouteEntry { op_name: "login", id: ROUTE_LOGIN },
+        vein.http.RouteEntry { op_name: "login_form", id: ROUTE_LOGIN_FORM, csrf_mode: .RequireBrowserOrigin },
         vein.http.RouteEntry { op_name: "logout", id: ROUTE_LOGOUT },
         vein.http.RouteEntry { op_name: "me", id: ROUTE_ME },
         vein.http.RouteEntry { op_name: "search_items", id: ROUTE_SEARCH_ITEMS },
     ])?
 }
 
-priv fn validate_credentials(input: CredentialsInput) fails { vein.core.Error } {
+priv fn validate_credentials(email: str, password: str) fails { vein.core.Error } {
     let v = vein.core.Violations.new()
-    v.require_non_empty("$.email", input.email)
-    v.require_non_empty("$.password", input.password)
-    v.require_max_len("$.email", input.email, 254u64)
+    v.require_non_empty("$.email", email)
+    v.require_non_empty("$.password", password)
+    v.require_max_len("$.email", email, 254u64)
     v.finish("invalid_credentials", "email and password are required")?
 }
 
@@ -43,14 +45,49 @@ priv fn make_user_id() -> str needs { std.sys.Random } fails { vein.core.Error }
     "usr_${std.enc.base64_str(buf.view_of(), .UrlNoPad)}"
 }
 
+priv fn verify_and_mint_session(
+    hasher: vein.auth.PasswordHasher,
+    session_cfg: vein.auth.SessionConfig,
+    ctx: vein.core.Context,
+    raw_email: str,
+    password: str,
+) -> (UserRow, str, str) needs { UserStore, vein.trace.Tracer, std.Log, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
+    validate_credentials(raw_email, password)?
+    let email = raw_email.trim().lower()
+    let user_opt = UserStore.find_by_email(email)?
+    let (user_opt_out, stored_phc): (Option<UserRow>, Option<str>) = match user_opt {
+        .Some(u) => (.Some(u.clone()), .Some(u.password_hash)),
+        .None => (.None, .None),
+    }
+    let ok = vein.auth.verify_optional(hasher, ctx, password, stored_phc)?
+    let user = match (ok, user_opt_out) {
+        (true, .Some(u)) => u,
+        _ => fail vein.core.unauthenticated("invalid email or password"),
+    }
+    let scopes: Vec<str> = ["items:read"]
+    let tok = vein.auth.mint_session_token()?
+    let sref = tok.session_ref.clone()
+    let thash = tok.token_hash_hex.clone()
+    let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
+    match try UserStore.insert_session(sref, thash, user.id, scopes, user.tenant_id, now_secs) {
+        .Ok(()) => (),
+        .Err(e) => {
+            tok.release()
+            fail e
+        },
+    }
+    let raw_tok = tok.into_raw()
+    let set_cookie = session_cfg.cookie.format_set_cookie(raw_tok)?
+    (user, sref, set_cookie)
+}
+
 /// Example-owned dispatcher for `auth-api` wired behind `vein.http.AuthLayer`.
 pub layer AuthApiDispatcher(
     query_cache: vein.http.QueryCache,
     hasher: vein.auth.PasswordHasher,
-    dummy_phc: str,
     jwt_cfg: vein.auth.JwtConfig,
     session_cfg: vein.auth.SessionConfig,
-): vein.http.Dispatcher needs { UserStore, vein.auth.SessionStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.sys.Clock, std.sys.Random } {
+): vein.http.Dispatcher needs { UserStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.Log, std.sys.Clock, std.sys.Random } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         auth_routes()?
     }
@@ -68,7 +105,7 @@ pub layer AuthApiDispatcher(
         match eff_id {
             ROUTE_REGISTER => {
                 let input = vein.http.decode_json<CredentialsInput>(req)?
-                validate_credentials(input)?
+                validate_credentials(input.email, input.password)?
                 let email = input.email.trim().lower()
                 let pw_hash = vein.auth.hash_password(hasher, input.password)?
                 let id = make_user_id()?
@@ -77,31 +114,10 @@ pub layer AuthApiDispatcher(
                 http.Response.json<UserOutput>(201u16, UserOutput { id: created.id, email: created.email, tenant_id: created.tenant_id })
             },
             ROUTE_LOGIN => {
-                // Mitigate login CSRF explicitly on this .Public cookie-setting route.
-                match vein.http.check_cookie_csrf(req, session_cfg.csrf, .Auto) {
-                    .Some(_) => fail vein.core.forbidden("cross-site request rejected"),
-                    .None => (),
-                }
+                // Pre-.Public CSRF is enforced by AuthLayer via default csrf_mode: .Auto.
                 let input = vein.http.decode_json<CredentialsInput>(req)?
-                validate_credentials(input)?
-                let email = input.email.trim().lower()
-                let user_opt = UserStore.find_by_email(email)?
-                let user = match user_opt {
-                    .Some(u) => {
-                        let ok = vein.auth.verify_password(hasher, input.password, u.password_hash)?
-                        if !ok {
-                            fail vein.core.unauthenticated("invalid email or password")
-                        }
-                        u
-                    },
-                    .None => {
-                        // Spend comparable CPU on unknown emails to reduce timing side channels.
-                        let _ = vein.auth.verify_password(hasher, input.password, dummy_phc)?
-                        fail vein.core.unauthenticated("invalid email or password")
-                    },
-                }
+                let (user, sref, set_cookie) = verify_and_mint_session(hasher, session_cfg, ctx, input.email, input.password)?
                 let scopes: Vec<str> = ["items:read"]
-                let created = vein.auth.create_session(session_cfg, user.id, scopes, user.tenant_id)?
                 let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
                 let token = vein.auth.sign_jwt(jwt_cfg, vein.auth.JwtClaims {
                     sub: user.id.clone(),
@@ -111,16 +127,23 @@ pub layer AuthApiDispatcher(
                 })?
                 http.Response.json<LoginOutput>(200u16, LoginOutput {
                     access_token: token,
-                    session_ref: created.session_ref,
+                    session_ref: sref,
                     subject: user.id,
-                }).with_added_header("Set-Cookie", created.set_cookie)
+                }).with_added_header("Set-Cookie", set_cookie)
+            },
+            ROUTE_LOGIN_FORM => {
+                // Pre-.Public CSRF is enforced by AuthLayer via csrf_mode: .RequireBrowserOrigin.
+                let form = vein.http.decode_form<CredentialsForm>(req)?
+                let (_user, _sref, set_cookie) = verify_and_mint_session(hasher, session_cfg, ctx, form.email, form.password)?
+                vein.http.redirect(303u16, "/")?.with_added_header("Set-Cookie", set_cookie)
             },
             ROUTE_LOGOUT => {
                 let p = vein.http.require_principal(ctx)?
-                let clear_cookie = match p.session_ref {
-                    .Some(sref) => vein.auth.revoke_session(session_cfg, sref)?,
-                    .None => session_cfg.cookie.format_clear_cookie()?,
+                match p.session_ref {
+                    .Some(sref) => UserStore.delete_session_by_ref(sref)?,
+                    .None => (),
                 }
+                let clear_cookie = session_cfg.cookie.format_clear_cookie()?
                 http.Response.json<LogoutOutput>(200u16, LogoutOutput { logged_out: true })
                     .with_added_header("Set-Cookie", clear_cookie)
             },
