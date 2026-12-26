@@ -89,6 +89,23 @@ match eff_id {
 
 ## Header & Status Matrix
 
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Vein as vein.http (CompiledRoutes)
+    participant Cache as QueryCache (scope_key)
+    Client->>Vein: OPTIONS /notes/search
+    Vein-->>Client: 204 Allow + Accept-Query: application/json
+    Client->>Vein: QUERY /notes/search {"q":"architecture"}
+    Vein->>Cache: lookup(scope_key, canonical_json)
+    Cache-->>Vein: miss -> execute handler
+    Vein-->>Client: 200 Cache-Control: private + ETag
+    Client->>Vein: QUERY /notes/search (If-None-Match)
+    Vein-->>Client: 304 Not Modified
+    Client->>Vein: POST /notes/search (compat_post_fallback)
+    Vein-->>Client: 200 Deprecation: @1767225600 + Sunset
+```
+
 | Status | Condition | Key Response Headers |
 |---|---|---|
 | `400` | Missing or malformed `Content-Type` (no sniffing) | `Content-Type: application/problem+json` |
@@ -98,6 +115,36 @@ match eff_id {
 | `304` | Weak or list `If-None-Match` ETag match | `ETag`, `Vary: Accept`, `Cache-Control: private` |
 | `200` | Successful query (`scope_key`-isolated `QueryCache`) | `Cache-Control: private`, `Vary: Accept`, `ETag`, `X-Request-Id` |
 | `200` (`POST`) | Opt-in `compat_post_fallback` via `classify_route_id` | `Deprecation: @<epoch>` (RFC 9745), `Sunset` (RFC 8594) |
+
+## Try It Locally (`examples/notes-api`)
+
+Run `blood run examples/notes-api` (default `http://127.0.0.1:8080`), then run:
+
+```sh
+# 1. Seed a note
+curl -i -X POST http://127.0.0.1:8080/notes \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Vein architecture","body":"RFC 10008 QUERY over HTTP/1.1"}'
+
+# 2. Discover QUERY media types
+curl -i -X OPTIONS http://127.0.0.1:8080/notes/search
+
+# 3. Execute native RFC 10008 QUERY (copy the returned ETag for step 4)
+curl -i -X QUERY http://127.0.0.1:8080/notes/search \
+  -H 'Content-Type: application/json' \
+  -d '{"q":"architecture"}'
+
+# 4. Revalidate with If-None-Match -> 304 Not Modified
+curl -i -X QUERY http://127.0.0.1:8080/notes/search \
+  -H 'Content-Type: application/json' \
+  -H 'If-None-Match: "<etag-from-step-3>"' \
+  -d '{"q":"architecture"}'
+
+# 5. Opt-in legacy POST fallback -> Deprecation: @1767225600 + Sunset
+curl -i -X POST http://127.0.0.1:8080/notes/search \
+  -H 'Content-Type: application/json' \
+  -d '{"q":"architecture"}'
+```
 
 ## Wire Example
 

@@ -115,7 +115,7 @@ Three end-to-end applications plus the dogfooded **`site/`** (`vein-docs`) docum
 | [`examples/notes-api`](./examples/notes-api) | HTTP + RFC 10008 `QUERY` + `QueryCache` + trace chain | `blood build --dev examples/notes-api -o /tmp/notes-api && /tmp/notes-api` |
 | [`examples/realtime-chat`](./examples/realtime-chat) | SSE (`GET` + `QUERY`) + WebSocket `WsHub` + `SIGTERM` `1001` drain | `blood build --dev examples/realtime-chat -o /tmp/realtime-chat && /tmp/realtime-chat` |
 | [`examples/tasks-api`](./examples/tasks-api) | Authenticated `pkg/sql` (`sql.sqlite`) CRUD + `ProxyAuth` + scopes + OpenAPI `{id}` | `blood build --dev examples/tasks-api -o /tmp/tasks-api && TASKS_DB_PATH=/tmp/tasks.db /tmp/tasks-api` |
-| [`site/`](./site) (`vein-docs`) | Pure-Blood Vein + htmx docs & benchmarks site (`--export-static`, `/llms.txt`, `/llms-full.txt`) | `blood build --dev site -o /tmp/vein-docs && /tmp/vein-docs --export-static /tmp/vein-dist` |
+| [`site/`](./site) (`vein-docs`) | Static-first pure-Blood docs & benchmarks site (`--export-static`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt`) | `blood build --dev site -o /tmp/vein-docs && /tmp/vein-docs --export-static /tmp/vein-dist` |
 
 Pass `--export-openapi` to any example binary to emit canonical OpenAPI `3.2.0` JSON.
 
@@ -143,7 +143,7 @@ Unaudited Blood crypto/TLS packages (`pkg/tls*`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`
 | `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `CompiledRoutes`, `ServiceRuntime`, `ServerLifecycle`, `ProxyAuth`, RFC 10008 `QUERY` + `QueryCache`, SSE & RFC 6455 WS |
 | `vein.test` | `pkg/vein/test/` | full (`test_deps` only) | `Harness`, `with_app` (both lanes), `{post,put,patch,query}_json_of<T>`, `expect_json<T>`, `with_live_tcp`/`unix`, SSE/WS clients |
 | `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | Agent-first CLI (`deps: [vein.core]`) |
-| `vein-docs` | `site/` | full app ceiling | Dogfooded Vein + htmx documentation & benchmarks site (`ADR-020`, `md`/`html` outside `pkg/vein/*`) |
+| `vein-docs` | `site/` | full app ceiling | Static-first pure-Blood documentation & benchmarks site (`ADR-022`, `md`/`html`/`syntax`/`mermaid`/`color` outside `pkg/vein/*`) |
 
 </details>
 
@@ -180,7 +180,7 @@ Tracked canonically in [ROADMAP.md](./ROADMAP.md):
 
 | For Humans | For Coding Agents | Deep Dives |
 |---|---|---|
-| [ROADMAP.md](./ROADMAP.md) — Official tracker | [AGENTS.md](./AGENTS.md) — Rules & work-loop | [docs/DECISIONS.md](./docs/DECISIONS.md) — `ADR-001`–`ADR-020` |
+| [ROADMAP.md](./ROADMAP.md) — Official tracker | [AGENTS.md](./AGENTS.md) — Rules & work-loop | [docs/DECISIONS.md](./docs/DECISIONS.md) — `ADR-001`–`ADR-022` |
 | [PLAN.md](./PLAN.md) — Architecture & risks | [skills/vein/SKILL.md](./skills/vein/SKILL.md) — Cheat sheet | [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 principles & checklist |
 | [docs/benchmarks.md](./docs/benchmarks.md) — 2×3 benchmarks | [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Contributor runbook | [docs/spike-notes.md](./docs/spike-notes.md) — Blood `v0.0.23` mechanics |
 | [SECURITY.md](./SECURITY.md) · [CHANGELOG.md](./CHANGELOG.md) | `blood map --sig 'vein.*'` | [LICENSE](./LICENSE) (MIT) |

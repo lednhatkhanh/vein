@@ -4,7 +4,7 @@ Focused, task-oriented guides for **Vein `v0.1.0`** on **Blood `v0.0.23`**. Ever
 
 - [Quickstart](/docs/quickstart) — scaffold with `vein new`, wire `ServiceRuntime`, run `./scripts/check.sh`.
 - [Agent Setup & `SKILL.md`](/docs/agent-setup) — `blood map --sig 'vein.*'`, `/llms.txt`, `/llms-full.txt`, agent work-loop.
-- [Architecture](/docs/architecture) — 6-package DAG, capability ceilings, `ADR-001`–`ADR-020`.
+- [Architecture](/docs/architecture) — 6-package DAG, capability ceilings, `ADR-001`–`ADR-022`.
 
 ## Core, Config & Runtime
 

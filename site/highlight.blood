@@ -331,7 +331,7 @@ priv fn highlight_by_lang(lang: str, code: str) -> str {
     out.to_str() ?? code.clone()
 }
 
-priv fn unescape_html_entities(src: str) -> str {
+pub fn unescape_html_entities(src: str) -> str {
     let bv = std.bytes.of_str(src)
     let bytes = bv.view_of()
     let out = std.bytes.Bytes.with_capacity(bytes.len())
@@ -438,9 +438,19 @@ pub fn highlight_markdown_html(raw_html: str) -> str {
                     },
                     .Some(code_end) => {
                         let decoded = unescape_html_entities(raw_html[code_start..code_end].clone())
-                        let highlighted = highlight_by_lang(lang, decoded)
                         let cid = "code-blk-$blk_idx"
                         blk_idx = blk_idx + 1u64
+                        if lang == "mermaid" {
+                            match render_mermaid_svg(decoded) {
+                                .Some(svg) => {
+                                    out.push_str("<figure class=\"mermaid-diagram\"><div class=\"mermaid-scroll\">$svg</div></figure>")
+                                    pos = code_end + close_code.len()
+                                    continue
+                                },
+                                .None => (),
+                            }
+                        }
+                        let highlighted = highlight_by_lang(lang, decoded)
                         out.push_str("<div class=\"prose-code-wrap\"><div class=\"prose-code-bar\"><span class=\"prose-code-lang\">$lang</span><button type=\"button\" class=\"copy-btn\" data-copy=\"$cid\">copy</button></div><pre><code$attr_slice id=\"$cid\">$highlighted</code></pre></div>")
                         pos = code_end + close_code.len()
                     },

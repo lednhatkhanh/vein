@@ -11,7 +11,7 @@ Complete package inventory and explicit capability ceilings for **Vein `v0.1.0`*
 | `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `CompiledRoutes`, `ServiceRuntime`, `ServerLifecycle`, `ProxyAuth`, RFC 10008 `QUERY` + `QueryCache`, SSE & WS |
 | `vein.test` | `pkg/vein/test/` | full (`test_deps` only) | `Harness`, `with_app`, typed JSON helpers, loopback SSE/WS clients |
 | `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | Agent-first CLI (`deps: [vein.core]`) |
-| `vein-docs` | `site/` | full app ceiling | Pure-Blood Vein + htmx docs & benchmarks site (`ADR-020`) |
+| `vein-docs` | `site/` | full app ceiling | Static-first pure-Blood docs & benchmarks site (`md`, `html`, `syntax`, `mermaid`, `color`, `ADR-022`) |
 
 ## Reference Applications (`examples/`)
 

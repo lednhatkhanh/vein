@@ -1270,7 +1270,9 @@ a {
     line-height: 1.2;
 }
 
+#doc-top,
 .prose h2 {
+    scroll-margin-top: 76px;
     font-size: 20px;
     font-weight: 600;
     margin: 32px 0 12px;
@@ -1705,6 +1707,42 @@ a {
     background: var(--surface-elevated);
 }
 
+.search-result-item.active {
+    background: var(--surface-elevated);
+    border-left: 2px solid var(--crimson);
+}
+
+.search-result-item:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+
+.mermaid-diagram {
+    margin: 20px 0;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+}
+
+.mermaid-scroll {
+    overflow-x: auto;
+    padding: 16px;
+}
+
+.mermaid-diagram svg {
+    display: block;
+    max-width: none;
+    height: auto;
+    margin: 0 auto;
+}
+
+.mermaid-diagram svg text {
+    font-family: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+.mermaid-diagram svg text[font-family="monospace"] {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+}
+
 .search-result-title {
     font-weight: 600;
     font-size: 14px;
@@ -1818,6 +1856,7 @@ a {
     }
     .docs-main {
         padding: 24px 20px 44px;
+        min-width: 0;
     }
 }
 
@@ -1866,6 +1905,16 @@ a {
     .bar-row {
         grid-template-columns: 78px minmax(0, 1fr) 64px;
         font-size: 11px;
+    }
+    .mermaid-scroll {
+        padding: 12px;
+    }
+    .prose pre {
+        font-size: 11.5px;
+        padding: 12px;
+    }
+    .search-result-item {
+        padding: 10px 12px;
     }
 }
 

@@ -24,11 +24,16 @@ jobs:
       - name: Setup Blood toolchain
         uses: ./.github/actions/setup-blood
 
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
       - name: Build and export static Vein docs site
         shell: bash
+        env:
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: |
           set -euo pipefail
-          BASE_PATH="/${GITHUB_REPOSITORY#*/}"
           blood build --dev site -o /tmp/vein-docs
           /tmp/vein-docs --export-static ./dist --base-path "$BASE_PATH"
           test -s ./dist/index.html
@@ -38,9 +43,6 @@ jobs:
           test -s ./dist/llms-full.txt
           test -s ./dist/404.html
           test -f ./dist/.nojekyll
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

@@ -30,21 +30,21 @@ pub fn docs_routes() -> Vec<vein.http.RouteSpec> {
     routes.push(vein.http.RouteSpec { id: ROUTE_DOC_PAGE, method: .Get, path: "/docs/{slug}", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_page" })
     routes.push(vein.http.RouteSpec { id: ROUTE_LLMS_TXT, method: .Get, path: "/llms.txt", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/plain"], op_name: "docs_llms_txt" })
     routes.push(vein.http.RouteSpec { id: ROUTE_LLMS_FULL_TXT, method: .Get, path: "/llms-full.txt", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/plain"], op_name: "docs_llms_full_txt" })
-    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_FILE, method: .Get, path: "/static/{file}", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/css", "application/javascript"], op_name: "docs_static_file" })
-    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_LOGO, method: .Get, path: "/static/logo/{file}", lane: .Inline, body_plan: .Discard, produced_media_types: ["image/svg+xml"], op_name: "docs_static_logo" })
-    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_ILLUST, method: .Get, path: "/static/illustrations/{file}", lane: .Inline, body_plan: .Discard, produced_media_types: ["image/png"], op_name: "docs_static_illust" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_FILE, method: .Get, path: "/static/{file}", lane: .Worker, body_plan: .Discard, produced_media_types: ["text/css", "application/javascript"], op_name: "docs_static_file" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_LOGO, method: .Get, path: "/static/logo/{file}", lane: .Worker, body_plan: .Discard, produced_media_types: ["image/svg+xml"], op_name: "docs_static_logo" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_ILLUST, method: .Get, path: "/static/illustrations/{file}", lane: .Worker, body_plan: .Discard, produced_media_types: ["image/png"], op_name: "docs_static_illust" })
     routes
 }
 
 priv fn markdown_response(move markdown: str) -> http.Response {
     http.Response.text(200u16, move markdown)
         .with_content_type("text/markdown; charset=utf-8")
-        .with_header("Vary", "Accept, HX-Request")
+        .with_header("Vary", "Accept")
 }
 
 priv fn html_response(move doc: html.Html) -> http.Response {
     http.Response.html(200u16, move doc)
-        .with_header("Vary", "Accept, HX-Request")
+        .with_header("Vary", "Accept")
 }
 
 priv fn serve_static_asset(static_root: str, sub: str, req: http.Request) -> http.Response needs { std.sys.Fs } fails { vein.core.Error } {
@@ -58,7 +58,7 @@ priv fn serve_static_asset(static_root: str, sub: str, req: http.Request) -> htt
     )
 }
 
-pub layer DocsDispatcher(content_root: str, static_root: str): vein.http.Dispatcher needs { vein.http.ServerLifecycle, std.sys.Fs } {
+pub layer DocsDispatcher(snapshot: SiteSnapshot, static_root: str): vein.http.Dispatcher needs { vein.http.ServerLifecycle, std.sys.Fs } {
     fn routes() -> Vec<vein.http.RouteSpec> {
         docs_routes()
     }
@@ -69,82 +69,64 @@ pub layer DocsDispatcher(content_root: str, static_root: str): vein.http.Dispatc
         }
         match route_id {
             ROUTE_HOME => {
-                let pages = load_pages(content_root)
-                let home = find_page(pages.view_of(), "index") ?? pages[0].clone()
+                let home = find_rendered(snapshot, "index") ?? snapshot.pages[0].clone()
                 if wants_markdown(req) {
-                    markdown_response(home.markdown.clone())
-                } else if is_htmx_request(req) {
-                    html_response(render_fragment(home))
+                    markdown_response(home.page.markdown.clone())
                 } else {
-                    html_response(render_home_page(pages.view_of()))
+                    html_response(html.Html.raw_trusted(snapshot.home_html.clone()))
                 }
             },
             ROUTE_HOME_MD => {
-                let pages = load_pages(content_root)
-                let home = find_page(pages.view_of(), "index") ?? pages[0].clone()
-                http.Response.text(200u16, home.markdown.clone())
+                let home = find_rendered(snapshot, "index") ?? snapshot.pages[0].clone()
+                http.Response.text(200u16, home.page.markdown.clone())
                     .with_content_type("text/markdown; charset=utf-8")
             },
             ROUTE_BENCHMARKS => {
-                let pages = load_pages(content_root)
-                let page = find_page(pages.view_of(), "benchmarks") ?? pages[0].clone()
+                let page = find_rendered(snapshot, "benchmarks") ?? snapshot.pages[0].clone()
                 if wants_markdown(req) {
-                    markdown_response(page.markdown.clone())
-                } else if is_htmx_request(req) {
-                    html_response(render_fragment(page))
+                    markdown_response(page.page.markdown.clone())
                 } else {
-                    html_response(render_benchmarks_page(pages.view_of()))
+                    html_response(html.Html.raw_trusted(snapshot.benchmarks_html.clone()))
                 }
             },
             ROUTE_BENCHMARKS_MD => {
-                let pages = load_pages(content_root)
-                let page = find_page(pages.view_of(), "benchmarks") ?? pages[0].clone()
-                http.Response.text(200u16, page.markdown.clone())
+                let page = find_rendered(snapshot, "benchmarks") ?? snapshot.pages[0].clone()
+                http.Response.text(200u16, page.page.markdown.clone())
                     .with_content_type("text/markdown; charset=utf-8")
             },
             ROUTE_GUIDES => {
-                let pages = load_pages(content_root)
-                let page = find_page(pages.view_of(), "guides") ?? pages[0].clone()
+                let rendered = find_rendered(snapshot, "guides") ?? snapshot.pages[0].clone()
                 if wants_markdown(req) {
-                    markdown_response(page.markdown.clone())
-                } else if is_htmx_request(req) {
-                    html_response(render_fragment(page))
+                    markdown_response(rendered.page.markdown.clone())
                 } else {
-                    html_response(render_directory_page(page, pages.view_of(), "guides"))
+                    html_response(render_directory_page(rendered, snapshot.search_index_json, "guides"))
                 }
             },
             ROUTE_GUIDES_MD => {
-                let pages = load_pages(content_root)
-                let page = find_page(pages.view_of(), "guides") ?? pages[0].clone()
-                http.Response.text(200u16, page.markdown.clone())
+                let rendered = find_rendered(snapshot, "guides") ?? snapshot.pages[0].clone()
+                http.Response.text(200u16, rendered.page.markdown.clone())
                     .with_content_type("text/markdown; charset=utf-8")
             },
             ROUTE_PACKAGES => {
-                let pages = load_pages(content_root)
-                let page = find_page(pages.view_of(), "packages") ?? pages[0].clone()
+                let rendered = find_rendered(snapshot, "packages") ?? snapshot.pages[0].clone()
                 if wants_markdown(req) {
-                    markdown_response(page.markdown.clone())
-                } else if is_htmx_request(req) {
-                    html_response(render_fragment(page))
+                    markdown_response(rendered.page.markdown.clone())
                 } else {
-                    html_response(render_directory_page(page, pages.view_of(), "packages"))
+                    html_response(render_directory_page(rendered, snapshot.search_index_json, "packages"))
                 }
             },
             ROUTE_PACKAGES_MD => {
-                let pages = load_pages(content_root)
-                let page = find_page(pages.view_of(), "packages") ?? pages[0].clone()
-                http.Response.text(200u16, page.markdown.clone())
+                let rendered = find_rendered(snapshot, "packages") ?? snapshot.pages[0].clone()
+                http.Response.text(200u16, rendered.page.markdown.clone())
                     .with_content_type("text/markdown; charset=utf-8")
             },
             ROUTE_DOCS_INDEX => {
-                let pages = load_pages(content_root)
-                let page = find_page(pages.view_of(), "http-query") ?? pages[0].clone()
+                let rendered = find_rendered(snapshot, "http-query") ?? snapshot.pages[0].clone()
                 if wants_markdown(req) {
-                    markdown_response(page.markdown.clone())
-                } else if is_htmx_request(req) {
-                    html_response(render_fragment(page))
+                    markdown_response(rendered.page.markdown.clone())
                 } else {
-                    html_response(render_docs_page(page, pages.view_of()))
+                    let doc_pages = snapshot_doc_pages(snapshot)
+                    html_response(render_docs_page(rendered, doc_pages.view_of(), snapshot.search_index_json))
                 }
             },
             ROUTE_DOC_PAGE => {
@@ -155,39 +137,39 @@ pub layer DocsDispatcher(content_root: str, static_root: str): vein.http.Dispatc
                 } else {
                     raw_slug
                 }
-                let pages = load_pages(content_root)
-                let page = match find_page(pages.view_of(), slug) {
-                    .Some(p) if p.is_doc => p,
+                let rendered = match find_rendered(snapshot, slug) {
+                    .Some(r) if r.page.is_doc => r,
                     _ => fail vein.core.not_found("doc", slug),
                 }
                 if wants_raw_md {
-                    http.Response.text(200u16, page.markdown.clone())
+                    http.Response.text(200u16, rendered.page.markdown.clone())
                         .with_content_type("text/markdown; charset=utf-8")
                 } else if wants_markdown(req) {
-                    markdown_response(page.markdown.clone())
-                } else if is_htmx_request(req) {
-                    html_response(render_fragment(page))
+                    markdown_response(rendered.page.markdown.clone())
                 } else {
-                    html_response(render_docs_page(page, pages.view_of()))
+                    let doc_pages = snapshot_doc_pages(snapshot)
+                    html_response(render_docs_page(rendered, doc_pages.view_of(), snapshot.search_index_json))
                 }
             },
             ROUTE_LLMS_TXT => {
-                let pages = load_pages(content_root)
-                http.Response.text(200u16, render_llms_txt(pages.view_of()))
+                let doc_pages = snapshot_doc_pages(snapshot)
+                http.Response.text(200u16, render_llms_txt(doc_pages.view_of()))
                     .with_content_type("text/plain; charset=utf-8")
             },
             ROUTE_LLMS_FULL_TXT => {
-                let pages = load_pages(content_root)
-                http.Response.text(200u16, render_llms_full_txt(pages.view_of()))
+                let doc_pages = snapshot_doc_pages(snapshot)
+                http.Response.text(200u16, render_llms_full_txt(doc_pages.view_of()))
                     .with_content_type("text/plain; charset=utf-8")
             },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
             ROUTE_STATIC_FILE => serve_static_asset(static_root, "", req)?,
             ROUTE_STATIC_LOGO => serve_static_asset(static_root, "logo", req)?,
             ROUTE_STATIC_ILLUST => serve_static_asset(static_root, "illustrations", req)?,
             _ => fail vein.core.not_found("route", std.text.show(route_id)),
         }
-    }
-    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        fail vein.core.not_found("route", std.text.show(route_id))
     }
 }

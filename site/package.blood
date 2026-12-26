@@ -10,6 +10,8 @@ Package {
         Dep { name: "html", source: .Blood }
         Dep { name: "md", source: .Blood }
         Dep { name: "syntax", source: .Blood }
+        Dep { name: "color", source: .Blood }
+        Dep { name: "mermaid", source: .Blood }
         Dep { name: "vein.core" }
         Dep { name: "vein.log", caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
         Dep { name: "vein.trace", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }

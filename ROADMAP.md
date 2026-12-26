@@ -2,7 +2,7 @@
 
 > **Strategic Roadmap & Milestone Index:** Authoritative high-level roadmap and completed `v0.1.0` archive. **Post-`v0.1.0` live task tracking lives in [GitHub Issues](https://github.com/lednhatkhanh/vein/issues) and [Milestones](https://github.com/lednhatkhanh/vein/milestones)** (see [.agents/workflow.md](./.agents/workflow.md)). Do not create shadow `TODO.md` files.
 >
-> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-020`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
+> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-022`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
 
 ## Current Status
 
@@ -29,7 +29,7 @@ flowchart LR
     M32 --> M33["M3.3: Realtime Testing & Chat Slice"]
     M33 --> M34["M3.4: Agent-First Simplification, Runtime, Auth & Packaging"]
     M34 --> M35["M3.5: Security, 2x3 Benchmarks, SQL Example & v0.1.0"]
-    M35 --> M36["M3.6: Vein + htmx Docs Site & /llms.txt"]
+    M35 --> M36["M3.6: Static-First Docs Site & /llms.txt"]
     M36 --> R010(("v0.1.0 Release"))
     R010 --> M41["M4.1: vein.grpc (v0.2+)"]
     R010 --> M42["M4.2: vein.gql (v0.2+)"]
@@ -56,7 +56,7 @@ flowchart LR
 | **Phase 3** | **M3.3** | **Done** | `1/1` | `vein.test` loopback SSE/WS helpers, proxy blueprints & `examples/realtime-chat` slice | M3.2 | Loopback TCP + Unix SSE/WS tests, proxy configs & `doctor --strict` pass (`63/63` tests) |
 | **Phase 3** | **M3.4** | **Done** | `4/4` | **Agent-first ergonomics & simplification (`ADR-018`, `ADR-019`):** pruned `v0.2+` dead seams/duplicates, OpenAPI `{param}` & `RouteSpec.from_op`, zero-closure `ServiceRuntime` (`.env`/`AsyncDrain`/OTLP), all-4-hook `ProxyAuth`, typed handler/test helpers & standalone `.Git` packaging | M3.3 | `67/67` tests, `0` dead, `.env`/`AsyncDrain`/OTLP e2e, all-hook auth/helper tests, zero-FP `doctor` & out-of-repo `vein new` pass |
 | **Phase 3** | **M3.5** | **Done** | `4/4` | **`v0.1.0` Release Gate (`ADR-018`, `ADR-019`):** adversarial security suite, right-sized 2×3 benchmarks (Go `net/http` + Rust Axum), authenticated `pkg/sql` CRUD example (`tasks-api`) & release hygiene | M3.4 | Security/ASan/UBSan/fuzz suite, reproducible 2×3 benchmarks (`docs/benchmarks.md`), all 3 examples, `LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`--version`, out-of-repo `vein new` & `./scripts/check.sh` pass |
-| **Phase 3** | **M3.6** | **Shipped (`v0.1.0`); Polish in `v0.1.1`** | `2/3` | Official Vein + htmx docs & benchmarks site (`site/`), `--export-static --base-path`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` polish tracked in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
+| **Phase 3** | **M3.6** | **Shipped (`v0.1.0`); Polish in `v0.1.1`** | `2/3` | Static-first pure-Blood docs & benchmarks site (`site/`), `--export-static --base-path`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-022`, superseding `ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` polish tracked in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
 | **Phase 4** | **M4.1** | Tracked (`v0.2.0`) | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | M3.6 | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`needs-spec`) |
 | **Phase 4** | **M4.2** | Tracked (`v0.2.0`) | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws` (over Phase 3 SSE/WS), `std.meta` | M3.6 | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`needs-spec` / `blocked`) |
 | **Later** | **SQL / Redis** | Backlog | — | Separate `marrow.*` SQL plan (`schema`, `query`, `migrate`, `test`) + optional Redis store | M3.6 | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (separate roadmap & plan) |
@@ -197,16 +197,16 @@ flowchart LR
   - **Scope:** Add `LICENSE` and `CHANGELOG.md`, verify `vein --version` (`cli.with_version`) in `cli_tests.blood`, and finalize `README.md` (`v0.1.0` scope, Blood `0.0.23` pin, security boundary, benchmark summary linking `docs/benchmarks.md`, examples index, and `v0.2+` roadmap).
   - **Done when:** `vein --version` tests pass, docs are synced, and the full `v0.1.0` release exit gate passes cleanly.
 
-**M3.6 — Official Vein + htmx Documentation Site & Agent Reference (`ADR-020`, `v0.1.0` shipped; polish in `v0.1.1`)**
+**M3.6 — Official Static-First Documentation Site & Agent Reference (`ADR-022` superseding `ADR-020`, `v0.1.0` shipped; polish in `v0.1.1`)**
 
-Uses pure-Blood **`site/`** (`vein-docs`) built on Vein + htmx + Blood `md`/`html` (zero `md`/`html` deps in `pkg/vein/*`).
+Uses pure-Blood **`site/`** (`vein-docs`) built on `md`/`html`/`syntax`/`mermaid`/`color` (zero docs deps in `pkg/vein/*`).
 
 - [x] **`P3-14` — Settle `ADR-020` (Option A: Vein + htmx + `--export-static` + `/llms.txt`) & scaffold `site/` skeleton**
   - **Deps:** `P3-13` · **Targets:** `docs/DECISIONS.md`, `site/{package,pages,app,main,site_tests}.blood`, `site/content/index.md`, `site/static/site.css`, `workspace.blood`, `scripts/check.sh`
   - **Done when:** `ADR-020` recorded, `site/` builds & passes `vein-docs` HTML/htmx/`Accept: text/markdown`/`/llms.txt`/static/XSS/`--export-static` tests, and `./scripts/check.sh` passes (`0` lint, `0` dead defs).
 - [x] **`P3-15` — Full documentation content, benchmarks page, dual-theme Stitch design, README redesign, GitHub Pages & machine-readable bundle (`/llms.txt`, `/llms-full.txt`)**
   - Dual-theme Obsidian Ink & Archival Paper docs + `/benchmarks` site (17 Markdown docs, 18 exported HTML pages, 6 SVG logos, 10 dithered PNG illustrations, `⌘K` search, `--base-path`, `404.html`, `.nojekyll`, TOC anchors), `/llms.txt`, `/llms-full.txt`, raw `.md` mirrors, redesigned `README.md`, and `.github/workflows/pages.yml` deployed to GitHub Pages.
-- **`P3-16`** — Docs polish (`pkg/syntax` highlighting, `pkg/mermaid` SVGs, `pkg/fuzzy` instant htmx search, playground & mobile polish) -> tracked in **GitHub Issue [`#1`](https://github.com/lednhatkhanh/vein/issues/1)** (`v0.1.1 — Docs Polish & Post-Launch`).
+- **`P3-16`** — Static-first docs polish (`pkg/syntax` highlighting, `pkg/mermaid` SVGs, unified client subsequence search, static `curl` recipes & mobile polish) -> tracked in **GitHub Issue [`#1`](https://github.com/lednhatkhanh/vein/issues/1)** (`v0.1.1 — Docs Polish & Post-Launch`).
 
 **`v0.1.0` Release Status:** Tagged and published at [`v0.1.0`](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0).
 

@@ -2,7 +2,7 @@
 
 > **Toolchain:** `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`).
 >
-> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-020`), [docs/spike-notes.md](./docs/spike-notes.md) (Phase 0 findings), [AGENTS.md](./AGENTS.md) (agent work-loop).
+> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-022`), [docs/spike-notes.md](./docs/spike-notes.md) (Phase 0 findings), [AGENTS.md](./AGENTS.md) (agent work-loop).
 
 Vein is an **agent-first, human-ergonomic** backend framework layered directly over Blood `v0.0.23`'s `std` and first-party `pkg/*` primitives (`ADR-019`). Framework internals stay strictly explicit (`caps`, lanes, budgets, linear teardown), while consumer APIs expose **one canonical, statically inspectable (`blood map --sig`), low-ceremony path** per task — zero hidden magic, zero speculative `v0.2+` dead seams.
 
@@ -63,7 +63,7 @@ vein/
     notes-api/                 // HTTP + RFC 10008 QUERY + QueryCache + trace chain + OpenAPI 3.2 drift check
     realtime-chat/             // SSE (GET + QUERY) + RFC 6455 WebSocket WsHub fan-out + SIGTERM 1001 drain
     tasks-api/                 // Authenticated pkg/sql (sql.sqlite) CRUD + ProxyAuth + scopes + OpenAPI {id}
-  site/                        // vein-docs — dogfooded Vein + htmx docs skeleton, --export-static & /llms.txt (ADR-020)
+  site/                        // vein-docs — static-first pure-Blood docs, --export-static, pkg/mermaid & /llms.txt (ADR-022)
 ```
 
 **Dependency DAG:** `vein.core` -> `{vein.config, vein.log}` -> `vein.trace` -> `vein.http` -> `vein.test`. `vein-cli` depends solely on `vein.core`. Zero SQL/Redis dependencies exist inside `vein.*` (`ADR-002`). See [README.md](./README.md#workspace-packages) for package `caps` ceilings and CLI flags.
@@ -125,7 +125,7 @@ http.BoundServer
 Exact tasks and exit criteria live in [ROADMAP.md](./ROADMAP.md):
 - **`M3.4` (Done, `ADR-018` & `ADR-019`):** pruned `v0.2+` seams, `handles.blood`/`openapi.blood`, and test-only/duplicate helpers; added OpenAPI `{param}` export + `RouteSpec.from_op`/`verify_registry_routes`, zero-closure `ServiceRuntime` + `ServeConfig.from_runtime`, all-4-hook `ProxyAuth`, typed extractors/`Violations`/`QueryCache.get_or_compute`, `vein.test` typed JSON + `@inline with_live_tcp`/`with_live_unix`, standalone `.Git` `vein new`, `vein guide realtime`, and zero-FP `vein doctor`.
 - **`M3.5` (Done, `v0.1.0` Release Gate):** adversarial security & ASan/UBSan/VM-fuzz suite (`pkg/vein/http/security_tests.blood`, `scripts/security-check.sh`, `SECURITY.md`), reproducible 2×3 benchmarks (Vein `--release --opt 3` vs. Go `net/http` & Rust Axum in `benchmarks/` + `docs/benchmarks.md`), authenticated `pkg/sql` (`sql.sqlite`) CRUD example (`examples/tasks-api`, `vein guide db`), and `LICENSE`/`CHANGELOG.md`/`vein --version`.
-- **`M3.6` (In Progress, `ADR-020` — gates `v0.1.0` tag):** dogfooded Vein + htmx documentation site in `site/` (`vein-docs`) using Blood `md`/`html` + `http.Response.html` + `http.serve_file`, `HX-Request` fragments, `Accept: text/markdown`, `/llms.txt`, and `--export-static <dir>`. `P3-14` (`ADR-020` & skeleton) done; `P3-15`–`P3-16` (full docs, `/llms-full.txt`, `syntax`, `mermaid`, `fuzzy` search, playground & deploy) remain before tagging `v0.1.0`.
+- **`M3.6` (Shipped in `v0.1.0`, polish in `v0.1.1`, `ADR-022` superseding `ADR-020`):** static-first pure-Blood documentation site in `site/` (`vein-docs`) using Blood `md`/`html`/`syntax`/`mermaid`/`color` + `http.Response.html` + `http.serve_file` (`.Worker`), `SiteSnapshot`, unified client-side subsequence search (`#vein-search-index`), `Accept: text/markdown` in local preview (`Vary: Accept`), `/llms.txt`, `/llms-full.txt`, and `--export-static <dir>` on GitHub Pages.
 - **Post-`v0.1.0` (`v0.2+`):** Phase 4 `vein.grpc` & code-first `vein.gql` (`graphql-sse`/`graphql-ws` over Phase 3 SSE/WS, `std.meta` `@derive`) and standalone `marrow.*` SQL / Redis tracks.
 
 ---

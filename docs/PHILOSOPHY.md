@@ -2,7 +2,7 @@
 
 > **Required reading before proposing or making any architectural, API, or behavioral change in Vein.**
 >
-> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-020`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
+> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-022`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
 
 ---
 
