@@ -1,0 +1,120 @@
+namespace auth_api
+
+/// Authoritative `vein.core.Registry` for `auth-api`.
+/// Demonstrates opt-in `vein.auth` (`JwtAuth`, `SessionAuth`, `PasswordHasher`) with
+/// app-owned SQLite `users` and `sessions` tables strictly outside `vein.*`.
+pub fn auth_registry() -> vein.core.Registry {
+    let reg = vein.core.Registry.new("auth-api", "0.1.0")
+    reg.add_security_scheme(vein.core.SecuritySchemeDef {
+        name: "bearer",
+        kind: .HttpBearer {},
+        description: "Short-lived JWT issued by POST /login",
+    })
+    reg.add_security_scheme(vein.core.SecuritySchemeDef {
+        name: "cookie",
+        kind: .ApiKeyCookie { cookie_name: "sid" },
+        description: "Opaque SHA-256-hashed session cookie (`__Host-sid` in Production)",
+    })
+    reg.default_security = [
+        vein.core.SecurityRequirement { scheme: "bearer" },
+        vein.core.SecurityRequirement { scheme: "cookie" },
+    ]
+
+    reg.add_type(vein.core.TypeDef.output("HealthOutput", [vein.core.FieldDef.str("status")]))
+    reg.add_type(vein.core.TypeDef.input("CredentialsInput", [
+        vein.core.FieldDef.str("email"),
+        vein.core.FieldDef.str("password"),
+        vein.core.FieldDef.opt_str("tenant_id"),
+    ]))
+    reg.add_type(vein.core.TypeDef.output("UserOutput", [
+        vein.core.FieldDef.str("id"),
+        vein.core.FieldDef.str("email"),
+        vein.core.FieldDef.opt_str("tenant_id"),
+    ]))
+    reg.add_type(vein.core.TypeDef.output("LoginOutput", [
+        vein.core.FieldDef.str("access_token"),
+        vein.core.FieldDef.str("session_ref"),
+        vein.core.FieldDef.str("subject"),
+    ]))
+    reg.add_type(vein.core.TypeDef.output("LogoutOutput", [
+        vein.core.FieldDef.bool("logged_out"),
+    ]))
+    reg.add_type(vein.core.TypeDef.output("MeOutput", [
+        vein.core.FieldDef.str("subject"),
+        vein.core.FieldDef.str("scheme"),
+        vein.core.FieldDef.opt_str("tenant_id"),
+        vein.core.FieldDef.opt_str("session_ref"),
+    ]))
+    reg.add_type(vein.core.TypeDef.input("SearchItemsInput", [
+        vein.core.FieldDef.str("q"),
+    ]))
+    reg.add_type(vein.core.TypeDef.output("SearchItemsOutput", [
+        vein.core.FieldDef.str("scope_key"),
+        vein.core.FieldDef.str("query"),
+    ]))
+
+    reg.add_op(vein.core.OpDef {
+        name: "health",
+        kind: .Query,
+        doc: "Liveness probe",
+        output_type: "HealthOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "ready",
+        kind: .Query,
+        doc: "Readiness probe wired to ServerLifecycle",
+        output_type: "HealthOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "register",
+        kind: .Mutation,
+        doc: "Register a new user account",
+        input_type: .Some("CredentialsInput"),
+        output_type: "UserOutput",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/register", lane: .Worker, success_status: 201u16 }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "login",
+        kind: .Mutation,
+        doc: "Authenticate with email/password; sets opaque session cookie and returns short-lived JWT",
+        input_type: .Some("CredentialsInput"),
+        output_type: "LoginOutput",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/login", lane: .Worker }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "logout",
+        kind: .Mutation,
+        doc: "Revoke active cookie session and clear session cookie (CSRF-protected bodyless POST)",
+        output_type: "LogoutOutput",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/logout", lane: .Worker, accepted_media_types: [] }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "cookie" }] },
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "me",
+        kind: .Query,
+        doc: "Return the authenticated principal",
+        output_type: "MeOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/me", lane: .Worker }),
+        security: .Inherit,
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "search_items",
+        kind: .Query,
+        doc: "Tenant-scoped RFC 10008 QUERY endpoint backed by QueryCache",
+        input_type: .Some("SearchItemsInput"),
+        output_type: "SearchItemsOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/items/search", lane: .Worker, compat_post_fallback: true }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },
+    })
+    reg
+}

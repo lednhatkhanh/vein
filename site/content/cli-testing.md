@@ -13,8 +13,10 @@ provide {
     std.sys.Random.Fixed,
     vein.test.Harness.Runtime(h),
     TaskStore.Sqlite(db_path, db_lock),
-    TasksDispatcher(qc),
+    vein.http.Authenticator.None,
     vein.http.ProxyAuth(auth_cfg),
+    TasksDispatcher(qc),
+    vein.http.AuthLayer(policy),
 } {
     vein.test.with_app(h) { app =>
         vein.test.expect_status(app.get("/healthz"), 200u16)?

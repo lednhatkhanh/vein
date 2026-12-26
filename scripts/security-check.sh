@@ -10,6 +10,6 @@ echo "==> blood test --ubsan (native tests)"
 blood test --ubsan --skip-tag fuzz
 
 echo "==> blood test --fuzz 100 (VM tape tests)"
-blood test --fuzz 100 --tag fuzz pkg/vein/http pkg/vein/log
+blood test --fuzz 100 --tag fuzz pkg/vein/http pkg/vein/log pkg/vein/auth
 
 echo "ok: security-check passed"

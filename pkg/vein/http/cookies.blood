@@ -1,0 +1,299 @@
+namespace vein.http
+
+/// Profile-aware cookie policy reusing Blood's `http.SameSite` and `http.Cookie.{format, get}`.
+/// In `Production`, prefixes cookie names with `"__Host-"`, forces `Secure: true`, `HttpOnly: true`,
+/// `Path=/`, and treats unprefixed cookies as absent (mitigating subdomain cookie tossing).
+/// OpenAPI `securitySchemes` always uses the static canonical `"__Host-<base_name>"` form.
+pub struct CookiePolicy {
+    pub base_name: str
+    pub profile: vein.config.Profile
+    pub same_site: http.SameSite = .Lax
+    pub path: str = "/"
+    pub max_age_secs: Option<u64> = .None
+}
+
+priv fn is_rfc6265_token_byte(b: u8) -> bool {
+    if b <= 0x20u8 || b >= 0x7fu8 {
+        return false
+    }
+    match b {
+        '(' | ')' | '<' | '>' | '@' | ',' | ';' | ':' | '\\' | '"' | '/' | '[' | ']' | '?' | '=' | '{' | '}' => false,
+        _ => true,
+    }
+}
+
+/// Validates RFC 6265 cookie name/path rules and `Production` `__Host-` invariants.
+pub fn CookiePolicy.validate(policy: CookiePolicy) fails { vein.core.Error } {
+    let name = policy.base_name
+    if name.is_empty() {
+        fail vein.core.invalid_input("invalid_cookie_name", "cookie base_name must not be empty")
+    }
+    if name.starts_with("__Host-") || name.starts_with("__Secure-") {
+        fail vein.core.invalid_input("invalid_cookie_name", "cookie base_name must not include __Host- or __Secure- prefix")
+    }
+    for i in 0..name.len() {
+        if !is_rfc6265_token_byte(name.byte(i)) {
+            fail vein.core.invalid_input("invalid_cookie_name", "cookie base_name contains non-RFC-6265 token character")
+        }
+    }
+    if policy.path.is_empty() {
+        fail vein.core.invalid_input("invalid_cookie_path", "cookie path must not be empty")
+    }
+    for i in 0..policy.path.len() {
+        let b = policy.path.byte(i)
+        if b == ';' || b < 0x20u8 || b == 0x7fu8 {
+            fail vein.core.invalid_input("invalid_cookie_path", "cookie path contains forbidden character")
+        }
+    }
+    if policy.profile.is_production() && policy.path != "/" {
+        fail vein.core.invalid_input("invalid_cookie_path", "Production __Host- cookies require path '/'")
+    }
+}
+
+/// Returns `"__Host-<base_name>"` in `Production` and `<base_name>` in `Development`/`Test`.
+pub fn CookiePolicy.effective_name(policy: CookiePolicy) -> str {
+    if policy.profile.is_production() {
+        "__Host-${policy.base_name}"
+    } else {
+        policy.base_name.clone()
+    }
+}
+
+priv fn cookie_options(policy: CookiePolicy, max_age: Option<u64>) -> http.CookieOptions {
+    // SameSite=None always requires Secure=true in ALL profiles (RFC 6265bis §4.1.2.7).
+    let secure = policy.profile.is_production() || policy.same_site == .None
+    http.CookieOptions {
+        http_only: true,
+        secure,
+        same_site: policy.same_site,
+        path: policy.path.clone(),
+        max_age,
+    }
+}
+
+/// Formats a `Set-Cookie` header value enforcing `CookiePolicy`.
+pub fn CookiePolicy.format_set_cookie(policy: CookiePolicy, value: str) -> str fails { vein.core.Error } {
+    policy.validate()?
+    match http.Cookie.format(policy.effective_name(), value, cookie_options(policy, policy.max_age_secs)) {
+        .Some(s) => s,
+        .None => fail vein.core.invalid_input("invalid_cookie_value", "cookie value rejected by RFC 6265 rules"),
+    }
+}
+
+/// Formats a clearing `Set-Cookie` header value (`Max-Age=0`) matching `CookiePolicy`.
+pub fn CookiePolicy.format_clear_cookie(policy: CookiePolicy) -> str fails { vein.core.Error } {
+    policy.validate()?
+    match http.Cookie.format(policy.effective_name(), "", cookie_options(policy, .Some(0u64))) {
+        .Some(s) => s,
+        .None => fail vein.core.invalid_input("invalid_cookie_clear", "failed to format clearing cookie"),
+    }
+}
+
+/// Extracts the active session cookie value. In `Production`, ignores unprefixed cookies as `.None`.
+pub fn CookiePolicy.extract_cookie(policy: CookiePolicy, req: http.Request) -> Option<str> {
+    let raw = match req.header("cookie") {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    http.Cookie.get(raw, policy.effective_name())
+}
+
+/// Go 1.25 `CrossOriginProtection` CSRF policy for cookie-authenticated non-safe requests.
+pub struct CsrfPolicy {
+    pub trusted_origins: Vec<str> = []
+}
+
+/// Builds a `CsrfPolicy` aligned with `ServerConfig.cors_origins`, ignoring empty and `"*"` entries.
+pub fn CsrfPolicy.from_cors_origins(cors_origins: [str]) -> CsrfPolicy {
+    let out: Vec<str> = []
+    for i in 0..cors_origins.len() {
+        let orig = cors_origins[i].trim()
+        if !orig.is_empty() && orig != "*" && !out.contains(orig) {
+            out.push(orig)
+        }
+    }
+    CsrfPolicy { trusted_origins: out }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn trim_ascii_ws(raw: [u8]) -> [u8] {
+    let lo: u64 = 0u64
+    let hi: u64 = raw.len()
+    while lo < hi && (raw[lo] == ' ' || raw[lo] == '\t' || raw[lo] == '\r') {
+        lo += 1u64
+    }
+    while hi > lo && (raw[hi - 1u64] == ' ' || raw[hi - 1u64] == '\t' || raw[hi - 1u64] == '\r') {
+        hi -= 1u64
+    }
+    raw[lo..hi]
+}
+
+priv fn slice_eq_ascii_ci(a: [u8], target_lower: str) -> bool {
+    if a.len() != target_lower.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a[i]) != target_lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
+    if s.len() < prefix_lower.len() {
+        return false
+    }
+    for i in 0..prefix_lower.len() {
+        if ascii_lower_byte(s.byte(i)) != prefix_lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// Scans raw header bytes line-by-line so non-UTF-8 `obs-text` in unrelated headers
+/// never suppresses matching `Origin` / `Sec-Fetch-Site` headers. Returns `.Err(())`
+/// if a matching header's value fails UTF-8 decoding (fail-closed CSRF rejection).
+priv fn collect_header_values(req: http.Request, target_lower: str) -> Result<Vec<str>, ()> {
+    let out: Vec<str> = []
+    let raw_buf = req.rx.view_of()
+    let sp = req.head.headers
+    let start = sp.off.to_u64()
+    let end = start + sp.len.to_u64()
+    if end > raw_buf.len() || start >= end {
+        return .Ok(out)
+    }
+    let pos: u64 = start
+    while pos < end {
+        let line_end: u64 = pos
+        while line_end < end && raw_buf[line_end] != '\n' {
+            line_end += 1u64
+        }
+        let line = trim_ascii_ws(raw_buf[pos..line_end])
+        pos = if line_end < end { line_end + 1u64 } else { end }
+        if line.len() == 0u64 {
+            continue
+        }
+        let colon: Option<u64> = for k in 0..line.len() {
+            if line[k] == ':' {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        match colon {
+            .Some(c) => {
+                let name = trim_ascii_ws(line[0u64..c])
+                if slice_eq_ascii_ci(name, target_lower) {
+                    let val_bytes = trim_ascii_ws(line[(c + 1u64)..line.len()])
+                    match try std.text.from_utf8_slice(val_bytes) {
+                        .Ok(v) => out.push(v),
+                        .Err(_) => return .Err(()),
+                    }
+                }
+            },
+            .None => (),
+        }
+    }
+    .Ok(out)
+}
+
+priv fn extract_origin_authority(origin: str) -> Option<str> {
+    let s = origin.trim()
+    let rest = if has_ascii_prefix_ci(s, "https://") {
+        s[8u64..s.len()]
+    } else if has_ascii_prefix_ci(s, "http://") {
+        s[7u64..s.len()]
+    } else {
+        return .None
+    }
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '@' || b == '\\' || b <= 0x20u8 || b == 0x7fu8 {
+            return .None
+        }
+    }
+    if rest.is_empty() {
+        .None
+    } else {
+        .Some(rest.clone())
+    }
+}
+
+/// Zero-I/O, pre-DB header check modeled on Go 1.25 `CrossOriginProtection` (`O(n)` over `trusted_origins`).
+/// - Safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`, `QUERY`) pass immediately.
+/// - Non-safe methods (`POST` incl. `compat_post_fallback`, `PUT`, `PATCH`, `DELETE`):
+///   - Reject non-UTF-8 or duplicate `Origin` / `Sec-Fetch-Site`, `Origin: null`, and unknown `Sec-Fetch-Site`.
+///   - `Sec-Fetch-Site: same-origin | none` -> allow.
+///   - `Sec-Fetch-Site: same-site | cross-site` -> allow only if `Origin` is in `trusted_origins`.
+///   - Absent `Sec-Fetch-Site` + present `Origin` -> allow if in `trusted_origins` or authority matches `Host` (scheme-ignored behind external TLS).
+///   - Both absent -> allow (non-browser clients such as `curl -b`, CLI, tests).
+pub fn check_cookie_csrf(req: http.Request, policy: CsrfPolicy) -> Option<AuthFailureReason> {
+    let m = req.method()
+    if m == .Get || m == .Head || m == .Options || m == .Trace || m == .Query {
+        return .None
+    }
+
+    let origins = match collect_header_values(req, "origin") {
+        .Ok(v) => v,
+        .Err(()) => return .Some(.CsrfRejected),
+    }
+    let fetch_sites = match collect_header_values(req, "sec-fetch-site") {
+        .Ok(v) => v,
+        .Err(()) => return .Some(.CsrfRejected),
+    }
+    if origins.len() > 1u64 || fetch_sites.len() > 1u64 {
+        return .Some(.CsrfRejected)
+    }
+
+    let origin_opt: Option<str> = if origins.len() == 1u64 { .Some(origins[0].clone()) } else { .None }
+    match origin_opt {
+        .Some(orig) if std.text.eq_ignore_ascii_case(orig, "null") => return .Some(.CsrfRejected),
+        _ => (),
+    }
+
+    if fetch_sites.len() == 1u64 {
+        let sfs = fetch_sites[0]
+        if std.text.eq_ignore_ascii_case(sfs, "same-origin") || std.text.eq_ignore_ascii_case(sfs, "none") {
+            return .None
+        }
+        if std.text.eq_ignore_ascii_case(sfs, "same-site") || std.text.eq_ignore_ascii_case(sfs, "cross-site") {
+            match origin_opt {
+                .Some(orig) => {
+                    if origin_matches_allowlist(orig, policy.trusted_origins.view_of()) {
+                        return .None
+                    }
+                    return .Some(.CsrfRejected)
+                },
+                .None => return .Some(.CsrfRejected),
+            }
+        }
+        return .Some(.CsrfRejected)
+    }
+
+    match origin_opt {
+        .Some(orig) => {
+            if origin_matches_allowlist(orig, policy.trusted_origins.view_of()) {
+                return .None
+            }
+            let req_auth = match extract_origin_authority(orig) {
+                .Some(a) => a,
+                .None => return .Some(.CsrfRejected),
+            }
+            let host = match req.header("host") {
+                .Some(h) if !h.trim().is_empty() => h.trim(),
+                _ => return .Some(.CsrfRejected),
+            }
+            if std.text.eq_ignore_ascii_case(req_auth, host) {
+                .None
+            } else {
+                .Some(.CsrfRejected)
+            }
+        },
+        .None => .None,
+    }
+}

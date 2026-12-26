@@ -114,7 +114,8 @@ Three end-to-end applications plus the dogfooded **`site/`** (`vein-docs`) docum
 |---|---|---|
 | [`examples/notes-api`](./examples/notes-api) | HTTP + RFC 10008 `QUERY` + `QueryCache` + trace chain | `blood build --dev examples/notes-api -o /tmp/notes-api && /tmp/notes-api` |
 | [`examples/realtime-chat`](./examples/realtime-chat) | SSE (`GET` + `QUERY`) + WebSocket `WsHub` + `SIGTERM` `1001` drain | `blood build --dev examples/realtime-chat -o /tmp/realtime-chat && /tmp/realtime-chat` |
-| [`examples/tasks-api`](./examples/tasks-api) | Authenticated `pkg/sql` (`sql.sqlite`) CRUD + `ProxyAuth` + scopes + OpenAPI `{id}` | `blood build --dev examples/tasks-api -o /tmp/tasks-api && TASKS_DB_PATH=/tmp/tasks.db /tmp/tasks-api` |
+| [`examples/tasks-api`](./examples/tasks-api) | Authenticated `pkg/sql` (`sql.sqlite`) CRUD + `AuthLayer`/`ProxyAuth` + scopes + OpenAPI `{id}` | `blood build --dev examples/tasks-api -o /tmp/tasks-api && TASKS_DB_PATH=/tmp/tasks.db /tmp/tasks-api` |
+| [`examples/auth-api`](./examples/auth-api) | Opt-in `vein.auth` (`ADR-023`): register, login, CSRF-guarded logout, JWT `QUERY` + `sql.sqlite` | `blood build --dev examples/auth-api -o /tmp/auth-api && JWT_SIGNING_KEY=... /tmp/auth-api` |
 | [`site/`](./site) (`vein-docs`) | Static-first pure-Blood docs & benchmarks site (`--export-static`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt`) | `blood build --dev site -o /tmp/vein-docs && /tmp/vein-docs --export-static /tmp/vein-dist` |
 
 Pass `--export-openapi` to any example binary to emit canonical OpenAPI `3.2.0` JSON.
@@ -123,9 +124,9 @@ Pass `--export-openapi` to any example binary to emit canonical OpenAPI `3.2.0` 
 
 ## Security Boundary
 
-Vein runs behind a trusted TLS-terminating reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**) forwarding HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Edge JWT/OIDC/`forward_auth` lives at the proxy; **`vein.http.ProxyAuth`** guards all 4 `Dispatcher` ingress hooks (`inline`, `worker`, `sse`, `ws_upgrade`).
+Vein runs behind a trusted TLS-terminating reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**) forwarding HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Edge JWT/OIDC/`forward_auth` is recommended for production; **`vein.http.AuthLayer`** + **`Authenticator`** (`ProxyAuth`, `SessionAuth`, `JwtAuth`) guard all 4 `Dispatcher` ingress hooks (`inline`, `worker`, `sse`, `ws_upgrade`), and `vein.http` includes crypto-free `CookiePolicy`/`CsrfPolicy`.
 
-Unaudited Blood crypto/TLS packages (`pkg/tls*`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, cryptographic `std.crypto.*`) are prohibited — only `SipKey`, `Secret`, `SecretBytes`, and `Wipe` are permitted. Enforced by `vein doctor --strict` and `./scripts/security-check.sh` (`--asan`, `--ubsan`, VM `--fuzz`). Full threat model: **[SECURITY.md](./SECURITY.md)**.
+Unaudited Blood TLS/crypto packages (`pkg/tls*`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`) are prohibited everywhere. `pkg/jwt` and cryptographic `std.crypto.*` are quarantined strictly inside opt-in **`pkg/vein/auth/`** (`ADR-023`, emitting an advisory `pre_audit_vein_auth` warning in `vein doctor --strict` and a `Production` startup `Warn`). `SipKey`, `Secret`, `SecretBytes`, and `Wipe` are allowed everywhere. Enforced by `vein doctor --strict` and `./scripts/security-check.sh` (`--asan`, `--ubsan`, VM `--fuzz`). Full threat model: **[SECURITY.md](./SECURITY.md)**.
 
 ---
 
@@ -140,8 +141,9 @@ Unaudited Blood crypto/TLS packages (`pkg/tls*`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`
 | `vein.config` | `pkg/vein/config/` | `Env, Fs` | `VEIN_ENV` `.env`/TOML precedence, secret-safe decoders (`NonEmptySecret`, `DurationMs`, `ByteSize`), `RuntimeConfig` |
 | `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe JSONL (`<= 14 KiB`), `PrettyDev`, priority-drop `AsyncSink`/`AsyncDrain`, ECMA-48 `Redactor`, `AccessRecord` |
 | `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, W3C `traceparent`/`tracestate`/`baggage`, CSPRNG `new_prod_tracer_state()`, `Tracer.BatchWithProbes`, OTLP |
-| `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `CompiledRoutes`, `ServiceRuntime`, `ServerLifecycle`, `ProxyAuth`, RFC 10008 `QUERY` + `QueryCache`, SSE & RFC 6455 WS |
-| `vein.test` | `pkg/vein/test/` | full (`test_deps` only) | `Harness`, `with_app` (both lanes), `{post,put,patch,query}_json_of<T>`, `expect_json<T>`, `with_live_tcp`/`unix`, SSE/WS clients |
+| `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `CompiledRoutes`, `ServiceRuntime`, `ServerLifecycle`, `AuthLayer`, `ProxyAuth`, `CookiePolicy`/`CsrfPolicy`, RFC 10008 `QUERY` + `QueryCache`, SSE & RFC 6455 WS |
+| `vein.auth` | `pkg/vein/auth/` | `Clock, Random, Env, Fs, Process, Stdio, Scheduler` (opt-in quarantined, `ADR-023`) | Pre-audit `JwtAuth`/`sign_jwt`/`verify_jwt` (`pkg/jwt`), SHA-256 `SessionAuth`/`SessionStore`, concurrency-capped OWASP `PasswordHasher` (`Argon2id`) |
+| `vein.test` | `pkg/vein/test/` | full (`test_deps` only) | `Harness`, `with_app` (both lanes), `StaticAuth`, `{post,put,patch,query}_json_of<T>`, `expect_json<T>`, `with_live_tcp`/`unix`, SSE/WS clients |
 | `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | Agent-first CLI (`deps: [vein.core]`) |
 | `vein-docs` | `site/` | full app ceiling | Static-first pure-Blood documentation & benchmarks site (`ADR-022`, `md`/`html`/`syntax`/`mermaid`/`color` outside `pkg/vein/*`) |
 
@@ -180,7 +182,7 @@ Tracked canonically in [ROADMAP.md](./ROADMAP.md):
 
 | For Humans | For Coding Agents | Deep Dives |
 |---|---|---|
-| [ROADMAP.md](./ROADMAP.md) — Official tracker | [AGENTS.md](./AGENTS.md) — Rules & work-loop | [docs/DECISIONS.md](./docs/DECISIONS.md) — `ADR-001`–`ADR-022` |
+| [ROADMAP.md](./ROADMAP.md) — Official tracker | [AGENTS.md](./AGENTS.md) — Rules & work-loop | [docs/DECISIONS.md](./docs/DECISIONS.md) — `ADR-001`–`ADR-023` |
 | [PLAN.md](./PLAN.md) — Architecture & risks | [skills/vein/SKILL.md](./skills/vein/SKILL.md) — Cheat sheet | [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 principles & checklist |
 | [docs/benchmarks.md](./docs/benchmarks.md) — 2×3 benchmarks | [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Contributor runbook | [docs/spike-notes.md](./docs/spike-notes.md) — Blood `v0.0.23` mechanics |
 | [SECURITY.md](./SECURITY.md) · [CHANGELOG.md](./CHANGELOG.md) | `blood map --sig 'vein.*'` | [LICENSE](./LICENSE) (MIT) |

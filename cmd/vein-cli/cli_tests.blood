@@ -218,6 +218,47 @@ test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto 
         assert run_cli(["doctor", "--root", "/bad", "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
         let err_out = std.sys.Stdio.Capture.stdout_text()?
         assert err_out.contains("\"ok\":false")
+
+        // Spoofed src/pkg/vein/auth/evil.blood must NOT be exempted from raw crypto ban.
+        std.sys.Fs.make_dir_all("/spoof/src/pkg/vein/auth")?
+        std.sys.write_text("/spoof/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/spoof/package.blood", "Package { name: \"spoof\", caps: [] }\n")?
+        std.sys.write_text("/spoof/src/pkg/vein/auth/evil.blood", "let h = std.crypto.sha256(b)\n")?
+        assert run_cli(["doctor", "--root", "/spoof", "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+
+        // Consumer depending on vein.auth exits 0 under --strict with pre_audit_vein_auth warning.
+        std.sys.Fs.make_dir_all("/optin")?
+        std.sys.write_text("/optin/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/optin/package.blood", "Package { name: \"optin\", caps: [], deps: [Dep { name: \"vein.auth\" }] }\n")?
+        std.sys.write_text("/optin/main.blood", "pub fn main() -> u8 { 0u8 }\n")?
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["doctor", "--root", "/optin", "--strict", "--json"]) == EXIT_OK
+        let optin_out = std.sys.Stdio.Capture.stdout_text()?
+        assert optin_out.contains("pre_audit_vein_auth")
+        assert optin_out.contains("\"severity\":\"warning\"")
+
+        // PasswordHasherConfig.for_tests() outside *_tests.blood fails --strict.
+        assert scan_unaudited_crypto("examples/auth-api/main.blood", "let c = PasswordHasherConfig.for_tests()\n", "error").len() == 1u64
+        assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "let c = PasswordHasherConfig.for_tests()\n", "error").len() == 0u64
+        assert scan_unaudited_crypto("pkg/vein/auth/password.blood", "pub fn PasswordHasherConfig.for_tests() -> PasswordHasherConfig\n", "error").len() == 0u64
+
+        // Vein's own pkg/vein/auth/package.blood exempts only "jwt", never "tls".
+        assert scan_unaudited_crypto("pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", deps: [Dep { name: \"jwt\", source: .Blood }] }\n", "error").len() == 0u64
+        assert scan_unaudited_crypto("pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", deps: [Dep { name: \"tls\", source: .Blood }] }\n", "error").len() == 1u64
+
+        // Absolute --root path still exempts root-relative pkg/vein/auth when manifest is "vein.auth".
+        std.sys.Fs.make_dir_all("/abs-repo/pkg/vein/auth")?
+        std.sys.write_text("/abs-repo/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/abs-repo/pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", caps: [], deps: [Dep { name: \"jwt\" }] }\n")?
+        std.sys.write_text("/abs-repo/pkg/vein/auth/session.blood", "let h = std.crypto.sha256(b)\n")?
+        assert run_cli(["doctor", "--root", "/abs-repo", "--strict", "--json"]) == EXIT_OK
+
+        // Sibling package.blood with non-vein.auth name at pkg/vein/auth/ is NOT exempted.
+        std.sys.Fs.make_dir_all("/fake-auth/pkg/vein/auth")?
+        std.sys.write_text("/fake-auth/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/fake-auth/pkg/vein/auth/package.blood", "Package { name: \"other.auth\", caps: [] }\n")?
+        std.sys.write_text("/fake-auth/pkg/vein/auth/session.blood", "let h = std.crypto.sha256(b)\n")?
+        assert run_cli(["doctor", "--root", "/fake-auth", "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
     }
 }
 

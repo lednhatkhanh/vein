@@ -11,6 +11,7 @@ pub struct AccessRecord {
     pub principal: str = ""
     pub auth_scheme: str = ""
     pub tenant_id: str = ""
+    pub session_ref: str = ""
     pub query_cache: str = ""
     pub error_code: str = ""
     pub bytes_in: u64 = 0u64
@@ -60,6 +61,7 @@ pub fn emit_access(ctx: vein.core.Context, rec: AccessRecord) needs { std.Log } 
         .Str("principal", rec.principal),
         .Str("auth_scheme", rec.auth_scheme),
         .Str("tenant_id", rec.tenant_id),
+        .Str("session_ref", rec.session_ref),
         .Str("query_cache", rec.query_cache),
         .Str("error_code", rec.error_code),
         .Uint("bytes_in", rec.bytes_in),

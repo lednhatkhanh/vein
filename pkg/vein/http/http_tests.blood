@@ -307,6 +307,16 @@ test "RouteSpec.from_op and verify_registry_routes eliminate Registry drift" {
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
     }
     assert (try RouteSpec.from_op(9u32, ws_op)).is_err()
+
+    // Bodyless GET on .Worker must keep BodyPlan.Worker (never silently collapse to .Discard/inline).
+    let worker_get_op = vein.core.OpDef {
+        name: "me",
+        kind: .Query,
+        output_type: "SearchOutput",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/me", lane: .Worker }),
+    }
+    let worker_get = RouteSpec.from_op(10u32, worker_get_op)?
+    assert worker_get.body_plan == .Worker { max_bytes: .Some(0u64) }
 }
 
 test "CompiledRoutes rejects reserved route IDs and computes exact per-path Allow headers" {

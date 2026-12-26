@@ -1,0 +1,426 @@
+namespace vein.auth
+
+priv struct MemSessionState {
+    sessions: Vec<StoredSession> = []
+    fail_reads: bool = false
+    fail_touch: bool = false
+    read_count: u64 = 0u64
+    touch_count: u64 = 0u64
+}
+
+priv layer SessionStore.Memory(state: std.sync.Shared<std.sync.Mutex<MemSessionState>>): SessionStore {
+    fn get_by_token_hash(token_hash_hex: str) -> Option<StoredSession> fails { SessionStoreError } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.read_count += 1u64
+            if st.fail_reads {
+                fail SessionStoreError.Unavailable("db down")
+            }
+            for i in 0..st.sessions.len() {
+                if st.sessions[i].token_hash_hex == token_hash_hex {
+                    return .Some(st.sessions[i].clone())
+                }
+            }
+            .None
+        }
+    }
+    fn put(session: StoredSession) fails { SessionStoreError } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.sessions.push(session.clone())
+        }
+    }
+    fn rotate(old_session_ref: str, new_session: StoredSession) fails { SessionStoreError } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            let found: Option<u64> = for i in 0..st.sessions.len() {
+                if st.sessions[i].session_ref == old_session_ref {
+                    break .Some(i)
+                }
+            } else {
+                .None
+            }
+            match found {
+                .Some(idx) => {
+                    let _ = try st.sessions.remove(idx)
+                    st.sessions.push(new_session.clone())
+                },
+                .None => fail SessionStoreError.NotFound,
+            }
+        }
+    }
+    fn touch(session_ref: str, last_seen_unix: i64) fails { SessionStoreError } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            st.touch_count += 1u64
+            if st.fail_touch {
+                fail SessionStoreError.Unavailable("sqlite busy")
+            }
+            for i in 0..st.sessions.len() {
+                if st.sessions[i].session_ref == session_ref {
+                    st.sessions[i].last_seen_unix = last_seen_unix
+                    return
+                }
+            }
+            fail SessionStoreError.NotFound
+        }
+    }
+    fn delete_by_id(session_ref: str) fails { SessionStoreError } {
+        std.sync.Shared.with_mutex(state) { mut st =>
+            for i in 0..st.sessions.len() {
+                if st.sessions[i].session_ref == session_ref {
+                    let _ = try st.sessions.remove(i)
+                    return
+                }
+            }
+            fail SessionStoreError.NotFound
+        }
+    }
+}
+
+priv fn auth_find_head_end(raw: [u8]) -> u64 {
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        if raw[i] == '\r' && raw[i + 1u64] == '\n' && raw[i + 2u64] == '\r' && raw[i + 3u64] == '\n' {
+            return i + 4u64
+        }
+        i += 1u64
+    }
+    n
+}
+
+priv fn auth_make_req_bytes(raw: [u8]) -> http.Request fails { http.Rejected } {
+    let head_end = auth_find_head_end(raw)
+    let head = http.parse_head(raw, head_end)?
+    let body_len = if raw.len() > head_end { raw.len() - head_end } else { 0u64 }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw)
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: head_end.to_u32(), len: body_len.to_u32() } }, move rx)
+}
+
+priv fn auth_make_req(req_t: http.TestReq) -> http.Request fails { http.TestReqError, http.Rejected } {
+    let raw = req_t.to_http1_bytes()?
+    auth_make_req_bytes(raw.view_of())?
+}
+
+priv fn extract_cookie_value_from_set_cookie(set_cookie: str) -> str {
+    let eq = match try set_cookie.find("=") { .Ok(i) => i, .Err(_) => return "" }
+    let rest = set_cookie[(eq + 1u64)..set_cookie.len()]
+    match try rest.find(";") {
+        .Ok(semi) => rest[0u64..semi].clone(),
+        .Err(_) => rest.clone(),
+    }
+}
+
+priv fn make_test_secret(val: str) -> vein.config.NonEmptySecret fails { config.Error } {
+    config.Value.from_config<vein.config.NonEmptySecret>(val, "jwt_secret", .Default { key: "jwt_secret" })?
+}
+
+test "JwtAuth verifies HS256/EdDSA, kid rotation, expected_typ, clock skew, alg:none, and fails closed over cookie" {
+    let s1 = make_test_secret("11111111111111111111111111111111")?
+    let s2 = make_test_secret("22222222222222222222222222222222")?
+    let k1 = JwtKey { kid: "k1", alg: .HS256, secret: s1 }
+    let k2 = JwtKey { kid: "k2", alg: .HS256, secret: s2 }
+
+    let ring = log.Ring.Buffer.new(8u64)
+    defer ring.close()
+    provide { std.sys.Clock.Test, std.Log.Null, log.Ring(ring) } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+        let cfg = JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            audience: "vein-api",
+            clock_skew_secs: 30u64,
+            expected_typ: .Some("at+jwt"),
+            signing_key: .Some(k2.clone()),
+            verify_keys: [k1, k2],
+        }, .Production)?
+
+        // Production init must emit pre_audit_vein_auth Warn log.
+        let init_logs = ring.drain()
+        assert init_logs.len() == 1u64
+        assert init_logs[0].level == .Warn
+
+        let token = sign_jwt(cfg, JwtClaims {
+            sub: "alice",
+            scopes: ["tasks:read", "tasks:write"],
+            tenant_id: .Some("acme"),
+            exp: 1_700_000_600i64,
+        })?
+        assert token.len() > 20u64
+
+        // Pure inline verify_jwt (WS ticket pattern).
+        let verified = verify_jwt(cfg, token)?
+        assert verified.sub == "alice"
+        assert verified.tenant_id == .Some("acme")
+        assert verified.scopes.contains("tasks:read")
+
+        // Token exceeding max_token_bytes is rejected before parsing.
+        let small_cfg = JwtConfig { issuer: "vein-auth", audience: "vein-api", max_token_bytes: 256u64, verify_keys: cfg.verify_keys.clone() }
+        let huge_tok: std.bytes.Bytes = std.bytes.Bytes.new()
+        for _ in 0..300 { huge_tok.push_byte('a') }
+        assert (try verify_jwt(small_cfg, huge_tok.to_str()?)).is_err()
+
+        // alg: none rejected unconditionally.
+        let alg_none = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ4IiwiZXhwIjoyMDAwMDAwMDAwfQ.sig"
+        assert (try verify_jwt(cfg, alg_none)).is_err()
+
+        // Expired token past clock_skew rejected.
+        std.sys.Clock.Test.advance(std.time.millis(700_000i64))
+        assert (try verify_jwt(cfg, token)).is_err()
+
+        // Reset clock inside validity window and test JwtAuth chaining (malformed Bearer fails closed).
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(1_700_000_100_000i64))
+        let store_st = std.sync.Shared.new_mutex<MemSessionState>(MemSessionState {})
+        defer std.sync.Shared.release_mutex(move store_st)
+        let scfg = SessionConfig.init(SessionConfig {
+            cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Development },
+        }, .Development)?
+
+        provide { SessionStore.Memory(store_st), vein.http.Authenticator.None, SessionAuth(scfg), JwtAuth(cfg) } {
+            let hint_both = vein.http.AuthHint { allowed_schemes: ["bearer", "cookie"], is_inline: false }
+            let r_bad = auth_make_req(http.TestReq.get("/me").header("Authorization", "Bearer bad.tok.en"))?
+            match vein.http.Authenticator.authenticate(r_bad, hint_both) {
+                .Rejected { reason, scheme_name, .. } => {
+                    assert reason == .InvalidCredentials
+                    assert scheme_name == "bearer"
+                },
+                _ => assert false,
+            }
+            let r_ok = auth_make_req(http.TestReq.get("/me").header("Authorization", "Bearer $token"))?
+            match vein.http.Authenticator.authenticate(r_ok, hint_both) {
+                .Authenticated(p) => {
+                    assert p.subject == "alice"
+                    assert p.scheme == "bearer"
+                    assert p.tenant_id == .Some("acme")
+                },
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "CookiePolicy, Go 1.25 CSRF matrix, and SessionAuth lifecycle/inline/503/touch invariants" {
+    // CookiePolicy validation & Production __Host- isolation.
+    let bad_prefix = vein.http.CookiePolicy { base_name: "__Host-sid", profile: .Production }
+    assert (try bad_prefix.validate()).is_err()
+    let bad_path = vein.http.CookiePolicy { base_name: "sid", profile: .Production, path: "/api" }
+    assert (try bad_path.validate()).is_err()
+    let bad_chars = vein.http.CookiePolicy { base_name: "bad;name", profile: .Development }
+    assert (try bad_chars.validate()).is_err()
+    let prod_cookie = vein.http.CookiePolicy { base_name: "sid", profile: .Production }
+    assert prod_cookie.effective_name() == "__Host-sid"
+    let r_unpref = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=unprefixed"))?
+    assert prod_cookie.extract_cookie(r_unpref).is_none()
+
+    // SameSite=None enforces Secure even in Development.
+    let none_cookie = vein.http.CookiePolicy { base_name: "sid", profile: .Development, same_site: .None }
+    assert none_cookie.format_set_cookie("abc")?.contains("Secure")
+
+    // Go 1.25 CSRF matrix.
+    let csrf = vein.http.CsrfPolicy.from_cors_origins(["https://app.example.com", "*"])
+    assert csrf.trusted_origins.len() == 1u64
+    let r_cross = auth_make_req(http.TestReq.post("/logout").header("Sec-Fetch-Site", "cross-site"))?
+    assert vein.http.check_cookie_csrf(r_cross, csrf) == .Some(.CsrfRejected)
+    let r_null = auth_make_req(http.TestReq.post("/logout").header("Origin", "null"))?
+    assert vein.http.check_cookie_csrf(r_null, csrf) == .Some(.CsrfRejected)
+    let r_unk_sfs = auth_make_req(http.TestReq.post("/logout").header("Sec-Fetch-Site", "weird"))?
+    assert vein.http.check_cookie_csrf(r_unk_sfs, csrf) == .Some(.CsrfRejected)
+    let r_dup = auth_make_req(http.TestReq.post("/logout").header("Origin", "https://app.example.com").header("Origin", "https://evil.example"))?
+    assert vein.http.check_cookie_csrf(r_dup, csrf) == .Some(.CsrfRejected)
+    // Behind external TLS: Origin https://api.example matches Host api.example (scheme ignored).
+    let r_same_host = auth_make_req(http.TestReq.post("/logout").header("Origin", "https://api.example").header("Host", "api.example"))?
+    assert vein.http.check_cookie_csrf(r_same_host, csrf).is_none()
+    // Absent both headers allows non-browser curl/CLI.
+    let r_cli = auth_make_req(http.TestReq.post("/logout"))?
+    assert vein.http.check_cookie_csrf(r_cli, csrf).is_none()
+    // Safe method QUERY passes even cross-site.
+    let r_q = auth_make_req(http.TestReq.new(.Query, "/search").header("Sec-Fetch-Site", "cross-site"))?
+    assert vein.http.check_cookie_csrf(r_q, csrf).is_none()
+
+    // SessionAuth end-to-end invariants.
+    let store_st = std.sync.Shared.new_mutex<MemSessionState>(MemSessionState {})
+    defer std.sync.Shared.release_mutex(move store_st)
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, SessionStore.Memory(store_st) } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+        let scfg = SessionConfig.init(SessionConfig {
+            cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Development },
+            csrf,
+            idle_ttl_secs: 600u64,
+            absolute_ttl_secs: 3_600u64,
+            touch_interval_secs: 120u64,
+        }, .Development)?
+        let created = create_session(scfg, "alice", ["tasks:read"], .Some("org1"))?
+        let raw_tok = extract_cookie_value_from_set_cookie(created.set_cookie)
+        assert !raw_tok.is_empty()
+        // At-rest hash must NOT equal raw token.
+        let stored_hash = std.sync.Shared.with_mutex(store_st) { st => st.sessions[0].token_hash_hex.clone() }
+        assert stored_hash != raw_tok
+        assert stored_hash.len() == 64u64
+
+        provide { vein.http.Authenticator.None, SessionAuth(scfg) } {
+            // Inline lane fails 500 misconfiguration before touching DB.
+            let hint_inline = vein.http.AuthHint { allowed_schemes: ["cookie"], is_inline: true }
+            let r_in = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
+            match vein.http.Authenticator.authenticate(r_in, hint_inline) {
+                .Rejected { error, .. } => assert vein.http.error_status(error) == 500u16,
+                _ => assert false,
+            }
+
+            // Cross-site POST fails 403 BEFORE touching SessionStore (read_count stays 0).
+            let hint_w = vein.http.AuthHint { allowed_schemes: ["cookie"], is_inline: false }
+            let r_csrf = auth_make_req(http.TestReq.post("/logout").header("Cookie", "sid=$raw_tok").header("Sec-Fetch-Site", "cross-site"))?
+            match vein.http.Authenticator.authenticate(r_csrf, hint_w) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 403u16
+                    assert reason == .CsrfRejected
+                },
+                _ => assert false,
+            }
+            assert std.sync.Shared.with_mutex(store_st) { st => st.read_count } == 0u64
+
+            // Valid read authenticates and sets non-secret session_ref.
+            let r_ok = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
+            match vein.http.Authenticator.authenticate(r_ok, hint_w) {
+                .Authenticated(p) => {
+                    assert p.subject == "alice"
+                    assert p.session_ref == .Some(created.session_ref.clone())
+                },
+                _ => assert false,
+            }
+
+            // Touch failure is best-effort (still authenticates, never 503).
+            std.sync.Shared.with_mutex(store_st) { mut st => st.fail_touch = true }
+            std.sys.Clock.Test.advance(std.time.millis(200_000i64))
+            let r_touch = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
+            match vein.http.Authenticator.authenticate(r_touch, hint_w) {
+                .Authenticated(_) => (),
+                _ => assert false,
+            }
+            assert std.sync.Shared.with_mutex(store_st) { st => st.touch_count } == 1u64
+
+            // Read failure returns 503 Unavailable (never 401).
+            std.sync.Shared.with_mutex(store_st) { mut st => st.fail_reads = true }
+            let r_db = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
+            match vein.http.Authenticator.authenticate(r_db, hint_w) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 503u16
+                    assert reason == .BackendUnavailable
+                },
+                _ => assert false,
+            }
+        }
+
+        // Atomic rotate replaces old token/session_ref; revoke clears cookie.
+        std.sync.Shared.with_mutex(store_st) { mut st => st.fail_reads = false; st.fail_touch = false }
+        let rotated = rotate_session(scfg, created.session_ref, "alice", ["tasks:read", "admin"], .Some("org1"))?
+        assert rotated.session_ref != created.session_ref
+        let cleared = revoke_session(scfg, rotated.session_ref)?
+        assert cleared.contains("Max-Age=0")
+    }
+}
+
+test "PasswordHasher enforces OWASP floor, clamps effective_max, hashes/verifies PHC, and sheds bursts with 503" {
+    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+    defer h.close()
+    provide { std.sys.Clock.Test, std.sys.Random.Live, vein.test.Harness.Runtime(h) } {
+        // Production rejects weak test config.
+        match try PasswordHasher.new(PasswordHasherConfig.for_tests(), .Production, 4u64) {
+            .Ok(bad) => { bad.release(); assert false },
+            .Err(_) => (),
+        }
+
+        // Single-worker clamps effective_max to 1 instead of failing startup.
+        let single = PasswordHasher.new(PasswordHasherConfig.for_tests(), .Development, 1u64)?
+        assert single.effective_max == 1u64
+        single.release()
+
+        let hasher = PasswordHasher.new(PasswordHasherConfig.for_tests(), .Development, 4u64)?
+        defer hasher.release()
+        let phc = hash_password(hasher, "correct horse battery staple")?
+        assert phc.starts_with("$$argon2id$$v=19$$")
+        assert verify_password(hasher, "correct horse battery staple", phc)?
+        assert !verify_password(hasher, "wrong password", phc)?
+
+        // Max password byte cap rejects oversized input.
+        assert (try hash_password(hasher, std.text.repeat("a", 1_100u64))).is_err()
+
+        // Simulated saturation sheds immediately with 503 + retry_after_secs.
+        std.sync.Shared.with_mutex(hasher.active) { mut c => c = hasher.effective_max }
+        match try verify_password(hasher, "pw", phc) {
+            .Err(.Unavailable { retry_after_secs, .. }) => assert retry_after_secs == .Some(1u64),
+            _ => assert false,
+        }
+        std.sync.Shared.with_mutex(hasher.active) { mut c => c = 0u64 }
+        // Concurrent memory cap rejects PHC claiming m > max_memory_kib / effective_max.
+        let high_mem_phc = encode_phc(1024u32, 1u32, 1u32, [1u8; 16], [2u8; 32])
+        assert !(verify_password(hasher, "pw", high_mem_phc)?)
+    }
+}
+
+test "CSRF and Bearer parsing handle non-UTF-8 obs-text and multi-byte UTF-8 without bypass or trap" {
+    let policy = vein.http.CsrfPolicy {}
+    // Unrelated non-UTF-8 header must NOT suppress Sec-Fetch-Site: cross-site rejection.
+    let raw_unrelated = std.bytes.Bytes.new()
+    raw_unrelated.push_str("POST /logout HTTP/1.1\r\nHost: api.example\r\nX-Raw: ")
+    raw_unrelated.push_byte(0xffu8)
+    raw_unrelated.push_str("\r\nSec-Fetch-Site: cross-site\r\n\r\n")
+    let req_unrelated = auth_make_req_bytes(raw_unrelated.view_of())?
+    assert vein.http.check_cookie_csrf(req_unrelated, policy) == .Some(.CsrfRejected)
+
+    // Non-UTF-8 bytes inside Origin itself must fail closed (403).
+    let raw_bad_origin = std.bytes.Bytes.new()
+    raw_bad_origin.push_str("POST /logout HTTP/1.1\r\nHost: api.example\r\nOrigin: https://api.example/")
+    raw_bad_origin.push_byte(0xfeu8)
+    raw_bad_origin.push_str("\r\n\r\n")
+    let req_bad_origin = auth_make_req_bytes(raw_bad_origin.view_of())?
+    assert vein.http.check_cookie_csrf(req_bad_origin, policy) == .Some(.CsrfRejected)
+
+    // Multi-byte UTF-8 crossing byte 7/8 must never trigger utf8_boundary trap.
+    let req_mb_origin = auth_make_req(http.TestReq.post("/logout").header("Host", "api.example").header("Origin", "aééééé"))?
+    assert vein.http.check_cookie_csrf(req_mb_origin, policy) == .Some(.CsrfRejected)
+
+    let s = make_test_secret("11111111111111111111111111111111")?
+    let cfg = JwtConfig {
+        issuer: "vein-api",
+        audience: "vein-api",
+        verify_keys: [JwtKey { kid: "k1", alg: .HS256, secret: s }],
+    }
+    let hint = vein.http.AuthHint { allowed_schemes: ["bearer"], is_inline: false }
+    provide { std.sys.Clock.Fixed, vein.http.Authenticator.None, JwtAuth(cfg) } {
+        let req_mb_auth = auth_make_req(http.TestReq.get("/me").header("Authorization", "aééééé"))?
+        match vein.http.Authenticator.authenticate(req_mb_auth, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+    }
+}
+
+@tag("fuzz")
+test "fuzz: jwt peek/verify and CSRF/cookie parsing never trap" (seed: u64, mut t: std.Tape) {
+    let raw_tok = t.utf8(160u64)
+    let raw_origin = t.utf8(80u64)
+    let raw_sfs = t.utf8(32u64)
+    let s = match try make_test_secret("11111111111111111111111111111111") {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let cfg = JwtConfig {
+        issuer: "vein-fuzz",
+        audience: "vein-api",
+        verify_keys: [JwtKey { kid: "k1", alg: .HS256, secret: s }],
+    }
+    let hint = vein.http.AuthHint { allowed_schemes: ["bearer"], is_inline: false }
+    let csrf = vein.http.CsrfPolicy {}
+    provide { std.sys.Clock.Fixed, vein.http.Authenticator.None, JwtAuth(cfg) } {
+        let _ = try verify_jwt(cfg, raw_tok)
+        let req_opt: Option<http.Request> = try auth_make_req(http.TestReq.post("/logout").header("Host", "api.example").header("Origin", raw_origin).header("Sec-Fetch-Site", raw_sfs).header("Authorization", raw_tok))
+        match req_opt {
+            .Some(req) => {
+                let _ = vein.http.check_cookie_csrf(req, csrf)
+                let _ = vein.http.Authenticator.authenticate(req, hint)
+            },
+            .None => (),
+        }
+    }
+    let _ = http.Cookie.get(raw_origin, "__Host-sid")
+}

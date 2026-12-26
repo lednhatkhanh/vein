@@ -20,7 +20,7 @@ pub enum Error {
     PreconditionFailed { message: str }
     RateLimited { retry_after_secs: u64 }
     Timeout { message: str }
-    Unavailable { message: str }
+    Unavailable { message: str, retry_after_secs: Option<u64> = .None }
     Internal { trace_id: str }
 }
 
@@ -68,8 +68,8 @@ pub fn timeout(message: str) -> Error {
     .Timeout { message: message.clone() }
 }
 
-pub fn unavailable(message: str) -> Error {
-    .Unavailable { message: message.clone() }
+pub fn unavailable(message: str, retry_after_secs: Option<u64> = .None) -> Error {
+    .Unavailable { message: message.clone(), retry_after_secs }
 }
 
 pub fn internal(trace_id: str) -> Error {
