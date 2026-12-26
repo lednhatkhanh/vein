@@ -1,5 +1,7 @@
 namespace vein.cli
 
+pub const VEIN_VERSION: str = "0.1.0"
+
 @derive(Copy)
 priv struct CliCmds {
     pub new_id: cli.CmdId
@@ -55,7 +57,7 @@ priv fn add_json_flag(mut spec: cli.Spec, cmd: cli.CmdId) {
 
 priv fn build_cli_spec(as_json_errors: bool) -> (cli.Spec, CliCmds) {
     let spec = cli.root("vein", "Agent-first CLI for the Vein Blood backend framework")
-    let spec2 = cli.with_version(move spec, "0.1.0")
+    let spec2 = cli.with_version(move spec, VEIN_VERSION)
     let spec3 = if as_json_errors { cli.with_error_style(move spec2, .Json) } else { move spec2 }
     add_json_flag(mut spec3, cli.ROOT_CMD)
 

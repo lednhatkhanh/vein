@@ -48,18 +48,18 @@ priv fn html_response(move doc: html.Html) -> http.Response {
 }
 
 priv fn serve_static_asset(static_root: str, sub: str, req: http.Request) -> http.Response needs { std.sys.Fs } fails { vein.core.Error } {
-    let file = vein.http.path_str(req, 0u64, "file")?
+    let file = vein.http.path_param<str>(req, 0u64, "file")?
     let base = if sub.is_empty() { static_root } else { std.path.join(static_root, sub) }
-    http.serve_file(
-        std.path.OsPath.from_str(base),
-        file,
+    vein.http.serve_static(
         req,
+        base,
+        file,
         http.FileOptions { cache_control: .Some("public, max-age=300") },
-    )
+    )?
 }
 
 pub layer DocsDispatcher(snapshot: SiteSnapshot, static_root: str): vein.http.Dispatcher needs { vein.http.ServerLifecycle, std.sys.Fs } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         docs_routes()
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
@@ -130,7 +130,7 @@ pub layer DocsDispatcher(snapshot: SiteSnapshot, static_root: str): vein.http.Di
                 }
             },
             ROUTE_DOC_PAGE => {
-                let raw_slug = vein.http.path_str(req, 0u64, "slug")?
+                let raw_slug = vein.http.path_param<str>(req, 0u64, "slug")?
                 let wants_raw_md = raw_slug.ends_with(".md")
                 let slug = if wants_raw_md {
                     raw_slug[0u64..(raw_slug.len() - 3u64)].clone()

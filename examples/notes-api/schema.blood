@@ -1,10 +1,10 @@
 namespace notes_api
 
 /// Authoritative `vein.core.Registry` for `notes-api`.
-/// Drives `vein map`, `vein openapi` (3.2), and `RouteSpec.from_op` with zero drift.
+/// Drives `vein map`, `vein openapi` (3.2), and `routes_from_registry` with zero drift.
 pub fn notes_registry() -> vein.core.Registry {
     let reg = vein.core.Registry.new("notes-api", "0.1.0")
-    reg.add_type(vein.core.TypeDef.output("HealthOutput", [vein.core.FieldDef.str("status")]))
+    reg.add_probes()
     reg.add_type(vein.core.TypeDef.output("Note", [
         vein.core.FieldDef.id("id"),
         vein.core.FieldDef.str("title"),
@@ -20,24 +20,6 @@ pub fn notes_registry() -> vein.core.Registry {
     reg.add_type(vein.core.TypeDef.input("SearchNotesInput", [
         vein.core.FieldDef.str("q"),
     ]))
-    reg.add_op(vein.core.OpDef {
-        name: "health",
-        kind: .Query,
-        doc: "Liveness probe",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
-        security: .Public,
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "ready",
-        kind: .Query,
-        doc: "Readiness probe wired to ServerLifecycle",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
-        security: .Public,
-    })
     reg.add_op(vein.core.OpDef {
         name: "list_notes",
         kind: .Query,

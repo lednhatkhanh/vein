@@ -13,62 +13,150 @@ pub fn decode_json<T: std.Json>(req: http.Request) -> T fails { vein.core.Error 
     }
 }
 
-/// Extracts a required path parameter by route index (`400` if missing or empty).
-pub fn path_str(req: http.Request, idx: u64, name: str = "param") -> str fails { vein.core.Error } {
-    match req.param(idx) {
+/// Extracts and parses a typed route parameter by index using Blood's `http.ParamValue` (`400` on missing/invalid).
+pub fn path_param<T: http.ParamValue>(req: http.Request, idx: u64, name: str = "param") -> T fails { vein.core.Error } {
+    let raw = match req.param(idx) {
         .Some(v) if !v.is_empty() => v,
         _ => fail vein.core.invalid_input("missing_path_param", "missing path parameter '$name'"),
     }
-}
-
-/// Extracts a required unsigned integer path parameter by route index (`400` if missing or invalid).
-pub fn path_u64(req: http.Request, idx: u64, name: str = "param") -> u64 fails { vein.core.Error } {
-    let raw = path_str(req, idx, name)?
-    let parsed: Option<u64> = try std.num.parse_u64(raw)
-    match parsed {
-        .Some(n) => n,
-        .None => fail vein.core.invalid_input("invalid_path_param", "path parameter '$name' must be a non-negative integer"),
+    try { http.ParamValue.from_param<T>(raw)? } catch {
+        http.ParamError.MalformedEscape { .. }
+        | http.ParamError.Overflow { .. }
+        | http.ParamError.InvalidValue { .. } => fail vein.core.invalid_input("invalid_path_param", "invalid path parameter '$name'"),
     }
 }
 
-/// Extracts an optional query-string parameter decoded via `std.url.query_param`.
-pub fn query_str(req: http.Request, key: str) -> Option<str> fails { vein.core.Error } {
-    let qs = std.text.from_utf8_slice(req.query()) ?? ""
-    if qs.is_empty() {
-        return .None
+/// Decodes query-string parameters into `Q` using Blood's `http.Query` (`400` parse error, `422` missing required).
+pub fn decode_query<Q: http.Query>(req: http.Request) -> Q fails { vein.core.Error } {
+    let qs = match try std.text.from_utf8_slice(req.query()) {
+        .Ok(s) => s,
+        .Err(_) => fail vein.core.invalid_input("invalid_query_utf8", "query string must be valid UTF-8"),
     }
-    try { .Some(std.url.query_param(qs, key)?) } catch {
-        NotFound { .. } => .None,
-        std.Malformed { .. } => fail vein.core.invalid_input("invalid_query_param", "malformed percent-encoding in query parameter '$key'"),
+    try { http.Query.from_query<Q>(qs)? } catch {
+        http.QueryError.MissingField { name } => fail vein.core.unprocessable("missing_query_param", "missing required query parameter '$name'"),
+        http.QueryError.DuplicateField { name } => fail vein.core.invalid_input("duplicate_query_param", "duplicate query parameter '$name'"),
+        http.QueryError.InvalidField { name, .. } => fail vein.core.invalid_input("invalid_query_param", "invalid query parameter '$name'"),
+        http.QueryError.MalformedQuery { .. } => fail vein.core.invalid_input("invalid_query_param", "malformed query string"),
     }
 }
 
-/// Extracts an optional unsigned integer query parameter (`400` if present but invalid).
-pub fn query_u64(req: http.Request, key: str) -> Option<u64> fails { vein.core.Error } {
-    match query_str(req, key)? {
-        .Some(raw) => {
-            let parsed: Option<u64> = try std.num.parse_u64(raw)
-            match parsed {
-                .Some(n) => .Some(n),
-                .None => fail vein.core.invalid_input("invalid_query_param", "query parameter '$key' must be a non-negative integer"),
+/// Decodes `application/x-www-form-urlencoded` body into `Q` using Blood's `http.Form.parse` + `http.Query`.
+/// Returns `415` on wrong `Content-Type`, `400` on invalid UTF-8 / typed parse error, and `422` on missing required.
+/// Duplicate-key semantics and pair counts follow Blood's `http.Form.parse` / `http.Query` directly.
+pub fn decode_form<Q: http.Query>(req: http.Request) -> Q fails { vein.core.Error } {
+    let _ = validate_content_type(req.header("content-type"), ["application/x-www-form-urlencoded"])?
+    let body_str = match try std.text.from_utf8_slice(req.body_bytes()) {
+        .Ok(s) => s,
+        .Err(_) => fail vein.core.invalid_input("invalid_form_utf8", "form body must be valid UTF-8"),
+    }
+    let pairs = http.Form.parse(body_str)
+    try { http.Query.from_query_pairs<Q>(pairs.view_of())? } catch {
+        http.QueryError.MissingField { name } => fail vein.core.unprocessable("missing_form_field", "missing required form field '$name'"),
+        http.QueryError.DuplicateField { name } => fail vein.core.invalid_input("duplicate_form_field", "duplicate form field '$name'"),
+        http.QueryError.InvalidField { name, .. } => fail vein.core.invalid_input("invalid_form_field", "invalid form field '$name'"),
+        http.QueryError.MalformedQuery { .. } => fail vein.core.invalid_input("invalid_form_body", "malformed form body"),
+    }
+}
+
+/// Builds a same-origin relative redirect (`301`/`302`/`303`/`307`/`308`) with `Location` and `nosniff`.
+/// Rejects protocol-relative (`//`), backslash (`/\`), schemes, whitespace, and control bytes.
+pub fn redirect(status: u16, location: str) -> http.Response fails { vein.core.Error } {
+    let valid_status = status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16
+    if !valid_status {
+        fail vein.core.invalid_input("invalid_redirect", "redirect status must be 301, 302, 303, 307, or 308")
+    }
+    if !location.starts_with("/") || location.starts_with("//") || location.starts_with("/\\") {
+        fail vein.core.invalid_input("invalid_redirect", "redirect location must be a single-leading-slash relative path")
+    }
+    for i in 0..location.len() {
+        let b = location.byte(i)
+        if b < 0x21u8 || b == 0x7fu8 {
+            fail vein.core.invalid_input("invalid_redirect", "redirect location contains forbidden control or whitespace byte")
+        }
+    }
+    http.Response {
+        status,
+        content_type: "",
+        headers: "",
+        body: .Empty,
+    }
+        .with_header("Location", location)
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10u8)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10u8)
+    } else {
+        .None
+    }
+}
+
+priv fn segments_have_dotfile(path: str) -> bool {
+    let norm = path.replace("\\", "/")
+    let segs = norm.split("/")
+    for i in 0..segs.len() {
+        let seg = segs[i]
+        if seg.starts_with(".") && seg != "." {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_dotfile_segment(rel_path: str) -> bool {
+    // Decode %XX (including double-encoded %252e / %5c) iteratively and normalize `\` -> `/`,
+    // checking before and after each pass to guard against dotfile serving discovered in Phase 0
+    // (`docs/spike-notes.md`).
+    if segments_have_dotfile(rel_path) {
+        return true
+    }
+    let cur = rel_path.clone()
+    for _ in 0..2 {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cur.len())
+        let i: u64 = 0u64
+        let n = cur.len()
+        while i < n {
+            if cur.byte(i) == '%' && i + 2u64 < n {
+                match (hex_val(cur.byte(i + 1u64)), hex_val(cur.byte(i + 2u64))) {
+                    (.Some(hi), .Some(lo)) => {
+                        buf.push_byte((hi << 4u8) | lo)
+                        i += 3u64
+                        continue
+                    },
+                    _ => (),
+                }
             }
-        },
-        .None => .None,
+            buf.push_byte(cur.byte(i))
+            i += 1u64
+        }
+        cur = match try buf.to_str() {
+            .Ok(s) => s,
+            .Err(_) => return true,
+        }
+        if segments_have_dotfile(cur) {
+            return true
+        }
     }
+    false
 }
 
-/// Extracts an optional boolean query parameter (`true`/`false`/`1`/`0`; `400` otherwise).
-pub fn query_bool(req: http.Request, key: str) -> Option<bool> fails { vein.core.Error } {
-    match query_str(req, key)? {
-        .Some(raw) => {
-            if std.text.eq_ignore_ascii_case(raw, "true") || raw == "1" {
-                .Some(true)
-            } else if std.text.eq_ignore_ascii_case(raw, "false") || raw == "0" {
-                .Some(false)
-            } else {
-                fail vein.core.invalid_input("invalid_query_param", "query parameter '$key' must be true, false, 1, or 0")
-            }
-        },
-        .None => .None,
+/// Serves a static file from a dedicated `root_dir` (e.g. `public/`) via Blood's `http.serve_file`,
+/// forwarding `http.FileOptions`. Rejects dot-prefixed segments (after `%2e`/`%2E` decoding, including
+/// double-encoded `%252eenv`, excluding `.`; `.well-known/` is blocked unless routed explicitly)
+/// with `vein.core.not_found("static_file", ...)` (`404`).
+pub fn serve_static(
+    req: http.Request,
+    root_dir: str,
+    rel_path: str,
+    options: http.FileOptions = http.FileOptions {},
+) -> http.Response needs { std.sys.Fs } fails { vein.core.Error } {
+    if has_dotfile_segment(rel_path) {
+        fail vein.core.not_found("static_file", rel_path)
     }
+    http.serve_file(std.path.OsPath.from_str(root_dir), rel_path, req, options)
 }

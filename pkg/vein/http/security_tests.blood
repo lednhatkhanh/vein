@@ -37,7 +37,7 @@ priv fn sec_json_resp(status: u16, json: str) -> http.Response {
 }
 
 priv layer SecurityTestDispatcher: Dispatcher needs { ServerLifecycle, http.SseHub } {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         [
             RouteSpec { id: PROBE_HEALTH_ID, method: .Get, path: "/healthz", lane: .Inline, body_plan: .Discard, is_probe: true },
             RouteSpec { id: SEC_ROUTE_INLINE_PRIV, method: .Get, path: "/priv/inline", lane: .Inline, body_plan: .Discard },

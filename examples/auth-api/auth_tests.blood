@@ -15,8 +15,9 @@ priv fn extract_cookie_pair(set_cookie: str) -> str {
 test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fail-closed Bearer, and QUERY cache scope" {
     let reg = auth_registry()
     reg.validate()?
-    let routes = auth_routes()
-    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), ["cookie"])?
+    let routes = auth_routes()?
+    let test_csrf = vein.http.CsrfPolicy { profile: .Test }
+    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), ["cookie"], .Some(test_csrf.clone()))?
 
     let oa = vein.core.openapi_json(reg)
     assert oa.contains("\"securitySchemes\"")
@@ -50,7 +51,7 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
             }, .Test)?
             let session_cfg = vein.auth.SessionConfig.init(vein.auth.SessionConfig {
                 cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Test },
-                csrf: vein.http.CsrfPolicy {},
+                csrf: test_csrf,
             }, .Test)?
             let hasher = vein.auth.PasswordHasher.new(vein.auth.PasswordHasherConfig.for_tests(), .Test, 4u64)?
             defer hasher.release()

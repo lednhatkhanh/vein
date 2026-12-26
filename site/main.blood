@@ -40,7 +40,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 
     let snapshot = build_site_snapshot(content_root)
-    provide { http.Client.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
             name: "vein-docs",
         }) {

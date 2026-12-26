@@ -1,401 +1,9 @@
 namespace vein.http
 
-/// Explicit route declaration — no magic discovery, no hidden thread switching, no implicit fallbacks.
-pub struct RouteSpec {
-    pub id: u32
-    pub method: http.Method
-    pub path: str
-    pub lane: vein.core.ExecutionLane = .Worker
-    pub body_plan: http.BodyPlan = http.BodyPlan.Worker {}
-    pub max_body: u64 = 1_048_576u64
-    pub accepted_media_types: Vec<str> = ["application/json"]
-    pub produced_media_types: Vec<str> = ["application/json"]
-    pub op_name: str = ""
-    pub is_probe: bool = false
-    pub compat_post_fallback: bool = false
-    pub deprecation_at: Option<i64> = .None
-    pub sunset: str = ""
-    pub trust_body_keyed_shared_cache: bool = false
-    pub sensitive: bool = false
-    pub sse: Option<SseOptions> = .None
-    pub ws: Option<WsOptions> = .None
-}
-
-/// Companion route ID offset for opt-in `compat_post_fallback` POST bindings.
-pub const FALLBACK_POST_OFFSET: u32 = 100_000u32
-/// Companion route ID offset for auto-registered per-path `OPTIONS` discovery/preflight routes.
-pub const OPTIONS_OFFSET: u32 = 300_000u32
-/// Canonical route IDs for built-in liveness/readiness probe routes.
-pub const PROBE_HEALTH_ID: u32 = 90_001u32
-pub const PROBE_READY_ID: u32 = 90_002u32
-
-/// Classified route ID separating primary routes from opt-in `compat_post_fallback` `POST` routes.
-@derive(Copy, Eq, Show)
-pub enum RouteMatch {
-    Primary(u32)
-    PostFallback(u32)
-}
-
-pub fn classify_route_id(route_id: u32) -> RouteMatch {
-    if route_id >= FALLBACK_POST_OFFSET && route_id < OPTIONS_OFFSET {
-        .PostFallback(route_id - FALLBACK_POST_OFFSET)
-    } else {
-        .Primary(route_id)
-    }
-}
-
-/// Opt-in standard `/healthz` and `/readyz` inline probe routes.
-pub fn probe_routes(health_id: u32 = PROBE_HEALTH_ID, ready_id: u32 = PROBE_READY_ID) -> Vec<RouteSpec> {
-    [
-        RouteSpec { id: health_id, method: .Get, path: "/healthz", lane: .Inline, body_plan: .Discard, op_name: "health", is_probe: true },
-        RouteSpec { id: ready_id, method: .Get, path: "/readyz", lane: .Inline, body_plan: .Discard, op_name: "ready", is_probe: true },
-    ]
-}
-
-/// Opt-in standard `/healthz` and `/readyz` handler wired to `ServerLifecycle.is_ready()`.
-pub fn dispatch_probe(
-    route_id: u32,
-    health_id: u32 = PROBE_HEALTH_ID,
-    ready_id: u32 = PROBE_READY_ID,
-) -> Option<http.Response> needs { ServerLifecycle } {
-    if route_id == health_id {
-        return .Some(http.Response {
-            status: 200u16,
-            content_type: "application/json",
-            headers: "",
-            body: .Text("{\"status\":\"ok\"}"),
-        })
-    }
-    if route_id == ready_id {
-        return if ServerLifecycle.is_ready() {
-            .Some(http.Response {
-                status: 200u16,
-                content_type: "application/json",
-                headers: "",
-                body: .Text("{\"status\":\"ready\"}"),
-            })
-        } else {
-            .Some(http.Response {
-                status: 503u16,
-                content_type: "application/json",
-                headers: "",
-                body: .Text("{\"status\":\"draining\"}"),
-            })
-        }
-    }
-    .None
-}
-
-/// Parses an HTTP method name (uppercase ASCII) into `http.Method`.
-pub fn parse_http_method(raw: str) -> http.Method fails { vein.core.Error } {
-    match raw.trim().upper() {
-        "GET" => .Get,
-        "HEAD" => .Head,
-        "POST" => .Post,
-        "PUT" => .Put,
-        "DELETE" => .Delete,
-        "PATCH" => .Patch,
-        "OPTIONS" => .Options,
-        "QUERY" => .Query,
-        other => fail vein.core.invalid_input("invalid_http_method", "unsupported HTTP method '$other'"),
-    }
-}
-
-/// Derives a `RouteSpec` directly from a `vein.core.OpDef` so `Registry` and
-/// `Dispatcher.routes()` share a single source of truth.
-pub fn RouteSpec.from_op(
-    id: u32,
-    op: vein.core.OpDef,
-    sse: Option<SseOptions> = .None,
-    ws: Option<WsOptions> = .None,
-) -> RouteSpec fails { vein.core.Error } {
-    let hb = match op.http {
-        .Some(b) => b,
-        .None => fail vein.core.invalid_input("missing_http_binding", "operation '${op.name}' has no HTTP binding"),
-    }
-    let method = parse_http_method(hb.method)?
-    let eff_sse: Option<SseOptions> = if op.kind == .Stream {
-        match sse {
-            .Some(s) => .Some(s),
-            .None => .Some(SseOptions {}),
-        }
-    } else {
-        sse
-    }
-    if op.kind == .BidiStream && ws.is_none() {
-        fail vein.core.invalid_input("missing_ws_options", "BidiStream operation '${op.name}' requires explicit WsOptions")
-    }
-    let is_bodyless = method == .Get || method == .Head || method == .Delete || method == .Options
-    let no_body_expected = op.input_type.is_none() && (is_bodyless || hb.accepted_media_types.len() == 0u64)
-    let body_plan: http.BodyPlan = if ws.is_some() {
-        .Discard
-    } else if hb.lane == .Worker {
-        .Worker { max_bytes: .Some(if no_body_expected { 0u64 } else { hb.max_body }) }
-    } else if no_body_expected {
-        .Discard
-    } else {
-        .Buffer { max_bytes: .Some(hb.max_body) }
-    }
-    RouteSpec {
-        id,
-        method,
-        path: hb.path.clone(),
-        lane: hb.lane,
-        body_plan,
-        max_body: hb.max_body,
-        accepted_media_types: hb.accepted_media_types.clone(),
-        produced_media_types: ["application/json"],
-        op_name: op.name.clone(),
-        is_probe: hb.is_probe,
-        compat_post_fallback: hb.compat_post_fallback,
-        deprecation_at: hb.deprecation_at,
-        sunset: hb.sunset.clone(),
-        sse: eff_sse,
-        ws: ws.clone(),
-    }
-}
-
-/// Verifies 1-to-1 parity between every HTTP-bound `OpDef` in `reg` and `routes`.
-pub fn verify_registry_routes(reg: vein.core.Registry, routes: [RouteSpec]) fails { vein.core.Error } {
-    let matched_indices: Vec<u64> = []
-    for i in 0..reg.ops.len() {
-        let op = reg.ops[i]
-        let hb = match op.http {
-            .Some(b) => b,
-            .None => continue,
-        }
-        let want_method = parse_http_method(hb.method)?
-        let found_idx: Option<u64> = .None
-        for j in 0..routes.len() {
-            let r = routes[j]
-            if r.method == want_method && r.path == hb.path {
-                found_idx = .Some(j)
-                break
-            }
-        }
-        let r_idx = match found_idx {
-            .Some(idx) => idx,
-            .None => fail vein.core.conflict("route_missing", "registry op '${op.name}' (${hb.method} ${hb.path}) is missing from Dispatcher.routes()"),
-        }
-        let r = routes[r_idx]
-        if r.lane != hb.lane {
-            fail vein.core.conflict("route_lane_mismatch", "route '${hb.method} ${hb.path}' lane mismatch between Registry and RouteSpec")
-        }
-        if r.compat_post_fallback != hb.compat_post_fallback {
-            fail vein.core.conflict("route_fallback_mismatch", "route '${hb.method} ${hb.path}' compat_post_fallback mismatch")
-        }
-        if r.is_probe != hb.is_probe {
-            fail vein.core.conflict("route_probe_mismatch", "route '${hb.method} ${hb.path}' is_probe mismatch")
-        }
-        if (op.kind == .Stream) != r.sse.is_some() {
-            fail vein.core.conflict("route_sse_mismatch", "route '${hb.method} ${hb.path}' SSE stream kind mismatch")
-        }
-        if (op.kind == .BidiStream) != r.ws.is_some() {
-            fail vein.core.conflict("route_ws_mismatch", "route '${hb.method} ${hb.path}' WebSocket kind mismatch")
-        }
-        matched_indices.push(r_idx)
-    }
-    for j in 0..routes.len() {
-        if !matched_indices.contains(j) {
-            let r = routes[j]
-            fail vein.core.conflict("extra_route", "Dispatcher route '${http.method_name(r.method)} ${r.path}' is missing from Registry")
-        }
-    }
-}
-
-pub struct ServerOptions {
-    pub problem_policy: http.ProblemPolicy = .Redact
-    pub problem_type_base_uri: str = ""
-    pub www_authenticate: str = ""
-    pub propagation: vein.trace.PropagationConfig = vein.trace.PropagationConfig {}
-    pub cors_origins: Vec<str> = []
-    pub cors_allow_headers: str = "Content-Type, Authorization, X-Request-Id, traceparent, tracestate, baggage"
-    pub cors_allow_credentials: bool = false
-}
-
-/// Per-path compiled discovery metadata derived from `http.MethodSet`.
-pub struct PathDiscovery {
-    pub path: str
-    pub options_route_id: u32
-    pub has_explicit_options: bool
-    pub methods: http.MethodSet
-    pub allow_header: str
-    pub accept_query: Vec<str>
-    pub is_probe: bool
-}
-
-/// Precompiled route table built once at startup (avoids per-request `Dispatcher.routes()`
-/// and `CorsConfig` rebuilds, validates route ID bounds, and computes exact per-path `Allow`).
-pub struct CompiledRoutes {
-    pub routes: Vec<RouteSpec>
-    pub paths: Vec<PathDiscovery>
-    pub cors_config: http.CorsConfig
-}
-
-priv fn push_unique_str(mut list: Vec<str>, val: str) {
-    for i in 0..list.len() {
-        if list[i] == val {
-            return
-        }
-    }
-    list.push(val.clone())
-}
-
-pub fn CompiledRoutes.compile(
-    routes: Vec<RouteSpec>,
-    origins: Vec<str>,
-    allow_headers: str,
-    allow_credentials: bool = false,
-) -> CompiledRoutes fails { http.RouteConflict } {
-    if allow_credentials {
-        if origins.len() == 0u64 {
-            fail http.RouteConflict.InvalidPattern {
-                index: 0u64,
-                path: "",
-                reason: "cors_allow_credentials requires explicit non-empty cors_origins",
-            }
-        }
-        for oi in 0..origins.len() {
-            let orig = origins[oi].trim()
-            if orig.is_empty() || orig == "*" {
-                fail http.RouteConflict.InvalidPattern {
-                    index: 0u64,
-                    path: "",
-                    reason: "cors_allow_credentials forbids empty or wildcard '*' cors_origins",
-                }
-            }
-        }
-    }
-    for i in 0..routes.len() {
-        let r = routes[i]
-        if r.id >= FALLBACK_POST_OFFSET {
-            fail http.RouteConflict.InvalidPattern {
-                index: i,
-                path: r.path.clone(),
-                reason: "route id ${r.id} must be < $FALLBACK_POST_OFFSET (reserved for companion routes)",
-            }
-        }
-        for j in (i + 1u64)..routes.len() {
-            if routes[j].id == r.id {
-                fail http.RouteConflict.DuplicateRouteId { id: r.id }
-            }
-        }
-        if r.sse.is_some() && r.ws.is_some() {
-            fail http.RouteConflict.InvalidPattern {
-                index: i,
-                path: r.path.clone(),
-                reason: "route cannot enable both sse and ws",
-            }
-        }
-        match r.ws {
-            .Some(ws_opts) => {
-                if r.method != .Get || r.lane != .Inline {
-                    fail http.RouteConflict.InvalidPattern {
-                        index: i,
-                        path: r.path.clone(),
-                        reason: "WebSocket route must use GET on Inline lane",
-                    }
-                }
-                for oi in 0..ws_opts.allowed_origins.len() {
-                    let orig = ws_opts.allowed_origins[oi].trim()
-                    if orig.is_empty() || orig == "*" {
-                        fail http.RouteConflict.InvalidPattern {
-                            index: i,
-                            path: r.path.clone(),
-                            reason: "WebSocket allowed_origins forbids empty or wildcard '*' entries",
-                        }
-                    }
-                }
-            },
-            .None => (),
-        }
-    }
-
-    let paths: Vec<PathDiscovery> = []
-    for i in 0..routes.len() {
-        let r = routes[i]
-        let found_idx: Option<u64> = for p in 0..paths.len() {
-            if paths[p].path == r.path {
-                break .Some(p)
-            }
-        } else {
-            .None
-        }
-        let idx = match found_idx {
-            .Some(p) => p,
-            .None => {
-                let next_idx = paths.len()
-                paths.push(PathDiscovery {
-                    path: r.path.clone(),
-                    options_route_id: OPTIONS_OFFSET + next_idx.to_u32(),
-                    has_explicit_options: false,
-                    methods: http.MethodSet.of(.Options),
-                    allow_header: "",
-                    accept_query: [],
-                    is_probe: r.is_probe,
-                })
-                next_idx
-            },
-        }
-        paths[idx].methods.insert(r.method)
-        if r.method == .Get {
-            paths[idx].methods.insert(.Head)
-        }
-        if r.method == .Options {
-            paths[idx].has_explicit_options = true
-        }
-        if r.compat_post_fallback && r.method == .Query {
-            paths[idx].methods.insert(.Post)
-        }
-        if r.method == .Query {
-            for m in 0..r.accepted_media_types.len() {
-                match try normalize_accept_query_item(r.accepted_media_types[m]) {
-                    .Ok(norm_mt) => push_unique_str(mut paths[idx].accept_query, norm_mt),
-                    .Err(e) => {
-                        fail http.RouteConflict.InvalidPattern {
-                            index: i,
-                            path: r.path.clone(),
-                            reason: e.message(),
-                        }
-                    },
-                }
-            }
-        }
-    }
-
-    for p in mut paths {
-        p.allow_header = format_allow_header(p.methods)
-    }
-
-    let cors_config = cors_config_for_routes(origins, allow_headers, routes.view_of(), allow_credentials)
-    CompiledRoutes { routes: routes.clone(), paths, cors_config }
-}
-
-pub fn CompiledRoutes.find_path_by_options_id(compiled: CompiledRoutes, route_id: u32) -> Option<PathDiscovery> {
-    if route_id < OPTIONS_OFFSET {
-        return .None
-    }
-    for i in 0..compiled.paths.len() {
-        if compiled.paths[i].options_route_id == route_id {
-            return .Some(compiled.paths[i].clone())
-        }
-    }
-    .None
-}
-
-pub fn CompiledRoutes.find_path(compiled: CompiledRoutes, path: str) -> Option<PathDiscovery> {
-    for i in 0..compiled.paths.len() {
-        if compiled.paths[i].path == path {
-            return .Some(compiled.paths[i].clone())
-        }
-    }
-    .None
-}
-
 /// Application-implemented, shareable route dispatcher consumed by `AdapterExchangeCompiled`,
 /// `AdapterWorkerCompiled`, and `vein.test.TestExchange`.
 pub shareable service Dispatcher {
-    fn routes() -> Vec<RouteSpec>
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
         fail vein.core.not_found("route", std.text.show(route_id))
     }
@@ -413,52 +21,48 @@ pub shareable service Dispatcher {
     fn on_ws_close(_route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, _close: WsCloseSummary) {}
 }
 
-/// Registers every precompiled `RouteSpec` onto `http.RouterBuilder` with fail-fast `RouteConflict` checks.
-/// Validates route IDs `< FALLBACK_POST_OFFSET` and automatically registers:
-/// - Opt-in `POST` fallback route (identical `max_body` and `BodyPlan`) when `compat_post_fallback: true` on `.Query`.
-/// - Per-path `OPTIONS` discovery/preflight route when not explicitly registered.
-pub fn register_compiled_routes(mut b: http.RouterBuilder, compiled: CompiledRoutes) fails { http.RouteConflict } {
-    for i in 0..compiled.routes.len() {
-        let r = compiled.routes[i]
-        let eff_plan: http.BodyPlan = if r.ws.is_some() {
-            .Discard
-        } else {
-            match r.body_plan {
-                .Discard => .Discard,
-                .Buffer { .. } => .Buffer { max_bytes: .Some(r.max_body) },
-                .Spool { .. } => .Spool { max_bytes: r.max_body },
-                .Pipe => .Pipe,
-                .Worker { .. } => .Worker { max_bytes: .Some(r.max_body) },
-            }
-        }
-        b.add_with_plan(r.method, r.path, r.id, eff_plan)?
-        if r.compat_post_fallback && r.method == .Query {
-            b.add_with_plan(.Post, r.path, r.id + FALLBACK_POST_OFFSET, eff_plan)?
-        }
-    }
-    for i in 0..compiled.paths.len() {
-        let pd = compiled.paths[i]
-        if !pd.has_explicit_options {
-            b.add_with_plan(.Options, pd.path, pd.options_route_id, .Discard)?
-        }
+pub struct ServerOptions {
+    pub problem_policy: http.ProblemPolicy = .Redact
+    pub problem_type_base_uri: str = ""
+    pub www_authenticate: str = ""
+    pub propagation: vein.trace.PropagationConfig = vein.trace.PropagationConfig {}
+    pub cors_origins: Vec<str> = []
+    pub cors_allow_headers: str = "Content-Type, Authorization, X-Request-Id, traceparent, tracestate, baggage"
+    pub cors_allow_credentials: bool = false
+}
+
+/// Shared redacted principal field extractor for HTTP, SSE, and WebSocket logs.
+pub fn principal_log_fields(ctx: vein.core.Context) -> (str, str, str, str) {
+    match ctx.principal {
+        .Some(p) => (
+            p.subject.clone(),
+            p.scheme.clone(),
+            match p.tenant_id { .Some(t) => t.clone(), .None => "" },
+            match p.session_ref { .Some(r) => r.clone(), .None => "" },
+        ),
+        .None => ("", "", "", ""),
     }
 }
 
-pub fn find_route(routes: [RouteSpec], route_id: u32) -> Option<RouteSpec> {
-    if route_id >= OPTIONS_OFFSET {
-        return .None
+/// Merges `token` into an existing `Vary` header (case-insensitive dedup) instead of replacing it.
+pub fn merge_vary_header(move res: http.Response, token: str) -> http.Response {
+    match res.header("vary") {
+        .None => res.with_header("Vary", token),
+        .Some(existing) => {
+            let parts = existing.split(",")
+            for i in 0..parts.len() {
+                if std.text.eq_ignore_ascii_case(parts[i].trim(), token) {
+                    return res
+                }
+            }
+            let merged = if existing.trim().is_empty() {
+                token.clone()
+            } else {
+                "${existing.trim()}, $token"
+            }
+            res.with_header("Vary", merged)
+        },
     }
-    let base_id = if route_id >= FALLBACK_POST_OFFSET {
-        route_id - FALLBACK_POST_OFFSET
-    } else {
-        route_id
-    }
-    for i in 0..routes.len() {
-        if routes[i].id == base_id {
-            return .Some(routes[i].clone())
-        }
-    }
-    .None
 }
 
 priv fn copy_header_if_present(req: http.Request, mut headers: http.ClientHeaders, name: str) {
@@ -510,10 +114,24 @@ priv fn finalize_response(
     } else {
         move res2
     }
+    let res4 = res3.with_header("X-Content-Type-Options", "nosniff")
     if config.cors_origins.len() > 0u64 && req.method() != .Options {
-        req.apply_cors(mut res3, cors_cfg)
+        let prev_vary = res4.header("vary")
+        req.apply_cors(mut res4, cors_cfg)
+        match prev_vary {
+            .Some(pv) => {
+                let parts = pv.split(",")
+                for pi in 0..parts.len() {
+                    let tok = parts[pi].trim()
+                    if !tok.is_empty() {
+                        res4 = merge_vary_header(move res4, tok)
+                    }
+                }
+            },
+            .None => (),
+        }
     }
-    res3
+    res4
 }
 
 priv fn method_not_allowed_response(
@@ -597,7 +215,13 @@ pub fn check_request_head(
             if is_body_write && !is_fallback_post && (r.body_plan == .Discard || r.accepted_media_types.len() == 0u64) {
                 return .Proceed
             }
-            match try validate_content_type(req.header("content-type"), r.accepted_media_types.view_of()) {
+            let head = req.head()
+            let ct_opt = req.header("content-type")
+            if r.is_form && !is_fallback_post && !head.chunked && head.content_length == 0u64 && ct_opt.is_none() {
+                return .Proceed
+            }
+            let is_query_or_fallback = req.method() == .Query || is_fallback_post
+            match try validate_content_type(ct_opt, r.accepted_media_types.view_of()) {
                 .Ok(_) => .Proceed,
                 .Err(e) => {
                     let start_ns = std.sys.Clock.now()
@@ -612,7 +236,7 @@ pub fn check_request_head(
                     root_span.set_str("http.route", r.path)
 
                     let error_code = e.code()
-                    let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                    let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate, is_query_or_fallback)
                     let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
                     let status = res.status
                     let bytes_out = res.body.len()
@@ -684,15 +308,7 @@ priv fn emit_http_access(
     bytes_out: u64,
     is_probe: bool,
 ) needs { std.Log } {
-    let (principal_sub, auth_scheme, tenant_id, session_ref) = match ctx.principal {
-        .Some(p) => (
-            p.subject.clone(),
-            p.scheme.clone(),
-            match p.tenant_id { .Some(t) => t.clone(), .None => "" },
-            match p.session_ref { .Some(r) => r.clone(), .None => "" },
-        ),
-        .None => ("", "", "", ""),
-    }
+    let (principal_sub, auth_scheme, tenant_id, session_ref) = principal_log_fields(ctx)
     vein.log.emit_access(ctx, vein.log.AccessRecord {
         protocol: .Http,
         method: method.clone(),
@@ -850,7 +466,7 @@ pub fn execute_request_compiled(
                                 .Ok(_) => (),
                                 .Err(e) => {
                                     let code = e.code()
-                                    let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                                    let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate, true)
                                     return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: code, bytes_in, is_probe, start_ns })
                                 },
                             }
@@ -932,7 +548,7 @@ pub fn execute_request_compiled(
                                 route: route_path.clone(),
                                 lane: lane_name.clone(),
                                 start_ns,
-                                frames_sent: pushed_count,
+                                initial_frames_sent: pushed_count,
                             }),
                             .None => (),
                         }
@@ -1097,7 +713,8 @@ pub fn execute_request_compiled(
         } catch {
             e => {
                 error_code = e.code()
-                error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                let is_query_or_fb = req.method() == .Query || is_fallback_post
+                error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate, is_query_or_fb)
             },
         }
     }
@@ -1154,6 +771,7 @@ pub layer AdapterExchangeCompiled(
                 match rt.try_send_ws_handover(WsHandover { pending: move pending, detached: move detached }) {
                     .Ok(()) => .None,
                     .Err(handover) => {
+                        rt.release_ws_handover_slot()
                         rt.release_ws_permit()
                         let WsHandover { pending: _, detached: rejected_conn } = move handover
                         .Some(move rejected_conn)

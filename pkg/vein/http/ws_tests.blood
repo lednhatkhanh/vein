@@ -32,7 +32,7 @@ priv fn ws_idle_opts() -> WsOptions {
 }
 
 priv layer WsTestDispatcher(hub: WsHub): Dispatcher {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         [
             RouteSpec {
                 id: WS_ROUTE_CHAT,
@@ -63,7 +63,7 @@ priv layer WsTestDispatcher(hub: WsHub): Dispatcher {
     }
     fn on_ws_open(route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, sender: WsSender) {
         if route_id == WS_ROUTE_CHAT {
-            let _ = hub.join("room1", sender.share())
+            let _ = try hub.join("room1", sender.share())
         }
     }
     fn on_ws_message(route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, msg: http.WsMessage, sender: WsSender) {
@@ -329,6 +329,7 @@ priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Pol
         let _ = try std.sys.Poll.wait(mut join_poller, mut join_evs, .Some(5_000_000u64))
     }
     assert hub.member_count("room1") == 2u64
+    assert hub.evicted_slow_consumers() == 0u64
     let bcast = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("bcast:hi").view_of(), .Some(mask))
     std.sys.Net.send(fd1, bcast.view_of())?
     let b1 = recv_one_ws_frame(fd1, mut tail1)?

@@ -34,6 +34,7 @@ pub fn ServeConfig.from_runtime(config: vein.config.RuntimeConfig) -> ServeConfi
         retry_after_secs: retry_after,
         drain_ms: config.server.drain_ms.ms,
         pre_stop_ms: config.server.pre_stop_ms.ms,
+        max_body_bytes: config.server.max_body_bytes.bytes,
         options: ServerOptions {
             propagation: vein.trace.PropagationConfig {
                 request_id_policy: req_id_policy,
@@ -298,6 +299,13 @@ pub fn ServiceRuntime.init(
     serve_cfg.max_ws_connections = options.max_ws_connections
     serve_cfg.ws_handover_queue = options.ws_handover_queue
     serve_cfg.unlink_stale_socket = options.unlink_stale_socket
+    match try std.crypto.SipKey.random() {
+        .Ok(k) => serve_cfg.sip_key = .Some(k),
+        .Err(_) => {
+            std.sys.Stdio.eprintln("${options.name}: failed to seed CSPRNG SipKey")
+            return .Exit(1u8)
+        },
+    }
     serve_cfg.options.problem_policy = options.problem_policy
     serve_cfg.options.problem_type_base_uri = options.problem_type_base_uri.clone()
     serve_cfg.options.www_authenticate = options.www_authenticate.clone()

@@ -1,7 +1,5 @@
 namespace auth_api
 
-pub const ROUTE_HEALTH: u32 = vein.http.PROBE_HEALTH_ID
-pub const ROUTE_READY: u32 = vein.http.PROBE_READY_ID
 pub const ROUTE_REGISTER: u32 = 10u32
 pub const ROUTE_LOGIN: u32 = 11u32
 pub const ROUTE_LOGOUT: u32 = 12u32
@@ -20,25 +18,14 @@ pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
     compat_post_fallback: true,
 }
 
-pub fn auth_routes() -> Vec<vein.http.RouteSpec> {
-    let reg = auth_registry()
-    let ids: [u32] = [
-        ROUTE_HEALTH,
-        ROUTE_READY,
-        ROUTE_REGISTER,
-        ROUTE_LOGIN,
-        ROUTE_LOGOUT,
-        ROUTE_ME,
-        ROUTE_SEARCH_ITEMS,
-    ]
-    let out: Vec<vein.http.RouteSpec> = []
-    for i in 0..reg.ops.len() {
-        match try vein.http.RouteSpec.from_op(ids[i], reg.ops[i]) {
-            .Ok(r) => out.push(r),
-            .Err(_) => (),
-        }
-    }
-    out
+pub fn auth_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+    vein.http.routes_from_registry(auth_registry(), [
+        vein.http.RouteEntry { op_name: "register", id: ROUTE_REGISTER },
+        vein.http.RouteEntry { op_name: "login", id: ROUTE_LOGIN },
+        vein.http.RouteEntry { op_name: "logout", id: ROUTE_LOGOUT },
+        vein.http.RouteEntry { op_name: "me", id: ROUTE_ME },
+        vein.http.RouteEntry { op_name: "search_items", id: ROUTE_SEARCH_ITEMS },
+    ])?
 }
 
 priv fn validate_credentials(input: CredentialsInput) fails { vein.core.Error } {
@@ -64,8 +51,8 @@ pub layer AuthApiDispatcher(
     jwt_cfg: vein.auth.JwtConfig,
     session_cfg: vein.auth.SessionConfig,
 ): vein.http.Dispatcher needs { UserStore, vein.auth.SessionStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.sys.Clock, std.sys.Random } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
-        auth_routes()
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+        auth_routes()?
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
         match vein.http.dispatch_probe(route_id) {
@@ -91,7 +78,7 @@ pub layer AuthApiDispatcher(
             },
             ROUTE_LOGIN => {
                 // Mitigate login CSRF explicitly on this .Public cookie-setting route.
-                match vein.http.check_cookie_csrf(req, session_cfg.csrf) {
+                match vein.http.check_cookie_csrf(req, session_cfg.csrf, .Auto) {
                     .Some(_) => fail vein.core.forbidden("cross-site request rejected"),
                     .None => (),
                 }

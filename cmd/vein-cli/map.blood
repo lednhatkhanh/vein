@@ -39,6 +39,22 @@ priv fn format_security_suffix(reg: vein.core.Registry, op: vein.core.OpDef) -> 
     }
 }
 
+priv fn scalar_kind_name(kind: vein.core.ScalarKind) -> str {
+    match kind {
+        .Str => "str",
+        .Bool => "bool",
+        .Int32 => "i32",
+        .Int64 => "i64",
+        .Float64 => "f64",
+        .Id => "id",
+        .Uuid => "uuid",
+        .DateTime => "datetime",
+        .Decimal => "decimal",
+        .Json => "json",
+        .Bytes => "bytes",
+    }
+}
+
 /// Pure `vein map` command decoding `vein.core.Registry` via `Registry.from_json`
 /// (single source of truth, zero duplicate cursor crawling).
 pub fn cmd_map_parsed(move reg_path: str, filter: str, as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -76,7 +92,24 @@ pub fn cmd_map_parsed(move reg_path: str, filter: str, as_json: bool) -> u8 need
         }
         let sec = format_security_suffix(reg, op)
         match op.http {
-            .Some(hb) => lines.push("${hb.method} ${hb.path} (${hb.lane.as_str()}) -> ${op.name}$sec"),
+            .Some(hb) => {
+                let extra: Vec<str> = []
+                if hb.path_params.len() > 0u64 {
+                    let pnames: Vec<str> = []
+                    for j in 0..hb.path_params.len() {
+                        pnames.push("${hb.path_params[j].name}:${scalar_kind_name(hb.path_params[j].kind)}")
+                    }
+                    extra.push("params=[${std.text.join(pnames, ",")}]")
+                }
+                if hb.accepted_media_types.len() > 0u64 && !(hb.accepted_media_types.len() == 1u64 && hb.accepted_media_types[0] == "application/json") {
+                    extra.push("in=[${std.text.join(hb.accepted_media_types, ",")}]")
+                }
+                if hb.produced_media_types.len() > 0u64 && !(hb.produced_media_types.len() == 1u64 && hb.produced_media_types[0] == "application/json") {
+                    extra.push("out=[${std.text.join(hb.produced_media_types, ",")}]")
+                }
+                let extra_str = if extra.len() > 0u64 { " {${std.text.join(extra, " ")}}" } else { "" }
+                lines.push("${hb.method} ${hb.path} (${hb.lane.as_str()}) -> ${op.name}$sec$extra_str")
+            },
             .None => lines.push("op ${op.name}$sec"),
         }
     }

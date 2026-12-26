@@ -12,8 +12,11 @@ pub struct ServeConfig {
     pub pre_stop_ms: u64 = 0u64
     /// Safely removes a stale non-listening Unix domain socket file before `bind_unix`.
     pub unlink_stale_socket: bool = true
+    pub max_body_bytes: u64 = 1_048_576u64
     pub max_ws_connections: u64 = 1_024u64
     pub ws_handover_queue: u64 = 64u64
+    /// Optional CSPRNG `SipKey` seeded by `ServiceRuntime.init` (falls back to zero key only in bare test helpers).
+    pub sip_key: Option<std.crypto.SipKey> = .None
     pub options: ServerOptions = ServerOptions {}
 }
 
@@ -35,19 +38,13 @@ priv fn reap_finished_ws(
         match done_ch.try_recv() {
             .Ok(done_id) => {
                 let kept: Vec<WsTaskEntry> = Vec.new_linear<WsTaskEntry>()
-                loop {
-                    match try active.pop_linear() {
-                        .Ok(entry) => {
-                            if entry.id == done_id {
-                                join_ws_entry(move entry)
-                            } else {
-                                kept.push_linear(move entry)
-                            }
-                        },
-                        .Err(_) => break,
+                for entry in move active {
+                    if entry.id == done_id {
+                        join_ws_entry(move entry)
+                    } else {
+                        kept.push_linear(move entry)
                     }
                 }
-                active.drain_with { move entry => join_ws_entry(move entry) }
                 active = move kept
             },
             .Err(_) => break,
@@ -85,6 +82,7 @@ priv fn run_ws_supervisor(
             active = reap_finished_ws(done_ch, move active)
             match try ws_ch.recv() {
                 .Ok(handover) => {
+                    rt.release_ws_handover_slot()
                     let sid = handover.pending.flight_id
                     let job = WsDispatchJob {
                         handover: move handover,
@@ -289,8 +287,10 @@ priv struct ServerRuntime {
 
 priv fn init_server_runtime(lc: LifecycleHandle, handle: http.ServerHandle, config: ServeConfig) -> ServerRuntime {
     lc.attach_server(handle.share())
-    let realtime = RealtimeHandle.new(config.max_ws_connections)
-    let ws_ch = std.sync.Channel.new<WsHandover>(if config.ws_handover_queue == 0u64 { 64u64 } else { config.ws_handover_queue })
+    let key = config.sip_key ?? std.crypto.SipKey.from_bytes([0u8; 16])
+    let qcap = if config.ws_handover_queue == 0u64 { 64u64 } else { config.ws_handover_queue }
+    let realtime = RealtimeHandle.new(key, config.max_ws_connections, qcap)
+    let ws_ch = std.sync.Channel.new<WsHandover>(qcap)
     realtime.attach_ws_sink(ws_ch.sink())
     let stop_watch = std.sync.Shared.new_atomic<bool>(false)
     ServerRuntime {
@@ -515,6 +515,26 @@ priv fn run_bound_unix(
     RunOutcome { ok: ok && run_done_ok, shutdown_start_ns: shutdown_start_ns }
 }
 
+priv fn compile_dispatcher_routes(config: ServeConfig) -> CompiledRoutes needs { Dispatcher } fails { http.RouteConflict } {
+    let raw_routes = match try Dispatcher.routes() {
+        .Ok(r) => r,
+        .Err(e) => {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: "Dispatcher.routes() failed: ${e.message()}",
+            }
+        },
+    }
+    CompiledRoutes.compile(
+        raw_routes,
+        config.options.cors_origins,
+        config.options.cors_allow_headers,
+        config.options.cors_allow_credentials,
+        config.max_body_bytes,
+    )?
+}
+
 priv fn serve_tcp_core(
     config: ServeConfig,
     lc: LifecycleHandle,
@@ -529,7 +549,7 @@ priv fn serve_tcp_core(
             return 1u8
         },
     }
-    let compiled = match try CompiledRoutes.compile(Dispatcher.routes(), config.options.cors_origins, config.options.cors_allow_headers, config.options.cors_allow_credentials) {
+    let compiled = match try compile_dispatcher_routes(config) {
         .Ok(c) => c,
         .Err(e) => {
             close_signal_watcher(move sig)
@@ -549,6 +569,7 @@ priv fn serve_tcp_core(
         addr: config.host,
         port: config.port,
         drain_ms: config.drain_ms,
+        config: http.Config { max_body: config.max_body_bytes },
     }
     match try http.BoundServer.bind(srv_cfg) {
         .Err(e) => {
@@ -579,7 +600,7 @@ priv fn serve_unix_core(
             return 1u8
         },
     }
-    let compiled = match try CompiledRoutes.compile(Dispatcher.routes(), config.options.cors_origins, config.options.cors_allow_headers, config.options.cors_allow_credentials) {
+    let compiled = match try compile_dispatcher_routes(config) {
         .Ok(c) => c,
         .Err(e) => {
             close_signal_watcher(move sig)
@@ -605,7 +626,10 @@ priv fn serve_unix_core(
             return 1u8
         },
     }
-    let srv_cfg = http.ServerConfig { drain_ms: config.drain_ms }
+    let srv_cfg = http.ServerConfig {
+        drain_ms: config.drain_ms,
+        config: http.Config { max_body: config.max_body_bytes },
+    }
     match try http.BoundServer.bind_unix(sock_path, srv_cfg) {
         .Err(e) => {
             pool.release()

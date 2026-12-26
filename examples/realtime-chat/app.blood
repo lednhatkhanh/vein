@@ -1,7 +1,5 @@
 namespace realtime_chat
 
-pub const ROUTE_HEALTH: u32 = 1u32
-pub const ROUTE_READY: u32 = 2u32
 pub const ROUTE_POST_MESSAGE: u32 = 3u32
 pub const ROUTE_SSE_GET: u32 = 4u32
 pub const ROUTE_SSE_QUERY: u32 = 5u32
@@ -9,34 +7,14 @@ pub const ROUTE_WS_CHAT: u32 = 6u32
 
 pub const CHAT_DEFAULT_ROOM: str = "general"
 
-pub fn chat_routes() -> Vec<vein.http.RouteSpec> {
-    [
-        vein.http.RouteSpec { id: ROUTE_HEALTH, method: .Get, path: "/healthz", lane: .Inline, body_plan: .Discard, is_probe: true },
-        vein.http.RouteSpec { id: ROUTE_READY, method: .Get, path: "/readyz", lane: .Inline, body_plan: .Discard, is_probe: true },
-        vein.http.RouteSpec { id: ROUTE_POST_MESSAGE, method: .Post, path: "/messages", lane: .Worker, body_plan: .Worker {} },
-        vein.http.RouteSpec {
-            id: ROUTE_SSE_GET,
-            method: .Get,
-            path: "/events/feed",
-            lane: .Inline,
-            body_plan: .Discard,
-            sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
-        },
-        vein.http.RouteSpec {
-            id: ROUTE_SSE_QUERY,
-            method: .Query,
-            path: "/events/feed",
-            lane: .Inline,
-            body_plan: .Buffer {},
-            accepted_media_types: ["application/json"],
-            sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
-        },
-        vein.http.RouteSpec {
+pub fn chat_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+    vein.http.routes_from_registry(chat_registry(), [
+        vein.http.RouteEntry { op_name: "post_message", id: ROUTE_POST_MESSAGE },
+        vein.http.RouteEntry { op_name: "stream_feed", id: ROUTE_SSE_GET, sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }) },
+        vein.http.RouteEntry { op_name: "query_feed", id: ROUTE_SSE_QUERY, sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }) },
+        vein.http.RouteEntry {
+            op_name: "chat_ws",
             id: ROUTE_WS_CHAT,
-            method: .Get,
-            path: "/ws/chat",
-            lane: .Inline,
-            body_plan: .Discard,
             ws: .Some(vein.http.WsOptions {
                 allowed_origins: ["https://chat.example"],
                 subprotocols: ["vein.chat.v1"],
@@ -44,7 +22,7 @@ pub fn chat_routes() -> Vec<vein.http.RouteSpec> {
                 idle_timeout_ms: 0u64,
             }),
         },
-    ]
+    ])?
 }
 
 priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseHub } {
@@ -54,20 +32,13 @@ priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseH
 }
 
 pub layer ChatDispatcher(hub: vein.http.WsHub): vein.http.Dispatcher needs { vein.http.ServerLifecycle, http.SseHub } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
-        chat_routes()
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+        chat_routes()?
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match route_id {
-            ROUTE_HEALTH => http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ok" }),
-            ROUTE_READY => {
-                if vein.http.ServerLifecycle.is_ready() {
-                    http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ready" })
-                } else {
-                    http.Response.json<HealthOutput>(503u16, HealthOutput { status: "draining" })
-                }
-            },
-            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        match vein.http.dispatch_probe(route_id) {
+            .Some(res) => return res,
+            .None => fail vein.core.not_found("route", std.text.show(route_id)),
         }
     }
     fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
@@ -110,7 +81,12 @@ pub layer ChatDispatcher(hub: vein.http.WsHub): vein.http.Dispatcher needs { vei
     }
     fn on_ws_open(route_id: u32, _ctx: vein.core.Context, _info: vein.http.WsSessionInfo, sender: vein.http.WsSender) {
         if route_id == ROUTE_WS_CHAT {
-            let _ = hub.join(CHAT_DEFAULT_ROOM, sender.share())
+            match try hub.join(CHAT_DEFAULT_ROOM, sender.share()) {
+                .Ok(()) => (),
+                .Err(e) => {
+                    let _ = sender.close(1013u16, e.code())
+                },
+            }
         }
     }
     fn on_ws_message(route_id: u32, _ctx: vein.core.Context, _info: vein.http.WsSessionInfo, msg: http.WsMessage, _sender: vein.http.WsSender) {

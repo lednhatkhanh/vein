@@ -12,7 +12,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         description: "Trusted reverse-proxy identity header verified by AuthLayer + ProxyAuth",
     })
     reg.default_security = [vein.core.SecurityRequirement { scheme: "proxy" }]
-    reg.add_type(vein.core.TypeDef.output("HealthOutput", [vein.core.FieldDef.str("status")]))
+    reg.add_probes()
     reg.add_type(vein.core.TypeDef.output("Task", [
         vein.core.FieldDef.int64("id"),
         vein.core.FieldDef.str("owner"),
@@ -38,24 +38,6 @@ pub fn tasks_registry() -> vein.core.Registry {
     ]))
 
     reg.add_op(vein.core.OpDef {
-        name: "health",
-        kind: .Query,
-        doc: "Liveness probe",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
-        security: .Public,
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "ready",
-        kind: .Query,
-        doc: "Readiness probe wired to ServerLifecycle",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
-        security: .Public,
-    })
-    reg.add_op(vein.core.OpDef {
         name: "list_tasks",
         kind: .Query,
         doc: "List tasks belonging to the authenticated principal",
@@ -66,7 +48,7 @@ pub fn tasks_registry() -> vein.core.Registry {
             path: "/tasks",
             lane: .Worker,
             query_params: [
-                vein.core.QueryParamDef { name: "done", kind: .Bool, required: false, doc: "Filter by completion status" },
+                vein.core.ParamDef { name: "done", kind: .Bool, required: false, doc: "Filter by completion status" },
             ],
         }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:read"] }] },

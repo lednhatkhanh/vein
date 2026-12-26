@@ -89,22 +89,36 @@ pub fn CookiePolicy.format_clear_cookie(policy: CookiePolicy) -> str fails { vei
     }
 }
 
-/// Extracts the active session cookie value. In `Production`, ignores unprefixed cookies as `.None`.
+/// Extracts all matching cookie values across every `Cookie` header line.
+/// In `Production`, ignores unprefixed cookies as `.None`.
 pub fn CookiePolicy.extract_cookie(policy: CookiePolicy, req: http.Request) -> Option<str> {
-    let raw = match req.header("cookie") {
-        .Some(v) => v,
-        .None => return .None,
+    let headers = match collect_header_values(req, "cookie") {
+        .Ok(v) => v,
+        .Err(()) => return .None,
     }
-    http.Cookie.get(raw, policy.effective_name())
+    let target = policy.effective_name()
+    for i in 0..headers.len() {
+        match http.Cookie.get(headers[i], target) {
+            .Some(v) => return .Some(v),
+            .None => (),
+        }
+    }
+    .None
 }
 
-/// Go 1.25 `CrossOriginProtection` CSRF policy for cookie-authenticated non-safe requests.
+/// Go 1.25 `CrossOriginProtection` CSRF policy enforced inside `AuthLayer` (before `.Public`).
 pub struct CsrfPolicy {
+    pub profile: vein.config.Profile
+    pub cookie_names: Vec<str> = []
     pub trusted_origins: Vec<str> = []
 }
 
 /// Builds a `CsrfPolicy` aligned with `ServerConfig.cors_origins`, ignoring empty and `"*"` entries.
-pub fn CsrfPolicy.from_cors_origins(cors_origins: [str]) -> CsrfPolicy {
+pub fn CsrfPolicy.from_cors_origins(
+    cors_origins: [str],
+    profile: vein.config.Profile,
+    cookie_names: Vec<str> = [],
+) -> CsrfPolicy {
     let out: Vec<str> = []
     for i in 0..cors_origins.len() {
         let orig = cors_origins[i].trim()
@@ -112,10 +126,10 @@ pub fn CsrfPolicy.from_cors_origins(cors_origins: [str]) -> CsrfPolicy {
             out.push(orig)
         }
     }
-    CsrfPolicy { trusted_origins: out }
+    CsrfPolicy { profile, cookie_names: cookie_names.clone(), trusted_origins: out }
 }
 
-priv fn ascii_lower_byte(b: u8) -> u8 {
+pub fn ascii_lower_byte(b: u8) -> u8 {
     if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
 }
 
@@ -143,7 +157,7 @@ priv fn slice_eq_ascii_ci(a: [u8], target_lower: str) -> bool {
     true
 }
 
-priv fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
+pub fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
     if s.len() < prefix_lower.len() {
         return false
     }
@@ -156,9 +170,9 @@ priv fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
 }
 
 /// Scans raw header bytes line-by-line so non-UTF-8 `obs-text` in unrelated headers
-/// never suppresses matching `Origin` / `Sec-Fetch-Site` headers. Returns `.Err(())`
-/// if a matching header's value fails UTF-8 decoding (fail-closed CSRF rejection).
-priv fn collect_header_values(req: http.Request, target_lower: str) -> Result<Vec<str>, ()> {
+/// never suppresses matching `Origin` / `Sec-Fetch-Site` / `Cookie` / `Authorization` headers.
+/// Returns `.Err(())` if a matching header's value fails UTF-8 decoding (fail-closed rejection).
+pub fn collect_header_values(req: http.Request, target_lower: str) -> Result<Vec<str>, ()> {
     let out: Vec<str> = []
     let raw_buf = req.rx.view_of()
     let sp = req.head.headers
@@ -202,12 +216,14 @@ priv fn collect_header_values(req: http.Request, target_lower: str) -> Result<Ve
     .Ok(out)
 }
 
-priv fn extract_origin_authority(origin: str) -> Option<str> {
+/// Parses an Origin URL into `(scheme_lower, normalized_authority)`.
+/// Strips default ports scheme-safely (`:443` for `https://`, `:80` for `http://`).
+priv fn parse_origin_scheme_authority(origin: str) -> Option<(str, str)> {
     let s = origin.trim()
-    let rest = if has_ascii_prefix_ci(s, "https://") {
-        s[8u64..s.len()]
+    let (scheme, rest) = if has_ascii_prefix_ci(s, "https://") {
+        ("https", s[8u64..s.len()].clone())
     } else if has_ascii_prefix_ci(s, "http://") {
-        s[7u64..s.len()]
+        ("http", s[7u64..s.len()].clone())
     } else {
         return .None
     }
@@ -218,21 +234,114 @@ priv fn extract_origin_authority(origin: str) -> Option<str> {
         }
     }
     if rest.is_empty() {
-        .None
+        return .None
+    }
+    let auth = normalize_authority(rest, scheme)
+    .Some((scheme, auth))
+}
+
+priv fn normalize_authority(raw: str, scheme: str) -> str {
+    let s = raw.trim()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        buf.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    let low = buf.to_str() ?? s.clone()
+    if scheme == "https" && low.ends_with(":443") {
+        low[0u64..(low.len() - 4u64)].clone()
+    } else if scheme == "http" && low.ends_with(":80") {
+        low[0u64..(low.len() - 3u64)].clone()
     } else {
-        .Some(rest.clone())
+        low
     }
 }
 
+priv fn has_matching_auth_cookie(req: http.Request, cookie_names: [str]) -> Result<bool, ()> {
+    let headers = collect_header_values(req, "cookie")?
+    if headers.len() == 0u64 {
+        return .Ok(false)
+    }
+    if cookie_names.len() == 0u64 {
+        for i in 0..headers.len() {
+            if !headers[i].trim().is_empty() {
+                return .Ok(true)
+            }
+        }
+        return .Ok(false)
+    }
+    for i in 0..headers.len() {
+        for j in 0..cookie_names.len() {
+            if http.Cookie.get(headers[i], cookie_names[j]).is_some() {
+                return .Ok(true)
+            }
+        }
+    }
+    .Ok(false)
+}
+
+priv fn has_pure_bearer_auth(req: http.Request, cookie_names: [str]) -> Result<bool, ()> {
+    let auths = collect_header_values(req, "authorization")?
+    if auths.len() != 1u64 {
+        return .Ok(false)
+    }
+    if !has_ascii_prefix_ci(auths[0], "bearer ") || auths[0].len() <= 7u64 {
+        return .Ok(false)
+    }
+    let has_cookie = has_matching_auth_cookie(req, cookie_names)?
+    .Ok(!has_cookie)
+}
+
+priv fn origin_matches_trusted(origin: str, policy: CsrfPolicy) -> bool {
+    let (orig_scheme, orig_auth) = match parse_origin_scheme_authority(origin) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    if policy.profile.is_production() && orig_scheme != "https" {
+        return false
+    }
+    for i in 0..policy.trusted_origins.len() {
+        let cand = policy.trusted_origins[i].trim()
+        match parse_origin_scheme_authority(cand) {
+            .Some((cs, ca)) => {
+                if policy.profile.is_production() && cs != "https" {
+                    continue
+                }
+                if cs == orig_scheme && ca == orig_auth {
+                    return true
+                }
+            },
+            .None => (),
+        }
+    }
+    false
+}
+
+priv fn origin_matches_host_or_trusted(origin: str, host: str, policy: CsrfPolicy) -> bool {
+    if origin_matches_trusted(origin, policy) {
+        return true
+    }
+    let (orig_scheme, orig_auth) = match parse_origin_scheme_authority(origin) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    if policy.profile.is_production() && orig_scheme != "https" {
+        return false
+    }
+    let norm_host = normalize_authority(host, orig_scheme)
+    !norm_host.is_empty() && orig_auth == norm_host
+}
+
 /// Zero-I/O, pre-DB header check modeled on Go 1.25 `CrossOriginProtection` (`O(n)` over `trusted_origins`).
-/// - Safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`, `QUERY`) pass immediately.
-/// - Non-safe methods (`POST` incl. `compat_post_fallback`, `PUT`, `PATCH`, `DELETE`):
-///   - Reject non-UTF-8 or duplicate `Origin` / `Sec-Fetch-Site`, `Origin: null`, and unknown `Sec-Fetch-Site`.
-///   - `Sec-Fetch-Site: same-origin | none` -> allow.
-///   - `Sec-Fetch-Site: same-site | cross-site` -> allow only if `Origin` is in `trusted_origins`.
-///   - Absent `Sec-Fetch-Site` + present `Origin` -> allow if in `trusted_origins` or authority matches `Host` (scheme-ignored behind external TLS).
-///   - Both absent -> allow (non-browser clients such as `curl -b`, CLI, tests).
-pub fn check_cookie_csrf(req: http.Request, policy: CsrfPolicy) -> Option<AuthFailureReason> {
+/// Runs on wire `POST` (incl. `compat_post_fallback`), `PUT`, `PATCH`, and `DELETE` before `.Public`
+/// short-circuiting inside `AuthLayer`.
+pub fn check_cookie_csrf(
+    req: http.Request,
+    policy: CsrfPolicy,
+    mode: CsrfMode,
+) -> Option<AuthFailureReason> {
+    if mode == .Exempt {
+        return .None
+    }
     let m = req.method()
     if m == .Get || m == .Head || m == .Options || m == .Trace || m == .Query {
         return .None
@@ -246,7 +355,11 @@ pub fn check_cookie_csrf(req: http.Request, policy: CsrfPolicy) -> Option<AuthFa
         .Ok(v) => v,
         .Err(()) => return .Some(.CsrfRejected),
     }
-    if origins.len() > 1u64 || fetch_sites.len() > 1u64 {
+    let hosts = match collect_header_values(req, "host") {
+        .Ok(v) => v,
+        .Err(()) => return .Some(.CsrfRejected),
+    }
+    if origins.len() > 1u64 || fetch_sites.len() > 1u64 || hosts.len() > 1u64 {
         return .Some(.CsrfRejected)
     }
 
@@ -256,44 +369,57 @@ pub fn check_cookie_csrf(req: http.Request, policy: CsrfPolicy) -> Option<AuthFa
         _ => (),
     }
 
-    if fetch_sites.len() == 1u64 {
-        let sfs = fetch_sites[0]
-        if std.text.eq_ignore_ascii_case(sfs, "same-origin") || std.text.eq_ignore_ascii_case(sfs, "none") {
-            return .None
+    // Pure Authorization: Bearer with no matching auth cookie skips Auto CSRF only.
+    if mode == .Auto {
+        match has_pure_bearer_auth(req, policy.cookie_names.view_of()) {
+            .Ok(true) => return .None,
+            .Ok(false) => (),
+            .Err(()) => return .Some(.CsrfRejected),
         }
-        if std.text.eq_ignore_ascii_case(sfs, "same-site") || std.text.eq_ignore_ascii_case(sfs, "cross-site") {
-            match origin_opt {
-                .Some(orig) => {
-                    if origin_matches_allowlist(orig, policy.trusted_origins.view_of()) {
-                        return .None
-                    }
-                    return .Some(.CsrfRejected)
-                },
-                .None => return .Some(.CsrfRejected),
-            }
-        }
-        return .Some(.CsrfRejected)
     }
 
+    let host_val = if hosts.len() == 1u64 { hosts[0].trim() } else { "" }
+
+    if fetch_sites.len() == 1u64 {
+        let sfs = fetch_sites[0]
+        if std.text.eq_ignore_ascii_case(sfs, "same-origin") {
+            return match origin_opt {
+                .None => .None,
+                .Some(orig) => {
+                    if origin_matches_host_or_trusted(orig, host_val, policy) {
+                        .None
+                    } else {
+                        .Some(.CsrfRejected)
+                    }
+                },
+            }
+        }
+        if std.text.eq_ignore_ascii_case(sfs, "same-site") || std.text.eq_ignore_ascii_case(sfs, "cross-site") {
+            return match origin_opt {
+                .Some(orig) => {
+                    if origin_matches_trusted(orig, policy) {
+                        .None
+                    } else {
+                        .Some(.CsrfRejected)
+                    }
+                },
+                .None => .Some(.CsrfRejected),
+            }
+        }
+        if !std.text.eq_ignore_ascii_case(sfs, "none") {
+            return .Some(.CsrfRejected)
+        }
+    }
+
+    // Absent Sec-Fetch-Site or Sec-Fetch-Site: none.
     match origin_opt {
         .Some(orig) => {
-            if origin_matches_allowlist(orig, policy.trusted_origins.view_of()) {
-                return .None
-            }
-            let req_auth = match extract_origin_authority(orig) {
-                .Some(a) => a,
-                .None => return .Some(.CsrfRejected),
-            }
-            let host = match req.header("host") {
-                .Some(h) if !h.trim().is_empty() => h.trim(),
-                _ => return .Some(.CsrfRejected),
-            }
-            if std.text.eq_ignore_ascii_case(req_auth, host) {
+            if origin_matches_host_or_trusted(orig, host_val, policy) {
                 .None
             } else {
                 .Some(.CsrfRejected)
             }
         },
-        .None => .None,
+        .None => if mode == .RequireBrowserOrigin { .Some(.CsrfRejected) } else { .None },
     }
 }

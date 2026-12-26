@@ -310,7 +310,7 @@ test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malf
             path: "/tenants/{tenant_id}/items/{id}",
             lane: .Inline,
             query_params: [
-                QueryParamDef { name: "limit", kind: .Int64, required: false, doc: "max items" },
+                ParamDef { name: "limit", kind: .Int64, required: false, doc: "max items" },
             ],
         }),
     })
@@ -384,7 +384,7 @@ test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malf
         http: .Some(HttpBinding {
             method: "GET",
             path: "/items",
-            query_params: [QueryParamDef { name: "q" }, QueryParamDef { name: "q" }],
+            query_params: [ParamDef { name: "q" }, ParamDef { name: "q" }],
         }),
     })
     assert_validate_code(bad_qp, "duplicate_query_param")
@@ -640,4 +640,64 @@ test "Registry validates security schemes, probes, empty Require, and decodes pr
         http: .Some(HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
     })
     assert_validate_code(bad_probe, "probe_not_public")
+}
+
+test "add_probes is idempotent, supports redirect statuses, typed path_params, and produced_media_types" {
+    let reg = Registry.new("web", "0.2.0")
+    reg.add_probes()
+    reg.add_probes()
+    assert reg.ops.len() == 2u64
+    assert reg.find_type("ProbeResponse").is_some()
+
+    reg.add_type(TypeDef.input("LoginForm", [FieldDef.str("email")]))
+    reg.add_type(TypeDef.output("TaskOut", [FieldDef.id("id")]))
+    reg.add_op(OpDef {
+        name: "login_form",
+        kind: .Mutation,
+        input_type: .Some("LoginForm"),
+        output_type: "TaskOut",
+        security: .Public,
+        http: .Some(HttpBinding {
+            method: "POST",
+            path: "/login/form",
+            accepted_media_types: ["Application/X-WWW-Form-Urlencoded"],
+            produced_media_types: ["TEXT/HTML"],
+            success_status: 303u16,
+        }),
+    })
+    reg.add_op(OpDef {
+        name: "get_task",
+        kind: .Query,
+        output_type: "TaskOut",
+        security: .Public,
+        http: .Some(HttpBinding {
+            method: "GET",
+            path: "/tasks/{id}",
+            path_params: [ParamDef { name: "id", kind: .Int64, required: true, doc: "Task ID" }],
+            produced_media_types: ["application/json", "text/html"],
+        }),
+    })
+    reg.validate()?
+    let spec = openapi_json(reg)
+    assert spec.contains("\"303\"")
+    assert spec.contains("\"Location\"")
+    assert spec.contains("\"application/x-www-form-urlencoded\"")
+    assert spec.contains("\"text/html\"")
+    assert spec.contains("\"format\": \"int64\"")
+
+    // Undeclared path_params missing from path fails validation.
+    let bad = Registry.new("bad", "0.2.0")
+    bad.add_type(TypeDef.output("Out", [FieldDef.str("ok")]))
+    bad.add_op(OpDef {
+        name: "missing_param",
+        kind: .Query,
+        output_type: "Out",
+        security: .Public,
+        http: .Some(HttpBinding {
+            method: "GET",
+            path: "/items",
+            path_params: [ParamDef { name: "id", kind: .Int64, required: true }],
+        }),
+    })
+    assert_validate_code(bad, "undeclared_path_param")
 }

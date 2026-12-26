@@ -1,0 +1,609 @@
+namespace vein.http
+
+/// Per-route CSRF policy mode enforced inside `AuthLayer` (before `.Public` short-circuiting).
+@derive(Copy, Eq, Show)
+pub enum CsrfMode {
+    /// Go 1.25 `CrossOriginProtection`: rejects cross-site/mismatched `Origin` and `Origin: null`;
+    /// allows requests where both `Sec-Fetch-Site` and `Origin` are absent (CLI/`curl`/webhooks).
+    Auto
+    /// Stricter browser-form mode: rejects absent `Sec-Fetch-Site` + absent `Origin` with `403`
+    /// and forbids the `Authorization: Bearer` exemption.
+    RequireBrowserOrigin
+    /// Explicitly bypasses CSRF header verification (for webhooks using HMAC signatures, etc.).
+    Exempt
+}
+
+/// Transport-level route binding paired 1-to-1 with an operation in `vein.core.Registry`.
+pub struct RouteEntry {
+    pub op_name: str
+    pub id: u32
+    pub sensitive: bool = false
+    pub trust_body_keyed_shared_cache: bool = false
+    pub csrf_mode: CsrfMode = .Auto
+    pub sse: Option<SseOptions> = .None
+    pub ws: Option<WsOptions> = .None
+}
+
+/// Explicit route declaration — no magic discovery, no hidden thread switching, no implicit fallbacks.
+pub struct RouteSpec {
+    pub id: u32
+    pub method: http.Method
+    pub path: str
+    pub lane: vein.core.ExecutionLane = .Worker
+    pub body_plan: http.BodyPlan = http.BodyPlan.Worker {}
+    pub max_body: Option<u64> = .None
+    pub is_form: bool = false
+    pub accepted_media_types: Vec<str> = ["application/json"]
+    pub produced_media_types: Vec<str> = ["application/json"]
+    pub op_name: str = ""
+    pub is_probe: bool = false
+    pub compat_post_fallback: bool = false
+    pub deprecation_at: Option<i64> = .None
+    pub sunset: str = ""
+    pub trust_body_keyed_shared_cache: bool = false
+    pub sensitive: bool = false
+    pub csrf_mode: CsrfMode = .Auto
+    pub sse: Option<SseOptions> = .None
+    pub ws: Option<WsOptions> = .None
+}
+
+/// Companion route ID offset for opt-in `compat_post_fallback` POST bindings.
+pub const FALLBACK_POST_OFFSET: u32 = 100_000u32
+/// Companion route ID offset for auto-registered per-path `OPTIONS` discovery/preflight routes.
+pub const OPTIONS_OFFSET: u32 = 300_000u32
+/// Canonical route IDs for built-in liveness/readiness probe routes.
+pub const PROBE_HEALTH_ID: u32 = 90_001u32
+pub const PROBE_READY_ID: u32 = 90_002u32
+
+/// Classified route ID separating primary routes from opt-in `compat_post_fallback` `POST` routes.
+@derive(Copy, Eq, Show)
+pub enum RouteMatch {
+    Primary(u32)
+    PostFallback(u32)
+}
+
+pub fn classify_route_id(route_id: u32) -> RouteMatch {
+    if route_id >= FALLBACK_POST_OFFSET && route_id < OPTIONS_OFFSET {
+        .PostFallback(route_id - FALLBACK_POST_OFFSET)
+    } else {
+        .Primary(route_id)
+    }
+}
+
+/// Opt-in standard `/healthz` and `/readyz` inline probe routes.
+pub fn probe_routes(health_id: u32 = PROBE_HEALTH_ID, ready_id: u32 = PROBE_READY_ID) -> Vec<RouteSpec> {
+    [
+        RouteSpec {
+            id: health_id,
+            method: .Get,
+            path: vein.core.PROBE_HEALTH_PATH,
+            lane: .Inline,
+            body_plan: .Discard,
+            max_body: .Some(0u64),
+            accepted_media_types: [],
+            op_name: "health",
+            is_probe: true,
+        },
+        RouteSpec {
+            id: ready_id,
+            method: .Get,
+            path: vein.core.PROBE_READY_PATH,
+            lane: .Inline,
+            body_plan: .Discard,
+            max_body: .Some(0u64),
+            accepted_media_types: [],
+            op_name: "ready",
+            is_probe: true,
+        },
+    ]
+}
+
+/// Opt-in standard `/healthz` and `/readyz` handler wired to `ServerLifecycle.is_ready()`.
+pub fn dispatch_probe(
+    route_id: u32,
+    health_id: u32 = PROBE_HEALTH_ID,
+    ready_id: u32 = PROBE_READY_ID,
+) -> Option<http.Response> needs { ServerLifecycle } {
+    if route_id == health_id {
+        return .Some(http.Response {
+            status: 200u16,
+            content_type: "application/json",
+            headers: "",
+            body: .Text("{\"status\":\"ok\"}"),
+        })
+    }
+    if route_id == ready_id {
+        return if ServerLifecycle.is_ready() {
+            .Some(http.Response {
+                status: 200u16,
+                content_type: "application/json",
+                headers: "",
+                body: .Text("{\"status\":\"ready\"}"),
+            })
+        } else {
+            .Some(http.Response {
+                status: 503u16,
+                content_type: "application/json",
+                headers: "",
+                body: .Text("{\"status\":\"draining\"}"),
+            })
+        }
+    }
+    .None
+}
+
+/// Parses an HTTP method name (uppercase ASCII) into `http.Method`.
+pub fn parse_http_method(raw: str) -> http.Method fails { vein.core.Error } {
+    match raw.trim().upper() {
+        "GET" => .Get,
+        "HEAD" => .Head,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "DELETE" => .Delete,
+        "PATCH" => .Patch,
+        "OPTIONS" => .Options,
+        "QUERY" => .Query,
+        other => fail vein.core.invalid_input("invalid_http_method", "unsupported HTTP method '$other'"),
+    }
+}
+
+priv fn lowercase_media_types(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let s = items[i].trim()
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+        for j in 0..s.len() {
+            buf.push_byte(ascii_lower_byte(s.byte(j)))
+        }
+        out.push(buf.to_str() ?? s.clone())
+    }
+    out
+}
+
+/// Single-source route builder binding non-probe operations in `reg` 1-to-1 to `entries` by `op_name`.
+/// Auto-binds `"health"`/`"ready"` probes to `PROBE_HEALTH_ID`/`PROBE_READY_ID` and enforces
+/// bidirectional `OpKind` <-> `(sse, ws)`, cache safety, and route-ID invariants.
+pub fn routes_from_registry(
+    reg: vein.core.Registry,
+    entries: [RouteEntry],
+) -> Vec<RouteSpec> fails { vein.core.Error } {
+    reg.validate()?
+
+    // Validate entry uniqueness and ID bounds up front.
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.op_name == "health" || e.op_name == "ready" {
+            fail vein.core.invalid_input("manual_probe_entry", "probe operation '${e.op_name}' is auto-bound; omit it from RouteEntry list")
+        }
+        if e.id == 0u32 {
+            fail vein.core.invalid_input("invalid_route_id", "route '${e.op_name}' must use non-zero id")
+        }
+        if e.id >= FALLBACK_POST_OFFSET {
+            fail vein.core.invalid_input("invalid_route_id", "route '${e.op_name}' id ${e.id} must be < $FALLBACK_POST_OFFSET")
+        }
+        if e.id == PROBE_HEALTH_ID || e.id == PROBE_READY_ID {
+            fail vein.core.conflict("probe_id_collision", "route '${e.op_name}' id ${e.id} collides with reserved probe ID")
+        }
+        for j in (i + 1u64)..entries.len() {
+            if entries[j].op_name == e.op_name {
+                fail vein.core.conflict("duplicate_route_entry", "duplicate RouteEntry for op '${e.op_name}'")
+            }
+            if entries[j].id == e.id {
+                fail vein.core.conflict("duplicate_route_id", "duplicate RouteEntry id ${e.id}")
+            }
+        }
+    }
+
+    let matched_entries: Vec<u64> = []
+    let out: Vec<RouteSpec> = []
+
+    for i in 0..reg.ops.len() {
+        let op = reg.ops[i]
+        let hb = match op.http {
+            .Some(b) => b,
+            .None => continue,
+        }
+        if hb.is_probe && (op.name == "health" || op.name == "ready") {
+            let probe_id = if op.name == "health" { PROBE_HEALTH_ID } else { PROBE_READY_ID }
+            out.push(RouteSpec {
+                id: probe_id,
+                method: parse_http_method(hb.method)?,
+                path: hb.path.clone(),
+                lane: .Inline,
+                body_plan: .Discard,
+                max_body: .Some(0u64),
+                accepted_media_types: [],
+                produced_media_types: ["application/json"],
+                op_name: op.name.clone(),
+                is_probe: true,
+                csrf_mode: .Exempt,
+            })
+            continue
+        }
+
+        let found_idx: Option<u64> = .None
+        for j in 0..entries.len() {
+            if entries[j].op_name == op.name {
+                found_idx = .Some(j)
+                break
+            }
+        }
+        let e_idx = match found_idx {
+            .Some(idx) => idx,
+            .None => fail vein.core.conflict("missing_route_entry", "registry op '${op.name}' is missing from RouteEntry list"),
+        }
+        matched_entries.push(e_idx)
+        let entry = entries[e_idx]
+
+        let method = parse_http_method(hb.method)?
+        if entry.sse.is_some() && entry.ws.is_some() {
+            fail vein.core.invalid_input("invalid_realtime_route", "operation '${op.name}' cannot enable both sse and ws")
+        }
+        if hb.compat_post_fallback && (entry.sse.is_some() || entry.ws.is_some() || op.kind == .Stream || op.kind == .BidiStream) {
+            fail vein.core.invalid_input("invalid_post_fallback", "operation '${op.name}' cannot combine compat_post_fallback with sse or ws")
+        }
+        let eff_sse: Option<SseOptions> = match op.kind {
+            .Stream => {
+                if entry.ws.is_some() {
+                    fail vein.core.invalid_input("invalid_sse_route", "Stream operation '${op.name}' cannot attach WsOptions")
+                }
+                if method != .Get && method != .Query {
+                    fail vein.core.invalid_input("invalid_sse_method", "Stream operation '${op.name}' must use GET or QUERY")
+                }
+                match entry.sse {
+                    .Some(s) => .Some(s),
+                    .None => .Some(SseOptions {}),
+                }
+            },
+            .BidiStream => {
+                if entry.sse.is_some() {
+                    fail vein.core.invalid_input("invalid_ws_route", "BidiStream operation '${op.name}' cannot attach SseOptions")
+                }
+                if entry.ws.is_none() {
+                    fail vein.core.invalid_input("missing_ws_options", "BidiStream operation '${op.name}' requires explicit WsOptions")
+                }
+                if method != .Get {
+                    fail vein.core.invalid_input("invalid_ws_method", "BidiStream operation '${op.name}' must use GET")
+                }
+                .None
+            },
+            .Query | .Mutation => {
+                if entry.sse.is_some() || entry.ws.is_some() {
+                    fail vein.core.invalid_input("unexpected_realtime_options", "operation '${op.name}' cannot attach SSE/WS options to non-streaming OpKind")
+                }
+                .None
+            },
+        }
+        if entry.trust_body_keyed_shared_cache {
+            if op.security != .Public {
+                fail vein.core.invalid_input("unsafe_shared_cache", "operation '${op.name}' sets trust_body_keyed_shared_cache on non-Public route")
+            }
+            if entry.sensitive {
+                fail vein.core.invalid_input("unsafe_shared_cache", "operation '${op.name}' cannot combine trust_body_keyed_shared_cache with sensitive: true")
+            }
+        }
+
+        let accepted = lowercase_media_types(hb.accepted_media_types.view_of())
+        let produced = lowercase_media_types(hb.produced_media_types.view_of())
+        let is_form = accepted.contains("application/x-www-form-urlencoded")
+
+        let is_bodyless = method == .Get || method == .Head || method == .Delete || method == .Options
+        let zero_body = match hb.max_body {
+            .Some(0u64) => true,
+            _ => op.input_type.is_none() && (is_bodyless || accepted.len() == 0u64),
+        }
+        let body_plan: http.BodyPlan = if entry.ws.is_some() {
+            .Discard
+        } else if hb.lane == .Worker {
+            .Worker { max_bytes: if zero_body { .Some(0u64) } else { hb.max_body } }
+        } else if zero_body {
+            .Discard
+        } else {
+            .Buffer { max_bytes: hb.max_body }
+        }
+
+        out.push(RouteSpec {
+            id: entry.id,
+            method,
+            path: hb.path.clone(),
+            lane: hb.lane,
+            body_plan,
+            max_body: hb.max_body,
+            is_form,
+            accepted_media_types: accepted,
+            produced_media_types: produced,
+            op_name: op.name.clone(),
+            is_probe: hb.is_probe,
+            compat_post_fallback: hb.compat_post_fallback,
+            deprecation_at: hb.deprecation_at,
+            sunset: hb.sunset.clone(),
+            trust_body_keyed_shared_cache: entry.trust_body_keyed_shared_cache,
+            sensitive: entry.sensitive,
+            csrf_mode: entry.csrf_mode,
+            sse: eff_sse,
+            ws: entry.ws.clone(),
+        })
+    }
+
+    for j in 0..entries.len() {
+        if !matched_entries.contains(j) {
+            fail vein.core.conflict("unknown_route_entry", "RouteEntry '${entries[j].op_name}' does not match any HTTP-bound operation in Registry")
+        }
+    }
+    out
+}
+
+/// Per-path compiled discovery metadata derived from `http.MethodSet`.
+pub struct PathDiscovery {
+    pub path: str
+    pub options_route_id: u32
+    pub has_explicit_options: bool
+    pub methods: http.MethodSet
+    pub allow_header: str
+    pub accept_query: Vec<str>
+    pub is_probe: bool
+}
+
+/// Precompiled route table built once at startup (avoids per-request `Dispatcher.routes()`
+/// and `CorsConfig` rebuilds, validates route ID bounds, and computes exact per-path `Allow`).
+pub struct CompiledRoutes {
+    pub routes: Vec<RouteSpec>
+    pub paths: Vec<PathDiscovery>
+    pub cors_config: http.CorsConfig
+}
+
+priv fn push_unique_str(mut list: Vec<str>, val: str) {
+    for i in 0..list.len() {
+        if list[i] == val {
+            return
+        }
+    }
+    list.push(val.clone())
+}
+
+pub fn CompiledRoutes.compile(
+    routes: Vec<RouteSpec>,
+    origins: Vec<str>,
+    allow_headers: str,
+    allow_credentials: bool = false,
+    default_max_body: u64 = 1_048_576u64,
+) -> CompiledRoutes fails { http.RouteConflict } {
+    if allow_credentials {
+        if origins.len() == 0u64 {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: "cors_allow_credentials requires explicit non-empty cors_origins",
+            }
+        }
+        for oi in 0..origins.len() {
+            let orig = origins[oi].trim()
+            if orig.is_empty() || orig == "*" {
+                fail http.RouteConflict.InvalidPattern {
+                    index: 0u64,
+                    path: "",
+                    reason: "cors_allow_credentials forbids empty or wildcard '*' cors_origins",
+                }
+            }
+        }
+    }
+
+    let materialized: Vec<RouteSpec> = []
+    for i in 0..routes.len() {
+        let r = routes[i]
+        if r.id >= FALLBACK_POST_OFFSET {
+            fail http.RouteConflict.InvalidPattern {
+                index: i,
+                path: r.path.clone(),
+                reason: "route id ${r.id} must be < $FALLBACK_POST_OFFSET (reserved for companion routes)",
+            }
+        }
+        for j in (i + 1u64)..routes.len() {
+            if routes[j].id == r.id {
+                fail http.RouteConflict.DuplicateRouteId { id: r.id }
+            }
+        }
+        if r.sse.is_some() && r.ws.is_some() {
+            fail http.RouteConflict.InvalidPattern {
+                index: i,
+                path: r.path.clone(),
+                reason: "route cannot enable both sse and ws",
+            }
+        }
+        if r.compat_post_fallback && (r.sse.is_some() || r.ws.is_some()) {
+            fail http.RouteConflict.InvalidPattern {
+                index: i,
+                path: r.path.clone(),
+                reason: "route cannot combine compat_post_fallback with sse or ws",
+            }
+        }
+        if r.sensitive && r.trust_body_keyed_shared_cache {
+            fail http.RouteConflict.InvalidPattern {
+                index: i,
+                path: r.path.clone(),
+                reason: "route cannot combine sensitive with trust_body_keyed_shared_cache",
+            }
+        }
+        match r.body_plan {
+            .Spool { .. } | .Pipe => {
+                fail http.RouteConflict.InvalidPattern {
+                    index: i,
+                    path: r.path.clone(),
+                    reason: "BodyPlan.Spool and BodyPlan.Pipe are not implemented in v0.2.0",
+                }
+            },
+            _ => (),
+        }
+        match r.ws {
+            .Some(ws_opts) => {
+                if r.method != .Get || r.lane != .Inline {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: i,
+                        path: r.path.clone(),
+                        reason: "WebSocket route must use GET on Inline lane",
+                    }
+                }
+                for oi in 0..ws_opts.allowed_origins.len() {
+                    let orig = ws_opts.allowed_origins[oi].trim()
+                    if orig.is_empty() || orig == "*" {
+                        fail http.RouteConflict.InvalidPattern {
+                            index: i,
+                            path: r.path.clone(),
+                            reason: "WebSocket allowed_origins forbids empty or wildcard '*' entries",
+                        }
+                    }
+                }
+            },
+            .None => (),
+        }
+
+        let eff_max = r.max_body ?? default_max_body
+        let eff_plan: http.BodyPlan = if r.ws.is_some() {
+            .Discard
+        } else {
+            match r.body_plan {
+                .Discard => .Discard,
+                .Buffer { max_bytes } => .Buffer { max_bytes: .Some(max_bytes ?? eff_max) },
+                .Worker { max_bytes } => .Worker { max_bytes: .Some(max_bytes ?? eff_max) },
+                .Spool { .. } | .Pipe => .Discard,
+            }
+        }
+        let mr = r.clone()
+        mr.max_body = .Some(eff_max)
+        mr.body_plan = eff_plan
+        materialized.push(mr)
+    }
+
+    let paths: Vec<PathDiscovery> = []
+    for i in 0..materialized.len() {
+        let r = materialized[i]
+        let found_idx: Option<u64> = for p in 0..paths.len() {
+            if paths[p].path == r.path {
+                break .Some(p)
+            }
+        } else {
+            .None
+        }
+        let idx = match found_idx {
+            .Some(p) => p,
+            .None => {
+                let next_idx = paths.len()
+                paths.push(PathDiscovery {
+                    path: r.path.clone(),
+                    options_route_id: OPTIONS_OFFSET + next_idx.to_u32(),
+                    has_explicit_options: false,
+                    methods: http.MethodSet.of(.Options),
+                    allow_header: "",
+                    accept_query: [],
+                    is_probe: r.is_probe,
+                })
+                next_idx
+            },
+        }
+        paths[idx].methods.insert(r.method)
+        if r.method == .Get {
+            paths[idx].methods.insert(.Head)
+        }
+        if r.method == .Options {
+            paths[idx].has_explicit_options = true
+        }
+        if r.compat_post_fallback && r.method == .Query {
+            paths[idx].methods.insert(.Post)
+        }
+        if r.method == .Query {
+            for m in 0..r.accepted_media_types.len() {
+                match try normalize_accept_query_item(r.accepted_media_types[m]) {
+                    .Ok(norm_mt) => push_unique_str(mut paths[idx].accept_query, norm_mt),
+                    .Err(e) => {
+                        fail http.RouteConflict.InvalidPattern {
+                            index: i,
+                            path: r.path.clone(),
+                            reason: e.message(),
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    for p in mut paths {
+        p.allow_header = format_allow_header(p.methods)
+    }
+
+    let cors_config = cors_config_for_routes(origins, allow_headers, materialized.view_of(), allow_credentials)
+    CompiledRoutes { routes: materialized, paths, cors_config }
+}
+
+pub fn CompiledRoutes.find_path_by_options_id(compiled: CompiledRoutes, route_id: u32) -> Option<PathDiscovery> {
+    if route_id < OPTIONS_OFFSET {
+        return .None
+    }
+    for i in 0..compiled.paths.len() {
+        if compiled.paths[i].options_route_id == route_id {
+            return .Some(compiled.paths[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn CompiledRoutes.find_path(compiled: CompiledRoutes, path: str) -> Option<PathDiscovery> {
+    for i in 0..compiled.paths.len() {
+        if compiled.paths[i].path == path {
+            return .Some(compiled.paths[i].clone())
+        }
+    }
+    .None
+}
+
+/// Registers every precompiled `RouteSpec` onto `http.RouterBuilder` with fail-fast `RouteConflict` checks.
+/// Validates route IDs `< FALLBACK_POST_OFFSET` and automatically registers:
+/// - Opt-in `POST` fallback route (identical `max_body` and `BodyPlan`) when `compat_post_fallback: true` on `.Query`.
+/// - Per-path `OPTIONS` discovery/preflight route when not explicitly registered.
+pub fn register_compiled_routes(mut b: http.RouterBuilder, compiled: CompiledRoutes) fails { http.RouteConflict } {
+    for i in 0..compiled.routes.len() {
+        let r = compiled.routes[i]
+        let eff_plan: http.BodyPlan = if r.ws.is_some() {
+            .Discard
+        } else {
+            match r.body_plan {
+                .Discard => .Discard,
+                .Buffer { max_bytes } => .Buffer { max_bytes },
+                .Worker { max_bytes } => .Worker { max_bytes },
+                .Spool { .. } | .Pipe => {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: i,
+                        path: r.path.clone(),
+                        reason: "BodyPlan.Spool and BodyPlan.Pipe are not implemented in v0.2.0",
+                    }
+                },
+            }
+        }
+        b.add_with_plan(r.method, r.path, r.id, eff_plan)?
+        if r.compat_post_fallback && r.method == .Query {
+            b.add_with_plan(.Post, r.path, r.id + FALLBACK_POST_OFFSET, eff_plan)?
+        }
+    }
+    for i in 0..compiled.paths.len() {
+        let pd = compiled.paths[i]
+        if !pd.has_explicit_options {
+            b.add_with_plan(.Options, pd.path, pd.options_route_id, .Discard)?
+        }
+    }
+}
+
+pub fn find_route(routes: [RouteSpec], route_id: u32) -> Option<RouteSpec> {
+    if route_id >= OPTIONS_OFFSET {
+        return .None
+    }
+    let base_id = if route_id >= FALLBACK_POST_OFFSET {
+        route_id - FALLBACK_POST_OFFSET
+    } else {
+        route_id
+    }
+    for i in 0..routes.len() {
+        if routes[i].id == base_id {
+            return .Some(routes[i].clone())
+        }
+    }
+    .None
+}
