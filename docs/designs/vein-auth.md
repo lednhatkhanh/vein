@@ -1,7 +1,7 @@
 # Vein Auth, Authorization, JWT & Session Primitives
 
 * **Author:** Khanh Le
-* **Status:** Accepted
+* **Status:** Implemented
 * **Date:** 2026-12-26
 * **Linked Milestone / Issues:** `v0.1.1 — Docs Polish & Post-Launch` (`#17`, `#18`, `#19`)
 
