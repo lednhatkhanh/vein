@@ -201,6 +201,7 @@ pub fn AuthPolicy.from_registry(
     }
 
     let compiled: Vec<CompiledRouteAuth> = []
+    let matched_count: u64 = 0u64
     for i in 0..reg.ops.len() {
         let op = reg.ops[i]
         let hb = match op.http {
@@ -210,7 +211,9 @@ pub fn AuthPolicy.from_registry(
         let want_method = parse_http_method(hb.method)?
         let matched_route: Option<RouteSpec> = for j in 0..routes.len() {
             let r = routes[j]
-            if r.method == want_method && r.path == hb.path {
+            let by_name = !r.op_name.is_empty() && r.op_name == op.name
+            let by_sig = r.op_name.is_empty() && r.method == want_method && r.path == hb.path
+            if by_name || by_sig {
                 break .Some(r.clone())
             }
         } else {
@@ -220,6 +223,7 @@ pub fn AuthPolicy.from_registry(
             .Some(r) => r,
             .None => fail vein.core.conflict("route_missing", "registry op '${op.name}' is missing from Dispatcher.routes()"),
         }
+        matched_count += 1u64
         if route.trust_body_keyed_shared_cache && (hb.is_probe || op.security != .Public || route.sensitive) {
             fail vein.core.invalid_input(
                 "unsafe_shared_cache",
@@ -272,6 +276,10 @@ pub fn AuthPolicy.from_registry(
             allowed_schemes,
             www_authenticate,
         })
+    }
+
+    if matched_count != routes.len() {
+        fail vein.core.conflict("extra_route", "Dispatcher.routes() contains route(s) absent from Registry")
     }
 
     AuthPolicy { routes: compiled, registered_schemes, csrf: effective_csrf }

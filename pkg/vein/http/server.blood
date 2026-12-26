@@ -649,7 +649,8 @@ priv fn serve_unix_core(
 }
 
 /// Serves `Dispatcher` over TCP wired to a caller-created `LifecycleHandle` so `provide { ServerLifecycle.Live(lc), MyDispatcher }`
-/// has zero circular dependency.
+/// has zero circular dependency. Callers bypassing `ServiceRuntime.init` should seed `config.sip_key` via `SipKey.random()`
+/// for HashDoS-resistant `RealtimeHandle` maps.
 pub fn serve_tcp_with_lifecycle(
     config: ServeConfig,
     lc: LifecycleHandle,
@@ -660,6 +661,8 @@ pub fn serve_tcp_with_lifecycle(
 }
 
 /// Serves `Dispatcher` over a Unix domain socket wired to a caller-created `LifecycleHandle`.
+/// Serves `Dispatcher` over a Unix domain socket wired to a caller-created `LifecycleHandle`.
+/// Callers bypassing `ServiceRuntime.init` should seed `config.sip_key` via `SipKey.random()`.
 pub fn serve_unix_with_lifecycle(
     sock_path: str,
     config: ServeConfig,

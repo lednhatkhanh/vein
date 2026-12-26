@@ -208,23 +208,32 @@ priv fn broadcast_impl(hub: WsHub, room: str, is_text: bool, text: str, data: [u
                         let kept: Vec<WsHubMember> = Vec.new_linear<WsHubMember>()
                         for m in move members {
                             let WsHubMember { conn_id, sender } = move m
-                            let ok = if is_text {
+                            let outcome = if is_text {
                                 sender.try_enqueue_text_no_wake(text)
                             } else {
                                 sender.try_enqueue_binary_no_wake(data)
                             }
-                            if ok {
-                                sent += 1u64
-                                wakes.push_linear(sender.share_waker())
-                                kept.push_linear(WsHubMember { conn_id, sender: move sender })
-                            } else {
-                                sender.mark_evicted()
-                                wakes.push_linear(sender.share_waker())
-                                st.evicted_count += 1u64
-                                if st.total_members > 0u64 {
-                                    st.total_members -= 1u64
-                                }
-                                evicted_senders.push_linear(move sender)
+                            match outcome {
+                                .Sent => {
+                                    sent += 1u64
+                                    wakes.push_linear(sender.share_waker())
+                                    kept.push_linear(WsHubMember { conn_id, sender: move sender })
+                                },
+                                .Full => {
+                                    sender.mark_evicted()
+                                    wakes.push_linear(sender.share_waker())
+                                    st.evicted_count += 1u64
+                                    if st.total_members > 0u64 {
+                                        st.total_members -= 1u64
+                                    }
+                                    evicted_senders.push_linear(move sender)
+                                },
+                                .Closed => {
+                                    if st.total_members > 0u64 {
+                                        st.total_members -= 1u64
+                                    }
+                                    evicted_senders.push_linear(move sender)
+                                },
                             }
                         }
                         if kept.len() > 0u64 {

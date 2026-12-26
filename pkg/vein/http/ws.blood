@@ -101,36 +101,45 @@ pub fn WsSender.is_evicted(s: WsSender) -> bool {
     std.sync.Shared.with(s.evicted) { f => f.load(.Acquire) }
 }
 
-pub fn WsSender.try_enqueue_text_no_wake(s: WsSender, text: str) -> bool {
+@derive(Copy, Eq)
+pub enum WsEnqueueOutcome {
+    Sent
+    Full
+    Closed
+}
+
+pub fn WsSender.try_enqueue_text_no_wake(s: WsSender, text: str) -> WsEnqueueOutcome {
     match s.sink.try_send(.Text(text.clone())) {
-        .Ok(()) => true,
-        .Err(.Full { .. }) => false,
-        .Err(.Closed { .. }) => false,
+        .Ok(()) => .Sent,
+        .Err(.Full { .. }) => .Full,
+        .Err(.Closed { .. }) => .Closed,
     }
 }
 
-pub fn WsSender.try_enqueue_binary_no_wake(s: WsSender, data: [u8]) -> bool {
+pub fn WsSender.try_enqueue_binary_no_wake(s: WsSender, data: [u8]) -> WsEnqueueOutcome {
     match s.sink.try_send(.Binary(data.to_vec())) {
-        .Ok(()) => true,
-        .Err(.Full { .. }) => false,
-        .Err(.Closed { .. }) => false,
+        .Ok(()) => .Sent,
+        .Err(.Full { .. }) => .Full,
+        .Err(.Closed { .. }) => .Closed,
     }
 }
 
 pub fn WsSender.send_text(s: WsSender, text: str) -> bool {
-    let ok = s.try_enqueue_text_no_wake(text)
-    if ok {
+    if s.try_enqueue_text_no_wake(text) == .Sent {
         s.waker.wake()
+        true
+    } else {
+        false
     }
-    ok
 }
 
 pub fn WsSender.send_binary(s: WsSender, data: [u8]) -> bool {
-    let ok = s.try_enqueue_binary_no_wake(data)
-    if ok {
+    if s.try_enqueue_binary_no_wake(data) == .Sent {
         s.waker.wake()
+        true
+    } else {
+        false
     }
-    ok
 }
 
 pub fn WsSender.send_ping(s: WsSender, data: [u8]) -> bool {

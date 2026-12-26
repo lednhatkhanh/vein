@@ -521,6 +521,7 @@ pub fn execute_request_compiled(
                         }
                         let base_head = http.ResponseHead.sse()
                         let head = http.ResponseHead { status: start.status, headers: base_head.headers }
+                        head = set_head_header_best_effort(move head, "X-Content-Type-Options", "nosniff")
                         head = set_head_header_best_effort(move head, vein.trace.REQUEST_ID_HEADER, ctx.request_id)
                         if config.propagation.expose_traceparent {
                             match ctx.trace {
@@ -636,6 +637,7 @@ pub fn execute_request_compiled(
                             },
                         }
                         let head = http.ResponseHead.new(101u16)
+                        head = set_head_header_best_effort(move head, "X-Content-Type-Options", "nosniff")
                         head = set_head_header_best_effort(move head, "Upgrade", "websocket")
                         head = set_head_header_best_effort(move head, "Connection", "Upgrade")
                         head = set_head_header_best_effort(move head, "Sec-WebSocket-Accept", accept_key)

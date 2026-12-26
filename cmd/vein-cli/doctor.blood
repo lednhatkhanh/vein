@@ -52,53 +52,79 @@ priv fn is_core_vein_manifest(norm: str) -> bool {
     false
 }
 
+priv fn is_ident_byte(b: u8) -> bool {
+    b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
 priv fn extract_deps_section(cleaned: str) -> str {
     let flat = cleaned.replace("\n", " ")
     let bytes = std.bytes.of_str(flat)
     let len = bytes.len()
-    let pos: u64 = 0u64
-    while pos < len {
-        match try flat.find_from("deps", pos) {
-            .Ok(idx) => {
-                let prev_ok = if idx == 0u64 {
-                    true
-                } else {
-                    let pb = bytes[idx - 1u64]
-                    !(pb == '_' || (pb >= 'a' && pb <= 'z') || (pb >= 'A' && pb <= 'Z') || (pb >= '0' && pb <= '9'))
-                }
-                if prev_ok {
-                    let cur: u64 = idx + 4u64
-                    while cur < len && (bytes[cur] == ' ' || bytes[cur] == '\t') {
-                        cur += 1u64
-                    }
-                    if cur < len && bytes[cur] == ':' {
-                        cur += 1u64
-                        while cur < len && (bytes[cur] == ' ' || bytes[cur] == '\t') {
-                            cur += 1u64
-                        }
-                        if cur < len && bytes[cur] == '[' {
-                            let start = cur + 1u64
-                            let depth: u64 = 1u64
-                            let scan = start
-                            while scan < len && depth > 0u64 {
-                                if bytes[scan] == '[' {
-                                    depth += 1u64
-                                } else if bytes[scan] == ']' {
-                                    depth -= 1u64
-                                }
-                                scan += 1u64
-                            }
-                            if depth == 0u64 {
-                                return flat[start..(scan - 1u64)].clone()
-                            }
-                            return flat[start..len].clone()
-                        }
-                    }
-                }
-                pos = idx + 4u64
-            },
-            .Err(_) => break,
+    let i: u64 = 0u64
+    let in_str: bool = false
+    let escaped: bool = false
+    while i < len {
+        let b = bytes[i]
+        if in_str {
+            if escaped {
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_str = false
+            }
+            i += 1u64
+            continue
         }
+        if b == '"' {
+            in_str = true
+            i += 1u64
+            continue
+        }
+        let prev_ok = i == 0u64 || !is_ident_byte(bytes[i - 1u64])
+        if prev_ok && i + 4u64 <= len && flat[i..(i + 4u64)] == "deps" {
+            let cur: u64 = i + 4u64
+            while cur < len && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                cur += 1u64
+            }
+            if cur < len && bytes[cur] == ':' {
+                cur += 1u64
+                while cur < len && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                    cur += 1u64
+                }
+                if cur < len && bytes[cur] == '[' {
+                    let start = cur + 1u64
+                    let depth: u64 = 1u64
+                    let scan = start
+                    let s_in_str: bool = false
+                    let s_esc: bool = false
+                    while scan < len && depth > 0u64 {
+                        let sb = bytes[scan]
+                        if s_in_str {
+                            if s_esc {
+                                s_esc = false
+                            } else if sb == '\\' {
+                                s_esc = true
+                            } else if sb == '"' {
+                                s_in_str = false
+                            }
+                        } else if sb == '"' {
+                            s_in_str = true
+                        } else if sb == '[' {
+                            depth += 1u64
+                        } else if sb == ']' {
+                            depth -= 1u64
+                        }
+                        scan += 1u64
+                    }
+                    if depth == 0u64 {
+                        return flat[start..(scan - 1u64)].clone()
+                    }
+                    return flat[start..len].clone()
+                }
+            }
+        }
+        i += 1u64
     }
     ""
 }
@@ -140,32 +166,35 @@ priv fn scan_manifest_deps(rel_path: str, content: str, allow_jwt: bool, severit
         while cursor < deps_src.len() {
             match try deps_src.find_from("name", cursor) {
                 .Ok(idx) => {
-                    let after: u64 = idx + 4u64
-                    while after < deps_src.len() && (deps_src.byte(after) == ' ' || deps_src.byte(after) == '\t') {
-                        after += 1u64
-                    }
-                    if after < deps_src.len() && deps_src.byte(after) == ':' {
-                        after += 1u64
+                    let prev_ok = idx == 0u64 || !is_ident_byte(deps_src.byte(idx - 1u64))
+                    if prev_ok {
+                        let after: u64 = idx + 4u64
                         while after < deps_src.len() && (deps_src.byte(after) == ' ' || deps_src.byte(after) == '\t') {
                             after += 1u64
                         }
-                        if after < deps_src.len() && deps_src.byte(after) == '"' {
-                            let val_start = after + 1u64
-                            match try deps_src.find_from("\"", val_start) {
-                                .Ok(val_end) => {
-                                    let dep_name = deps_src[val_start..val_end].clone()
-                                    if is_banned_sql_redis_dep(dep_name) {
-                                        diags.push(Diagnostic {
-                                            severity: "error",
-                                            code: "banned_core_dep",
-                                            message: "forbidden SQL/Redis dependency '$dep_name' in $rel_path deps (ADR-002)",
-                                            path: diag_path.clone(),
-                                        })
-                                    }
-                                    cursor = val_end + 1u64
-                                    continue
-                                },
-                                .Err(_) => break,
+                        if after < deps_src.len() && deps_src.byte(after) == ':' {
+                            after += 1u64
+                            while after < deps_src.len() && (deps_src.byte(after) == ' ' || deps_src.byte(after) == '\t') {
+                                after += 1u64
+                            }
+                            if after < deps_src.len() && deps_src.byte(after) == '"' {
+                                let val_start = after + 1u64
+                                match try deps_src.find_from("\"", val_start) {
+                                    .Ok(val_end) => {
+                                        let dep_name = deps_src[val_start..val_end].clone()
+                                        if is_banned_sql_redis_dep(dep_name) {
+                                            diags.push(Diagnostic {
+                                                severity: "error",
+                                                code: "banned_core_dep",
+                                                message: "forbidden SQL/Redis dependency '$dep_name' in $rel_path deps (ADR-002)",
+                                                path: diag_path.clone(),
+                                            })
+                                        }
+                                        cursor = val_end + 1u64
+                                        continue
+                                    },
+                                    .Err(_) => break,
+                                }
                             }
                         }
                     }

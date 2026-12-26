@@ -1995,9 +1995,19 @@ test "CSRF matrix, ProxyAuthConfig.init, and AuthPolicy fail-closed checks" {
     let routes = routes_from_registry(reg, [RouteEntry { op_name: "save", id: 1u32, csrf_mode: .RequireBrowserOrigin }])?
     assert (try AuthPolicy.from_registry(reg, routes.view_of(), [], .None)).is_err()
     let pol = AuthPolicy.from_registry(reg, routes.view_of(), [], .Some(CsrfPolicy { profile: .Production, trusted_origins: ["https://app.example"] }))?
-    assert pol.csrf.is_some()
+    match pol.csrf {
+        .Some(cp) => assert cp.cookie_names.contains("__Host-sid") && cp.cookie_names.contains("sid"),
+        .None => assert false,
+    }
+    // Extra unregistered route rejected with extra_route.
+    let extra_routes = routes.clone()
+    extra_routes.push(RouteSpec { id: 99u32, method: .Get, path: "/extra", op_name: "extra" })
+    match try AuthPolicy.from_registry(reg, extra_routes.view_of(), [], .Some(CsrfPolicy { profile: .Production, trusted_origins: ["https://app.example"] })) {
+        .Err(e) => assert e.code() == "extra_route",
+        .Ok(_) => assert false,
+    }
 
-    // CSRF policy checks: scheme-safe :443/:80 stripping, Origin: null, duplicate Host, Bearer exception on Auto only.
+    // CSRF policy checks: scheme-safe :443/:80 stripping, Origin: null, duplicate Host/Origin, multi-line Cookie, Bearer exception on Auto only.
     let csrf_prod = CsrfPolicy { profile: .Production, cookie_names: ["__Host-sid"], trusted_origins: ["https://app.example"] }
     let r_https_port = make_raw_req(http.TestReq.post("/save").header("Host", "api.example:443").header("Origin", "https://api.example"))?
     assert check_cookie_csrf(r_https_port, csrf_prod, .Auto).is_none()
@@ -2012,10 +2022,19 @@ test "CSRF matrix, ProxyAuthConfig.init, and AuthPolicy fail-closed checks" {
     let r_bearer_cross = make_raw_req(http.TestReq.post("/save").header("Host", "api.example").header("Sec-Fetch-Site", "cross-site").header("Authorization", "Bearer tok"))?
     assert check_cookie_csrf(r_bearer_cross, csrf_prod, .Auto).is_none()
     assert check_cookie_csrf(r_bearer_cross, csrf_prod, .RequireBrowserOrigin) == .Some(.CsrfRejected)
+    let r_bearer_and_multiline_cookie = make_raw_req(
+        http.TestReq.post("/save")
+            .header("Host", "api.example")
+            .header("Sec-Fetch-Site", "cross-site")
+            .header("Authorization", "Bearer tok")
+            .header("Cookie", "a=1")
+            .header("Cookie", "__Host-sid=secret")
+    )?
+    assert check_cookie_csrf(r_bearer_and_multiline_cookie, csrf_prod, .Auto) == .Some(.CsrfRejected)
     assert normalize_telemetry_scheme(pol, "csrf") == "csrf"
 }
 
-test "WsHub enforces room/member limits, duplicate join no-op, and RealtimeHandle handover queue caps" {
+test "WsHub enforces room/member limits, duplicate join no-op, slow-consumer eviction, and RealtimeHandle handover queue caps" {
     let sip_key = std.crypto.SipKey.from_bytes([11u8; 16])
     let rt = RealtimeHandle.new(sip_key, 2u64, 1u64)
     defer rt.release()
@@ -2043,4 +2062,50 @@ test "WsHub enforces room/member limits, duplicate join no-op, and RealtimeHandl
     }
     rt.release_ws_permit()
     assert rt.active_ws_count() == 0u64
+
+    // Exercise WsHub room limit, member limit, duplicate (room, conn_id) no-op, and slow-consumer .Full eviction.
+    provide { std.sys.Host } {
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        let waker = poller.waker(std.sys.Token { raw: 2u64 })?
+        defer waker.release()
+        let ch1 = std.sync.Channel.new<WsOutbound>(1u64)
+        defer std.sync.Channel.close_drain(move ch1) { move _ => () }
+        let ch2 = std.sync.Channel.new<WsOutbound>(1u64)
+        defer std.sync.Channel.close_drain(move ch2) { move _ => () }
+        let ev1 = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move ev1)
+        let ev2 = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move ev2)
+        let s1 = WsSender { conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, sink: ch1.sink(), waker: waker.share(), evicted: ev1.share() }
+        defer s1.release()
+        let s2 = WsSender { conn_id: http.ConnId { slot: 2u32, gen: 1u32 }, sink: ch2.sink(), waker: waker.share(), evicted: ev2.share() }
+        defer s2.release()
+
+        let hub_room_cap = WsHub.new(sip_key, 1u64, 4u64)
+        defer hub_room_cap.close()
+        hub_room_cap.join("r1", s1.share())?
+        // Duplicate (room, conn_id) is a no-op releasing the sender.
+        hub_room_cap.join("r1", s1.share())?
+        assert hub_room_cap.member_count("r1") == 1u64
+        match try hub_room_cap.join("r2", s2.share()) {
+            .Err(e) => assert e.message() == "ws_room_limit_exceeded",
+            .Ok(()) => assert false,
+        }
+
+        let hub_mem_cap = WsHub.new(sip_key, 4u64, 1u64)
+        defer hub_mem_cap.close()
+        hub_mem_cap.join("r1", s1.share())?
+        match try hub_mem_cap.join("r2", s2.share()) {
+            .Err(e) => assert e.message() == "ws_member_limit_exceeded",
+            .Ok(()) => assert false,
+        }
+
+        // First broadcast fills ch1 (cap 1); second hits .Full and marks s1 evicted.
+        assert hub_mem_cap.broadcast_text("r1", "one") == 1u64
+        assert hub_mem_cap.broadcast_text("r1", "two") == 0u64
+        assert s1.is_evicted()
+        assert hub_mem_cap.evicted_slow_consumers() == 1u64
+        assert hub_mem_cap.member_count("r1") == 0u64
+    }
 }

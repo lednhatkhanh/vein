@@ -394,5 +394,17 @@ test "vein doctor bans SQL/Redis deps in pkg/vein/* and cmd/vein-cli deps only (
         std.sys.write_text("/sqlok/pkg/vein/demo/package.blood", "Package {\n    name: \"vein.demo\"\n    caps: []\n    deps: []\n    test_deps: [\n        Dep { name: \"sql.sqlite\", source: .Blood }\n    ]\n}\n")?
         std.sys.write_text("/sqlok/examples/app/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: [\n        Dep { name: \"sql.pg\", source: .Blood }\n    ]\n}\n")?
         assert run_cli(["doctor", "--root", "/sqlok", "--strict", "--json"]) == EXIT_OK
+
+        // String literal containing `deps: [...]` must not shadow real deps, and `rename:` must not false-positive.
+        std.sys.Fs.make_dir_all("/sqlshadow/pkg/vein/demo")?
+        std.sys.write_text("/sqlshadow/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/sqlshadow/pkg/vein/demo/package.blood", "Package {\n    name: \"deps: [not real]\"\n    caps: []\n    deps: [\n        Dep { name: \"sql.pg\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/sqlshadow", "--json"]) == EXIT_USAGE_OR_DRIFT
+        std.sys.Stdio.Capture.clear_stdout()
+
+        std.sys.Fs.make_dir_all("/sqlrename/pkg/vein/demo")?
+        std.sys.write_text("/sqlrename/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/sqlrename/pkg/vein/demo/package.blood", "Package {\n    name: \"vein.demo\"\n    caps: []\n    deps: [\n        Dep { rename: \"pg\", name: \"vein.core\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/sqlrename", "--strict", "--json"]) == EXIT_OK
     }
 }
