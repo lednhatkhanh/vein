@@ -41,6 +41,7 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
                 assert home_text.contains("<mark>ServiceRuntime</mark>")
                 assert home_text.contains("data-dither-scene=\"band-1-lanes\"")
                 assert home_text.contains("data-dither-scene=\"duplex-conduit\"")
+                assert home_text.contains("band-1-lanes-dark.png")
                 assert home_text.contains("/static/dither-anim.js")
 
                 let bench = app.get("/benchmarks")
@@ -168,6 +169,7 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         assert home.contains("src=\"/vein/static/site.js\"")
         assert home.contains("href=\"/vein/docs/http-query\"")
         assert home.contains("href=\"/vein/benchmarks\"")
+        assert home.contains("src=\"/vein/static/illustrations/band-1-lanes-dark.png\"")
         assert home.contains("\"url\":\"/vein/benchmarks\"")
         assert home.contains("localStorage.getItem('vein-theme')")
         assert !home.contains("href=\"/static/")
@@ -188,15 +190,21 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
 }
 
 test "vein-docs highlights Blood code server-side with ink-brush marks and escapes XSS" {
-    let md_src = "```blood\n@derive(std.Json)\npub struct Observation {\n    pub name: str,\n}\n```\n"
+    let md_src = "```blood\n@derive(std.Json)\npub struct Observation {\n    // safe comment\n    pub name: str,\n}\n```\n"
     let rendered = render_markdown(md_src)
     let text = rendered.as_str()
     assert text.contains("prose-code-wrap")
     assert text.contains("tk-a")
     assert text.contains("tk-k")
     assert text.contains("tk-t")
+    assert text.contains("tk-c")
     assert text.contains("<mark>std.Json</mark>")
     assert text.contains("data-copy=\"code-blk-0\"")
+    let json_html = highlight_json("{\"ok\": true, \"count\": 3}")
+    assert json_html.contains("tk-k")
+    assert json_html.contains("tk-n")
+    let sh_html = highlight_shell("vein doctor --strict # check")
+    assert sh_html.contains("tk-c")
 }
 
 test "vein-docs escapes raw HTML and script tags in Markdown" {

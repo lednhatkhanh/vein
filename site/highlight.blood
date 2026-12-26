@@ -1,30 +1,7 @@
 namespace vein_docs
 
-priv fn is_alpha(b: u8) -> bool {
-    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
-}
-
-priv fn is_upper(b: u8) -> bool {
-    b >= 65u8 && b <= 90u8
-}
-
-priv fn is_digit(b: u8) -> bool {
-    b >= 48u8 && b <= 57u8
-}
-
-priv fn is_ident_start(b: u8) -> bool {
-    is_alpha(b) || b == 95u8
-}
-
 priv fn is_ident_cont(b: u8) -> bool {
-    is_alpha(b) || is_digit(b) || b == 95u8
-}
-
-priv fn is_punct(b: u8) -> bool {
-    b == 40u8 || b == 41u8 || b == 123u8 || b == 125u8 || b == 91u8 || b == 93u8
-        || b == 58u8 || b == 44u8 || b == 59u8 || b == 46u8 || b == 61u8 || b == 62u8
-        || b == 60u8 || b == 33u8 || b == 63u8 || b == 43u8 || b == 45u8 || b == 42u8
-        || b == 47u8 || b == 124u8 || b == 38u8
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
 }
 
 priv fn match_bytes_at(bytes: [u8], pos: u64, needle: [u8]) -> bool {
@@ -62,6 +39,13 @@ priv fn push_escaped_slice(mut out: std.bytes.Bytes, bytes: [u8], start: u64, en
 }
 
 priv fn push_span(mut out: std.bytes.Bytes, cls: str, bytes: [u8], start: u64, end: u64) {
+    if start >= end {
+        return
+    }
+    if cls.is_empty() {
+        push_escaped_slice(mut out, bytes, start, end)
+        return
+    }
     out.push_str("<span class=\"$cls\">")
     push_escaped_slice(mut out, bytes, start, end)
     out.push_str("</span>")
@@ -89,31 +73,262 @@ priv fn try_match_mark(bytes: [u8], pos: u64, marks: [str]) -> u64 {
     0u64
 }
 
-priv fn is_blood_keyword(tok: str) -> bool {
-    match tok {
-        "pub" | "priv" | "fn" | "let" | "mut" | "move" | "match" | "if" | "else"
-        | "for" | "in" | "while" | "loop" | "return" | "defer" | "errdefer"
-        | "provide" | "service" | "shareable" | "layer" | "struct" | "enum"
-        | "const" | "namespace" | "needs" | "fails" | "try" | "catch" | "fail"
-        | "test" | "assert" | "true" | "false" | "linear" | "impl" | "view" => true,
+priv fn tone_class(tone: syntax.Tone) -> str {
+    match tone {
+        .Keyword => "tk-k",
+        .Type | .Property => "tk-t",
+        .Function => "tk-f",
+        .StringLit => "tk-s",
+        .Number => "tk-n",
+        .Constant => "tk-k",
+        .Comment => "tk-c",
+        .Punctuation | .Operator => "tk-p",
+        .Addition => "tk-s",
+        .Deletion => "tk-k",
+        .Info => "tk-a",
+        .Plain | .Space | .Variable | .Parameter => "",
+    }
+}
+
+priv fn is_non_markable(tone: syntax.Tone) -> bool {
+    match tone {
+        .Comment | .StringLit => true,
         _ => false,
     }
 }
 
-priv fn is_blood_prim_type(tok: str) -> bool {
-    match tok {
-        "str" | "bool" | "u8" | "u16" | "u32" | "u64" | "i32" | "i64" | "f32" | "f64" | "usize" => true,
-        _ => false,
+priv fn is_attr_name_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8
+}
+
+priv fn span_is_protected(spans: [syntax.Span], pos: u64) -> bool {
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        if pos >= sp.start && pos < sp.end {
+            return is_non_markable(sp.tone)
+        }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct MarkRange {
+    start: u64,
+    end: u64,
+}
+
+priv fn find_mark_ranges(bytes: [u8], spans: [syntax.Span], marks: [str]) -> Vec<MarkRange> {
+    let ranges: Vec<MarkRange> = []
+    if marks.len() == 0u64 {
+        return ranges
+    }
+    let pos = 0u64
+    while pos < bytes.len() {
+        if !span_is_protected(spans, pos) {
+            let mlen = try_match_mark(bytes, pos, marks)
+            if mlen > 0u64 {
+                ranges.push(MarkRange { start: pos, end: pos + mlen })
+                pos = pos + mlen
+                continue
+            }
+        }
+        pos = pos + 1u64
+    }
+    ranges
+}
+
+priv fn emit_span_segment(mut out: std.bytes.Bytes, cls: str, bytes: [u8], start: u64, end: u64) {
+    if start < end {
+        push_span(mut out, cls, bytes, start, end)
     }
 }
 
-priv fn is_shell_cmd(tok: str) -> bool {
-    match tok {
-        "blood" | "vein" | "curl" | "diff" | "cd" | "test" | "export"
-        | "reverse_proxy" | "forward_auth" | "header_up" | "flush_interval"
-        | "health_uri" | "health_interval" | "copy_headers" | "uri" => true,
-        _ => false,
+priv fn highlight_line_with_spans(
+    mut out: std.bytes.Bytes,
+    bytes: [u8],
+    spans: [syntax.Span],
+    marks: [str],
+    is_blood: bool,
+) {
+    let mr = find_mark_ranges(bytes, spans, marks)
+    let m_idx = 0u64
+    let cursor = 0u64
+    let s_idx = 0u64
+    while s_idx < spans.len() {
+        let sp = spans[s_idx]
+        let s_start = sp.start
+        let s_end = sp.end
+        if s_start > cursor && s_start <= bytes.len() {
+            push_escaped_slice(mut out, bytes, cursor, s_start)
+            cursor = s_start
+        }
+        if s_end <= cursor || s_start >= bytes.len() {
+            s_idx = s_idx + 1u64
+            continue
+        }
+        let cls = tone_class(sp.tone)
+        // Upgrade Blood attribute markers (`@derive`, `@std`, `@budget`) to `tk-a`.
+        if is_blood && bytes[s_start] == 64u8 && s_start + 1u64 < bytes.len() && is_attr_name_byte(bytes[s_start + 1u64]) {
+            cls = "tk-a"
+        } else if is_blood && s_start > 0u64 && bytes[s_start - 1u64] == 64u8 {
+            if is_attr_name_byte(bytes[s_start]) && !is_non_markable(sp.tone) {
+                cls = "tk-a"
+            }
+        }
+        // Walk any mark ranges intersecting `[cursor, s_end)`.
+        while cursor < s_end {
+            while m_idx < mr.len() && mr[m_idx].end <= cursor {
+                m_idx = m_idx + 1u64
+            }
+            if m_idx < mr.len() && mr[m_idx].start < s_end {
+                let m = mr[m_idx]
+                if cursor < m.start {
+                    emit_span_segment(mut out, cls, bytes, cursor, m.start)
+                    cursor = m.start
+                }
+                if cursor == m.start {
+                    push_mark_slice(mut out, bytes, m.start, m.end)
+                    cursor = m.end
+                    m_idx = m_idx + 1u64
+                    if cursor >= s_end {
+                        break
+                    }
+                } else {
+                    cursor = m.end
+                    m_idx = m_idx + 1u64
+                }
+            } else {
+                emit_span_segment(mut out, cls, bytes, cursor, s_end)
+                cursor = s_end
+            }
+        }
+        s_idx = s_idx + 1u64
     }
+    if cursor < bytes.len() {
+        push_escaped_slice(mut out, bytes, cursor, bytes.len())
+    }
+}
+
+priv fn highlight_with_syntax(lang_name: str, src: str, marks: [str]) -> str {
+    let is_blood = lang_name == "blood"
+    let lexer = syntax.start(lang_name)
+    let spans: Vec<syntax.Span> = []
+    let out = std.bytes.Bytes.with_capacity(src.len() * 2u64 + 64u64)
+    let lines = src.split("\n")
+    for idx in 0..lines.len() {
+        if idx > 0u64 {
+            out.push_byte(10u8)
+        }
+        let line = lines[idx]
+        spans.clear()
+        syntax.lex_line(mut lexer, line, mut spans)
+        let bv = std.bytes.of_str(line)
+        let bytes = bv.view_of()
+        highlight_line_with_spans(mut out, bytes, spans.view_of(), marks, is_blood)
+    }
+    out.to_str() ?? src.clone()
+}
+
+/// Highlights Blood source code via first-party `pkg/syntax` with `blood-lang.org` tokens and optional crimson `<mark>` phrases.
+pub fn highlight_blood(src: str, marks: [str] = []) -> str {
+    highlight_with_syntax("blood", src, marks)
+}
+
+/// Highlights JSON payloads via first-party `pkg/syntax`.
+pub fn highlight_json(src: str) -> str {
+    highlight_with_syntax("json", src, [])
+}
+
+/// Highlights shell scripts via first-party `pkg/syntax`.
+pub fn highlight_shell(src: str) -> str {
+    highlight_with_syntax("sh", src, [])
+}
+
+/// Highlights HTTP wire transcripts, marking `private` with a crimson ink stamp and highlighting JSON bodies via `pkg/syntax`.
+pub fn highlight_http(src: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(src.len() * 2u64 + 64u64)
+    let lines = src.split("\n")
+    let in_body = false
+    for idx in 0..lines.len() {
+        if idx > 0u64 {
+            out.push_byte(10u8)
+        }
+        let line = lines[idx]
+        if in_body {
+            out.push_str(highlight_json(line))
+        } else if line.trim().is_empty() {
+            in_body = true
+        } else if idx == 0u64 || line.starts_with("HTTP/") {
+            let bv = std.bytes.of_str(line)
+            let bytes = bv.view_of()
+            let sp = 0u64
+            while sp < bytes.len() && bytes[sp] != 32u8 {
+                sp = sp + 1u64
+            }
+            push_span(mut out, "tk-k", bytes, 0u64, sp)
+            push_escaped_slice(mut out, bytes, sp, bytes.len())
+        } else {
+            let bv = std.bytes.of_str(line)
+            let bytes = bv.view_of()
+            let colon = bytes.len()
+            for j in 0..bytes.len() {
+                if bytes[j] == 58u8 && colon == bytes.len() {
+                    colon = j
+                }
+            }
+            if colon < bytes.len() {
+                push_span(mut out, "tk-t", bytes, 0u64, colon)
+                push_span(mut out, "tk-p", bytes, colon, colon + 1u64)
+                let priv_vec = std.bytes.of_str("private")
+                let priv_b = priv_vec.view_of()
+                let k = colon + 1u64
+                while k < bytes.len() {
+                    if match_bytes_at(bytes, k, priv_b) {
+                        push_mark_slice(mut out, bytes, k, k + priv_b.len())
+                        k = k + priv_b.len()
+                    } else {
+                        push_escaped_byte(mut out, bytes[k])
+                        k = k + 1u64
+                    }
+                }
+            } else {
+                push_escaped_slice(mut out, bytes, 0u64, bytes.len())
+            }
+        }
+    }
+    out.to_str() ?? src.clone()
+}
+
+priv fn highlight_by_lang(lang: str, code: str) -> str {
+    if lang == "blood" {
+        return highlight_blood(code, ["std.Json", "ServiceRuntime", "RouteSpec.from_op", "QueryCache", "ProxyAuth", "WsHub", "SseStart"])
+    }
+    if lang == "json" {
+        return highlight_json(code)
+    }
+    if lang == "http" {
+        return highlight_http(code)
+    }
+    if lang == "sh" || lang == "bash" || lang == "shell" {
+        return highlight_shell(code)
+    }
+    if lang == "caddyfile" || lang == "env" || lang == "toml" || lang == "yaml" {
+        return highlight_with_syntax("config", code, [])
+    }
+    if lang == "sql" {
+        return highlight_with_syntax("sql", code, [])
+    }
+    if lang == "rust" || lang == "rs" {
+        return highlight_with_syntax("rust", code, [])
+    }
+    if lang == "diff" {
+        return highlight_with_syntax("diff", code, [])
+    }
+    let bv = std.bytes.of_str(code)
+    let bytes = bv.view_of()
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16u64)
+    push_escaped_slice(mut out, bytes, 0u64, bytes.len())
+    out.to_str() ?? code.clone()
 }
 
 priv fn unescape_html_entities(src: str) -> str {
@@ -159,281 +374,6 @@ priv fn unescape_html_entities(src: str) -> str {
     out.to_str() ?? src.clone()
 }
 
-/// Highlights Blood source code with `blood-lang.org` token classes and optional crimson `<mark>` phrases.
-pub fn highlight_blood(src: str, marks: [str] = []) -> str {
-    let bv = std.bytes.of_str(src)
-    let bytes = bv.view_of()
-    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64 + 64u64)
-    let i = 0u64
-    while i < bytes.len() {
-        let b = bytes[i]
-        // Line comment
-        if b == 47u8 && i + 1u64 < bytes.len() && bytes[i + 1u64] == 47u8 {
-            let start = i
-            while i < bytes.len() && bytes[i] != 10u8 {
-                i = i + 1u64
-            }
-            push_span(mut out, "tk-c", bytes, start, i)
-        // String literal
-        } else if b == 34u8 {
-            let start = i
-            i = i + 1u64
-            while i < bytes.len() {
-                if bytes[i] == 92u8 && i + 1u64 < bytes.len() {
-                    i = i + 2u64
-                } else if bytes[i] == 34u8 {
-                    i = i + 1u64
-                    break
-                } else {
-                    i = i + 1u64
-                }
-            }
-            push_span(mut out, "tk-s", bytes, start, i)
-        // Attribute (@derive, @std, @budget)
-        } else if b == 64u8 && i + 1u64 < bytes.len() && is_ident_start(bytes[i + 1u64]) {
-            let start = i
-            i = i + 1u64
-            while i < bytes.len() && is_ident_cont(bytes[i]) {
-                i = i + 1u64
-            }
-            push_span(mut out, "tk-a", bytes, start, i)
-        } else {
-            let mark_len = try_match_mark(bytes, i, marks)
-            if mark_len > 0u64 {
-                push_mark_slice(mut out, bytes, i, i + mark_len)
-                i = i + mark_len
-            // Number literal
-            } else if is_digit(b) {
-                let start = i
-                while i < bytes.len() && (is_digit(bytes[i]) || bytes[i] == 95u8 || bytes[i] == 46u8) {
-                    if bytes[i] == 46u8 && (i + 1u64 >= bytes.len() || !is_digit(bytes[i + 1u64])) {
-                        break
-                    }
-                    i = i + 1u64
-                }
-                while i < bytes.len() && is_ident_cont(bytes[i]) {
-                    i = i + 1u64
-                }
-                push_span(mut out, "tk-n", bytes, start, i)
-            // Identifier
-            } else if is_ident_start(b) {
-                let start = i
-                i = i + 1u64
-                while i < bytes.len() && is_ident_cont(bytes[i]) {
-                    i = i + 1u64
-                }
-                let tok = src[start..i]
-                if is_blood_keyword(tok) {
-                    push_span(mut out, "tk-k", bytes, start, i)
-                } else if is_blood_prim_type(tok) || is_upper(bytes[start]) {
-                    push_span(mut out, "tk-t", bytes, start, i)
-                } else if i < bytes.len() && bytes[i] == 40u8 {
-                    push_span(mut out, "tk-f", bytes, start, i)
-                } else {
-                    push_escaped_slice(mut out, bytes, start, i)
-                }
-            // Punctuation
-            } else if is_punct(b) {
-                push_span(mut out, "tk-p", bytes, i, i + 1u64)
-                i = i + 1u64
-            } else {
-                push_escaped_byte(mut out, b)
-                i = i + 1u64
-            }
-        }
-    }
-    out.to_str() ?? src.clone()
-}
-
-/// Highlights JSON payloads with `blood-lang.org` token classes.
-pub fn highlight_json(src: str) -> str {
-    let bv = std.bytes.of_str(src)
-    let bytes = bv.view_of()
-    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64 + 32u64)
-    let i = 0u64
-    while i < bytes.len() {
-        let b = bytes[i]
-        if b == 34u8 {
-            let start = i
-            i = i + 1u64
-            while i < bytes.len() {
-                if bytes[i] == 92u8 && i + 1u64 < bytes.len() {
-                    i = i + 2u64
-                } else if bytes[i] == 34u8 {
-                    i = i + 1u64
-                    break
-                } else {
-                    i = i + 1u64
-                }
-            }
-            let k = i
-            while k < bytes.len() && (bytes[k] == 32u8 || bytes[k] == 9u8) {
-                k = k + 1u64
-            }
-            if k < bytes.len() && bytes[k] == 58u8 {
-                push_span(mut out, "tk-t", bytes, start, i)
-            } else {
-                push_span(mut out, "tk-s", bytes, start, i)
-            }
-        } else if is_digit(b) || (b == 45u8 && i + 1u64 < bytes.len() && is_digit(bytes[i + 1u64])) {
-            let start = i
-            i = i + 1u64
-            while i < bytes.len() && (is_digit(bytes[i]) || bytes[i] == 46u8) {
-                i = i + 1u64
-            }
-            push_span(mut out, "tk-n", bytes, start, i)
-        } else if is_alpha(b) {
-            let start = i
-            while i < bytes.len() && is_alpha(bytes[i]) {
-                i = i + 1u64
-            }
-            let tok = src[start..i]
-            if tok == "true" || tok == "false" || tok == "null" {
-                push_span(mut out, "tk-k", bytes, start, i)
-            } else {
-                push_escaped_slice(mut out, bytes, start, i)
-            }
-        } else if is_punct(b) {
-            push_span(mut out, "tk-p", bytes, i, i + 1u64)
-            i = i + 1u64
-        } else {
-            push_escaped_byte(mut out, b)
-            i = i + 1u64
-        }
-    }
-    out.to_str() ?? src.clone()
-}
-
-/// Highlights HTTP wire transcripts, marking `private` with a crimson ink stamp.
-pub fn highlight_http(src: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(src.len() * 2u64 + 64u64)
-    let lines = src.split("\n")
-    let in_body = false
-    for idx in 0..lines.len() {
-        if idx > 0u64 {
-            out.push_byte(10u8)
-        }
-        let line = lines[idx]
-        if in_body {
-            out.push_str(highlight_json(line))
-        } else if line.trim().is_empty() {
-            in_body = true
-        } else if idx == 0u64 || line.starts_with("HTTP/") {
-            let bv = std.bytes.of_str(line)
-            let bytes = bv.view_of()
-            let sp = 0u64
-            while sp < bytes.len() && bytes[sp] != 32u8 {
-                sp = sp + 1u64
-            }
-            push_span(mut out, "tk-k", bytes, 0u64, sp)
-            push_escaped_slice(mut out, bytes, sp, bytes.len())
-        } else {
-            let bv = std.bytes.of_str(line)
-            let bytes = bv.view_of()
-            let colon = bytes.len()
-            for j in 0..bytes.len() {
-                if bytes[j] == 58u8 && colon == bytes.len() {
-                    colon = j
-                }
-            }
-            if colon < bytes.len() {
-                push_span(mut out, "tk-t", bytes, 0u64, colon)
-                push_span(mut out, "tk-p", bytes, colon, colon + 1u64)
-                let val_start = colon + 1u64
-                let priv_vec = std.bytes.of_str("private")
-                let priv_b = priv_vec.view_of()
-                let k = val_start
-                while k < bytes.len() {
-                    if match_bytes_at(bytes, k, priv_b) {
-                        push_mark_slice(mut out, bytes, k, k + priv_b.len())
-                        k = k + priv_b.len()
-                    } else {
-                        push_escaped_byte(mut out, bytes[k])
-                        k = k + 1u64
-                    }
-                }
-            } else {
-                push_escaped_slice(mut out, bytes, 0u64, bytes.len())
-            }
-        }
-    }
-    out.to_str() ?? src.clone()
-}
-
-/// Highlights shell, env, and Caddyfile blocks with `blood-lang.org` token classes.
-pub fn highlight_shell(src: str) -> str {
-    let bv = std.bytes.of_str(src)
-    let bytes = bv.view_of()
-    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64 + 32u64)
-    let i = 0u64
-    while i < bytes.len() {
-        let b = bytes[i]
-        if b == 35u8 {
-            let start = i
-            while i < bytes.len() && bytes[i] != 10u8 {
-                i = i + 1u64
-            }
-            push_span(mut out, "tk-c", bytes, start, i)
-        } else if b == 34u8 || b == 39u8 {
-            let q = b
-            let start = i
-            i = i + 1u64
-            while i < bytes.len() && bytes[i] != q {
-                if q == 34u8 && bytes[i] == 92u8 && i + 1u64 < bytes.len() {
-                    i = i + 2u64
-                } else {
-                    i = i + 1u64
-                }
-            }
-            if i < bytes.len() {
-                i = i + 1u64
-            }
-            push_span(mut out, "tk-s", bytes, start, i)
-        } else if b == 45u8 && i + 1u64 < bytes.len() && bytes[i + 1u64] == 45u8 {
-            let start = i
-            while i < bytes.len() && bytes[i] != 32u8 && bytes[i] != 61u8 && bytes[i] != 10u8 {
-                i = i + 1u64
-            }
-            push_span(mut out, "tk-t", bytes, start, i)
-        } else if is_ident_start(b) {
-            let start = i
-            while i < bytes.len() && is_ident_cont(bytes[i]) {
-                i = i + 1u64
-            }
-            let tok = src[start..i]
-            if is_shell_cmd(tok) {
-                push_span(mut out, "tk-k", bytes, start, i)
-            } else {
-                push_escaped_slice(mut out, bytes, start, i)
-            }
-        } else {
-            push_escaped_byte(mut out, b)
-            i = i + 1u64
-        }
-    }
-    out.to_str() ?? src.clone()
-}
-
-priv fn highlight_by_lang(lang: str, code: str) -> str {
-    if lang == "blood" {
-        return highlight_blood(code, ["std.Json", "ServiceRuntime", "RouteSpec.from_op", "QueryCache", "ProxyAuth", "WsHub", "SseStart"])
-    }
-    if lang == "json" {
-        return highlight_json(code)
-    }
-    if lang == "http" {
-        return highlight_http(code)
-    }
-    if lang == "sh" || lang == "bash" || lang == "shell" || lang == "caddyfile" || lang == "env" {
-        return highlight_shell(code)
-    }
-    let bv = std.bytes.of_str(code)
-    let bytes = bv.view_of()
-    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16u64)
-    push_escaped_slice(mut out, bytes, 0u64, bytes.len())
-    out.to_str() ?? code.clone()
-}
-
 priv fn find_sub(bytes: [u8], start: u64, needle: [u8]) -> Option<u64> {
     let i = start
     while i + needle.len() <= bytes.len() {
@@ -446,7 +386,7 @@ priv fn find_sub(bytes: [u8], start: u64, needle: [u8]) -> Option<u64> {
 }
 
 /// Server-side highlighter that upgrades `<pre><code...>...</code></pre>` blocks in `md.to_html` output
-/// with `blood-lang.org` syntax tokens, language header bars, and copy buttons while preserving XSS escaping.
+/// with `pkg/syntax` tokens, language header bars, and copy buttons while preserving XSS escaping.
 pub fn highlight_markdown_html(raw_html: str) -> str {
     let bv = std.bytes.of_str(raw_html)
     let bytes = bv.view_of()

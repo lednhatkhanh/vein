@@ -195,7 +195,7 @@ a {
 .fig-block {
     margin: 16px 0 0;
     width: 100%;
-    max-width: 300px;
+    max-width: 340px;
 }
 
 .fig-stage {
@@ -204,11 +204,11 @@ a {
 }
 
 .fig-stage-lanes { aspect-ratio: 400 / 320; }
-.fig-stage-query { aspect-ratio: 420 / 220; }
-.fig-stage-duplex { aspect-ratio: 200 / 110; }
-.fig-stage-traces { aspect-ratio: 360 / 390; max-width: 260px; }
-.fig-stage-core { aspect-ratio: 380 / 385; }
-.fig-stage-cli { aspect-ratio: 420 / 250; }
+.fig-stage-query { aspect-ratio: 420 / 230; }
+.fig-stage-duplex { aspect-ratio: 380 / 220; }
+.fig-stage-traces { aspect-ratio: 440 / 510; max-width: 280px; }
+.fig-stage-core { aspect-ratio: 460 / 490; max-width: 300px; }
+.fig-stage-cli { aspect-ratio: 440 / 260; }
 
 .fig-canvas {
     position: absolute;
@@ -217,13 +217,22 @@ a {
     height: 100%;
     display: block;
     z-index: 1;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+}
+
+.fig-stage.is-animated .fig-canvas {
+    opacity: 1;
+}
+
+.fig-stage.is-animated .fig-img {
+    opacity: 0;
+    pointer-events: none;
 }
 
 .dither-art {
     width: 100%;
     height: auto;
-    image-rendering: pixelated;
-    image-rendering: crisp-edges;
     user-select: none;
     -webkit-user-drag: none;
 }
@@ -235,6 +244,8 @@ a {
     height: 100%;
     object-fit: contain;
     display: block;
+    padding: 4%;
+    transition: opacity 0.18s ease;
 }
 
 .fig-overlay {
@@ -277,12 +288,6 @@ a {
     to { transform: rotate(360deg); }
 }
 
-@keyframes vein-hand-sweep {
-    0% { transform: rotate(-18deg); }
-    50% { transform: rotate(16deg); }
-    100% { transform: rotate(-18deg); }
-}
-
 .anim-flow {
     animation: vein-dash-flow 1.8s linear infinite;
 }
@@ -297,11 +302,6 @@ a {
     transform-box: fill-box;
     transform-origin: center;
     animation: vein-spin-slow 24s linear infinite;
-}
-
-.anim-sweep {
-    transform-origin: 180px 224px;
-    animation: vein-hand-sweep 4.2s ease-in-out infinite;
 }
 
 /* Ink stamps */
@@ -1881,8 +1881,7 @@ a {
     .ink-stamp-alt,
     .anim-flow,
     .anim-pulse,
-    .anim-spin,
-    .anim-sweep {
+    .anim-spin {
         transform: none;
         animation: none !important;
     }
