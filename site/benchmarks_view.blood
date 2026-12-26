@@ -191,7 +191,7 @@ priv fn render_matrix_table(rows: [BenchRow]) -> html.Html {
 }
 
 /// Renders the Stitch Performance & Benchmarks (`/benchmarks`) page.
-pub fn render_benchmarks_page(pages: [DocPage]) -> html.Html {
+pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
     let rps_html = render_bar_cards(rps_cards().view_of())
     let lat_html = render_bar_cards(latency_cards().view_of())
     let table_html = render_matrix_table(benchmark_rows().view_of())
@@ -347,5 +347,5 @@ pub fn render_benchmarks_page(pages: [DocPage]) -> html.Html {
             </section>
         </div>
         """
-    render_shell("Performance & Benchmarks — VEIN", "benchmarks", body, pages)
+    render_shell("Performance & Benchmarks — VEIN", "benchmarks", body, search_index_json)
 }

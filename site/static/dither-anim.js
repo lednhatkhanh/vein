@@ -806,11 +806,6 @@
             }
         });
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-        document.body.addEventListener("htmx:afterSwap", function (ev) {
-            if (ev.target && ev.target.querySelectorAll("canvas[data-dither-scene]").length > 0) {
-                mount(ev.target);
-            }
-        });
     }
 
     if (document.readyState === "loading") {

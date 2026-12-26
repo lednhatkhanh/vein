@@ -1,6 +1,6 @@
 namespace vein_docs
 
-test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown negotiation, llms bundles, and static assets" {
+test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bundles, and static assets from SiteSnapshot" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "vd")?
         defer { let _ = try std.r#test.TempDir.close(move tmp) }
@@ -9,18 +9,24 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
         let logo_dir = std.path.join(static_dir, "logo")
         std.sys.Fs.make_dir_all(content_dir)?
         std.sys.Fs.make_dir_all(logo_dir)?
-        let md_body = "# Vein\n\nMinimal **Vein + htmx** site.\n"
-        let query_md = "## Declaring\n\nUse `RouteSpec.from_op` and `QueryCache.get_or_compute`.\n"
+        let md_body = "# Vein\n\nMinimal static **Vein** site.\n"
+        let query_md = "## Declaring `QUERY`\n\nUse `RouteSpec.from_op` and `QueryCache.get_or_compute`.\n\n```sh\n## fake heading inside code block\necho ok\n```\n\n## Caching & Headers\n\n`Cache-Control: private`.\n"
+        let query_path = std.path.join(content_dir, "http-query.md")
         std.sys.write_text(std.path.join(content_dir, "index.md"), md_body)?
-        std.sys.write_text(std.path.join(content_dir, "http-query.md"), query_md)?
+        std.sys.write_text(query_path, query_md)?
+        std.sys.write_text(std.path.join(content_dir, "guides.md"), "## Guides Index\n\nSee docs.\n")?
         std.sys.write_text(std.path.join(static_dir, "site.css"), ":root { --ground: #0a0a0a; }\n")?
         std.sys.write_text(std.path.join(static_dir, "site.js"), "console.log('vein');\n")?
         std.sys.write_text(std.path.join(static_dir, "dither-anim.js"), "console.log('dither');\n")?
         std.sys.write_text(std.path.join(logo_dir, "vein-favicon.svg"), "<svg></svg>\n")?
 
+        let snapshot = build_site_snapshot(content_dir)
+        // Prove SiteSnapshot serves HTML and Markdown with zero per-request disk reads.
+        std.sys.Fs.remove(query_path)?
+
         let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
         defer h.close()
-        provide { std.sys.Clock.Test, vein.test.Harness.Runtime(h), DocsDispatcher(content_dir, static_dir) } {
+        provide { std.sys.Clock.Test, vein.test.Harness.Runtime(h), DocsDispatcher(snapshot, static_dir) } {
             vein.test.with_app(h) { app =>
                 vein.test.expect_status(app.get("/healthz"), 200u16)?
                 vein.test.expect_status(app.get("/readyz"), 200u16)?
@@ -29,10 +35,11 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
                 vein.test.expect_status(home, 200u16)?
                 assert (home.header("content-type") ?? "").contains("text/html")
                 let vary = home.header("vary") ?? ""
-                assert vary.contains("Accept")
-                assert vary.contains("HX-Request")
+                assert vary == "Accept"
                 let home_text = home.body_text()?
                 assert home_text.contains("<!DOCTYPE html>")
+                assert !home_text.contains("hx-boost")
+                assert !home_text.contains("data-toc-heading")
                 assert home_text.contains("VEIN")
                 assert home_text.contains("107,262 RPS")
                 assert home_text.contains("ServiceRuntime")
@@ -43,6 +50,12 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
                 assert home_text.contains("data-dither-scene=\"duplex-conduit\"")
                 assert home_text.contains("band-1-lanes-dark.png")
                 assert home_text.contains("/static/dither-anim.js")
+                assert home_text.contains("role=\"listbox\"")
+                assert home_text.contains("\"kind\":\"page\"")
+                assert home_text.contains("\"url\":\"/docs/http-query#declaring-query\"")
+                assert home_text.contains("\"url\":\"/guides#guides-index\"")
+                assert !home_text.contains("\"url\":\"/#")
+                assert !home_text.contains("\"url\":\"/benchmarks#")
 
                 let bench = app.get("/benchmarks")
                 vein.test.expect_status(bench, 200u16)?
@@ -70,6 +83,11 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
                 assert doc_text.contains("RFC 10008 HTTP QUERY")
                 assert doc_text.contains("RouteSpec.from_op")
                 assert doc_text.contains("v0.2+ EXTENSIONS")
+                assert doc_text.contains("<h2 id=\"declaring-query\">Declaring <code>QUERY</code></h2>")
+                assert doc_text.contains("<h2 id=\"caching-headers\">Caching &amp; Headers</h2>")
+                assert doc_text.contains("href=\"#declaring-query\"")
+                assert doc_text.contains("href=\"#caching-headers\"")
+                assert !doc_text.contains("data-toc-heading")
 
                 let doc_md = app.get("/docs/http-query.md")
                 vein.test.expect_status(doc_md, 200u16)?
@@ -81,14 +99,9 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
 
                 let guides = app.get("/guides")
                 vein.test.expect_status(guides, 200u16)?
+                assert guides.body_text()?.contains("<h2 id=\"guides-index\">Guides Index</h2>")
                 let pkgs = app.get("/packages")
                 vein.test.expect_status(pkgs, 200u16)?
-
-                let partial = app.call(http.TestReq.get("/docs/http-query").header("HX-Request", "true"))
-                vein.test.expect_status(partial, 200u16)?
-                let partial_text = partial.body_text()?
-                assert partial_text.contains("<article")
-                assert !partial_text.contains("<!DOCTYPE html>")
 
                 let md_neg = app.call(http.TestReq.get("/").header("Accept", "text/markdown"))
                 vein.test.expect_status(md_neg, 200u16)?
@@ -139,9 +152,11 @@ test "vein-docs export_static writes multi-page HTML, Markdown, llms bundles, an
         let count = export_static("/dist", pages.view_of(), "/static")?
         assert count >= 30u64
         assert std.sys.Fs.read_text("/dist/index.html")?.contains("<!DOCTYPE html>")
+        assert !std.sys.Fs.read_text("/dist/index.html")?.contains("hx-boost")
         assert std.sys.Fs.read_text("/dist/index.md")?.contains("# Vein Static")
         assert std.sys.Fs.read_text("/dist/benchmarks/index.html")?.contains("107,262")
         assert std.sys.Fs.read_text("/dist/docs/http-query/index.html")?.contains("RFC 10008 HTTP QUERY")
+        assert std.sys.Fs.read_text("/dist/docs/http-query/index.html")?.contains("<h2 id=\"query\">Query</h2>")
         assert std.sys.Fs.read_text("/dist/docs/http-query.md")?.contains("RouteSpec.from_op")
         assert std.sys.Fs.read_text("/dist/llms.txt")?.contains("/llms-full.txt")
         assert std.sys.Fs.read_text("/dist/llms-full.txt")?.contains("Vein Static")
@@ -163,6 +178,8 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         std.sys.write_text("/static/site.js", "console.log('ok');\n")?
         std.sys.write_text("/static/dither-anim.js", "console.log('dither');\n")?
         let pages = load_pages("/content")
+        assert normalize_base_path("/vein") == "/vein"
+        assert normalize_base_path("/vein/") == "/vein"
         let _ = export_static("/gh", pages.view_of(), "/static", "/vein/")?
         let home = std.sys.Fs.read_text("/gh/index.html")?
         assert home.contains("href=\"/vein/static/site.css\"")
@@ -171,6 +188,7 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         assert home.contains("href=\"/vein/benchmarks\"")
         assert home.contains("src=\"/vein/static/illustrations/band-1-lanes-dark.png\"")
         assert home.contains("\"url\":\"/vein/benchmarks\"")
+        assert home.contains("\"url\":\"/vein/docs/http-query#query\"")
         assert home.contains("localStorage.getItem('vein-theme')")
         assert !home.contains("href=\"/static/")
         assert !home.contains("src=\"/static/")
@@ -178,7 +196,9 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         assert bench.contains("href=\"/vein/static/site.css\"")
         let doc = std.sys.Fs.read_text("/gh/docs/http-query/index.html")?
         assert doc.contains("href=\"/vein/benchmarks\"")
-        assert doc.contains("data-toc-heading=\"Query\"")
+        assert doc.contains("href=\"#query\"")
+        assert doc.contains("<h2 id=\"query\">Query</h2>")
+        assert !doc.contains("data-toc-heading")
         let nf = std.sys.Fs.read_text("/gh/404.html")?
         assert nf.contains("href=\"/vein/static/site.css\"")
         let llms = std.sys.Fs.read_text("/gh/llms.txt")?
@@ -191,8 +211,7 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
 
 test "vein-docs highlights Blood code server-side with ink-brush marks and escapes XSS" {
     let md_src = "```blood\n@derive(std.Json)\npub struct Observation {\n    // safe comment\n    pub name: str,\n}\n```\n"
-    let rendered = render_markdown(md_src)
-    let text = rendered.as_str()
+    let (text, _headings) = render_markdown_with_headings(md_src)
     assert text.contains("prose-code-wrap")
     assert text.contains("tk-a")
     assert text.contains("tk-k")
@@ -207,9 +226,122 @@ test "vein-docs highlights Blood code server-side with ink-brush marks and escap
     assert sh_html.contains("tk-c")
 }
 
-test "vein-docs escapes raw HTML and script tags in Markdown" {
-    let rendered = render_markdown("# Safe\n\n<script>alert(1)</script>")
-    let text = rendered.as_str()
+test "vein-docs escapes raw HTML and script tags in Markdown and search index JSON" {
+    let (text, _headings) = render_markdown_with_headings("# Safe\n\n<script>alert(1)</script>")
     assert !text.contains("<script>")
     assert text.contains("&lt;script&gt;")
+
+    let rendered: Vec<RenderedPage> = [
+        RenderedPage {
+            page: DocPage {
+                slug: "http-query",
+                group: "HTTP",
+                title: "Query",
+                summary: "Summary",
+                badge: "RFC 10008",
+                guide_topic: "http-query",
+                fig_num: "FIG. 02",
+                fig_caption: "QUERY",
+                fig_img_base: "band-2-query",
+                is_doc: true,
+                markdown: "",
+            },
+            prose_html: "",
+            headings: [DocHeading { id: "xss", text: "</script><script>alert(1)</script>" }],
+        },
+    ]
+    let json = build_search_index_json(rendered.view_of())
+    assert !json.contains("</script>")
+    assert json.contains("\\u003c/script>")
+    assert json.contains("\"summary\":\"\"")
+    assert !json.contains("\"/#")
+    assert !json.contains("\"/benchmarks#")
+}
+
+test "vein-docs extract_h2_headings skips pre blocks, empty/unclosed/id-less h2, and keeps native dedup IDs" {
+    let html_in = "<pre><code>&lt;h2 id=\"nope\"&gt;nope&lt;/h2&gt;\n<h2 id=\"also-nope\">also nope</h2></code></pre><h2 id=\"empty\"></h2><h2 id=\"empty2\"><span></span></h2><h2>No ID</h2><h2 data-id=\"wrong\">Skip</h2><h2 id=\"\">EmptyId</h2><h2 data-id=\"wrong\" id=\"right\">Keep</h2><h2 class=\"lead\" id=\"one-querycache-more\">One <code>QueryCache</code> &amp; <em>More</em></h2><h2 id=\"two\">Two</h2>"
+    let headings = extract_h2_headings(html_in)
+    assert headings.len() == 3u64
+    assert headings[0].id == "right"
+    assert headings[0].text == "Keep"
+    assert headings[1].id == "one-querycache-more"
+    assert headings[1].text == "One QueryCache & More"
+    assert headings[2].id == "two"
+    assert headings[2].text == "Two"
+
+    let unclosed = extract_h2_headings("<h2 id=\"u\">Unclosed")
+    assert unclosed.is_empty()
+
+    let (dup_html, dup_headings) = render_markdown_with_headings("## Query\n\nFirst.\n\n## Query\n\nSecond.\n")
+    assert dup_headings.len() == 2u64
+    assert dup_headings[0].id == "query"
+    assert dup_headings[1].id == "query-1"
+    assert dup_html.contains("<h2 id=\"query\">Query</h2>")
+    assert dup_html.contains("<h2 id=\"query-1\">Query</h2>")
+}
+
+test "vein-docs mermaid sentinel hexes are all pairwise distinct" {
+    let s = vein_mermaid_style()
+    let hexes: [str] = [
+        sentinel_hex(s.text),
+        sentinel_hex(s.muted),
+        sentinel_hex(s.surface),
+        sentinel_hex(s.surface_border),
+        sentinel_hex(s.node_fill),
+        sentinel_hex(s.node_border),
+        sentinel_hex(s.line),
+        sentinel_hex(s.cluster_fill),
+        sentinel_hex(s.cluster_border),
+        sentinel_hex(s.label_bg),
+    ]
+    assert hexes.len() == 10u64
+    for i in 0..hexes.len() {
+        for j in (i + 1u64)..hexes.len() {
+            assert hexes[i] != hexes[j]
+        }
+    }
+}
+
+test "vein-docs renders mermaid blocks to single themed SVG and falls back escaped on invalid syntax" {
+    let ok_md = "```mermaid\nflowchart LR\n    A[Core] --> B[HTTP]\n```\n"
+    let (ok_html, _h1) = render_markdown_with_headings(ok_md)
+    assert ok_html.contains("<figure class=\"mermaid-diagram\"><div class=\"mermaid-scroll\"><svg")
+    assert !ok_html.contains("prose-code-lang\">mermaid<")
+    assert ok_html.contains("var(--ink, #edebe7)")
+    assert ok_html.contains("var(--surface-elevated, #111111)")
+    assert ok_html.contains("var(--hairline-strong, #3a3a3a)")
+    assert !ok_html.contains("#9a9893")
+    assert !ok_html.contains("#0a0a0b")
+    assert !ok_html.contains("#3a3a3b")
+    assert !ok_html.contains("#0a0a0c")
+
+    let bad_md = "```mermaid\nnot a valid diagram <script>alert(1)</script>\n```\n"
+    let (bad_html, _h2) = render_markdown_with_headings(bad_md)
+    assert bad_html.contains("<span class=\"prose-code-lang\">mermaid</span>")
+    assert bad_html.contains("&lt;script&gt;")
+    assert !bad_html.contains("<script>")
+    assert !bad_html.contains("<figure class=\"mermaid-diagram\">")
+}
+
+test "vein-docs renders all real site/content mermaid diagrams without fallbacks and keeps Markdown raw" {
+    provide { std.sys.Host } {
+        let snapshot = build_site_snapshot("site/content")
+        let diagram_slugs: [str] = ["architecture", "http-lanes", "http-query", "realtime"]
+        for i in 0..diagram_slugs.len() {
+            let slug = diagram_slugs[i]
+            let r = find_rendered(snapshot, slug) ?? fail vein.core.internal("missing:$slug")
+            assert r.prose_html.contains("<figure class=\"mermaid-diagram\"><div class=\"mermaid-scroll\"><svg")
+            assert !r.prose_html.contains("prose-code-lang\">mermaid<")
+            assert !r.prose_html.contains("#9a9893")
+            assert !r.prose_html.contains("#0a0a0b")
+            assert !r.prose_html.contains("#3a3a3b")
+            assert !r.prose_html.contains("#0a0a0c")
+            assert r.page.markdown.contains("```mermaid")
+            assert !r.page.markdown.contains("<svg")
+        }
+        let doc_pages = snapshot_doc_pages(snapshot)
+        let llms_full = render_llms_full_txt(doc_pages.view_of())
+        assert llms_full.contains("```mermaid")
+        assert !llms_full.contains("<figure class=\"mermaid-diagram\">")
+    }
 }

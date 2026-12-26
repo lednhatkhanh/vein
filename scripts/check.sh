@@ -50,6 +50,14 @@ test -s "$TMPDIR_BUILD/site-dist/static/site.css"
 test -s "$TMPDIR_BUILD/site-dist/static/site.js"
 test -s "$TMPDIR_BUILD/site-dist/static/dither-anim.js"
 test -s "$TMPDIR_BUILD/site-dist/static/logo/vein-favicon.svg"
+for slug in architecture http-lanes http-query realtime; do
+    grep -q '<figure class="mermaid-diagram">' "$TMPDIR_BUILD/site-dist/docs/$slug/index.html"
+    ! grep -q 'prose-code-lang">mermaid<' "$TMPDIR_BUILD/site-dist/docs/$slug/index.html"
+done
+grep -q '<h2 id="' "$TMPDIR_BUILD/site-dist/docs/http-query/index.html"
+grep -q '"kind":"section"' "$TMPDIR_BUILD/site-dist/docs/http-query/index.html"
+! grep -q 'hx-boost' "$TMPDIR_BUILD/site-dist/index.html"
+grep -q '```mermaid' "$TMPDIR_BUILD/site-dist/docs/architecture.md"
 
 "$TMPDIR_BUILD/vein-cli" doctor --strict --json
 

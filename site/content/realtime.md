@@ -107,3 +107,39 @@ provide {
 ```
 
 Full source: [`examples/realtime-chat`](https://github.com/lednhatkhanh/vein/tree/main/examples/realtime-chat).
+
+## Realtime Flow
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Vein as vein.http (Inline)
+    participant Hubs as SseHub / WsHub
+    Client->>Vein: GET or QUERY /events/feed
+    Vein->>Hubs: subscribe(room)
+    Vein-->>Client: 200 text/event-stream (welcome)
+    Client->>Vein: GET /ws/chat (Upgrade: websocket)
+    Vein->>Hubs: join(room, WsSender)
+    Vein-->>Client: 101 Switching Protocols
+    Note over Vein,Hubs: SIGTERM triggers Stage 4 drain
+    Hubs-->>Client: Close 1001 Going Away
+```
+
+## Try SSE Locally (`examples/realtime-chat`)
+
+Run `blood run examples/realtime-chat` (default `http://127.0.0.1:8080`), then open two terminals:
+
+```sh
+# Terminal 1A: GET SSE stream
+curl -N http://127.0.0.1:8080/events/feed
+
+# Terminal 1B: or RFC 10008 QUERY SSE stream with JSON room filter
+curl -N -X QUERY http://127.0.0.1:8080/events/feed \
+  -H 'Content-Type: application/json' \
+  -d '{"room":"general"}'
+
+# Terminal 2: publish a message fanned out to SSE and WebSocket subscribers
+curl -i -X POST http://127.0.0.1:8080/messages \
+  -H 'Content-Type: application/json' \
+  -d '{"room":"general","text":"hello"}'
+```

@@ -2,16 +2,24 @@ Vein follows a strict bottom-up dependency DAG with explicit capability ceilings
 
 ## 6-Package Bottom-Up DAG
 
-```text
-vein.core [caps: [], deps: []]
-   ├── vein.config [caps: Env, Fs]
-   └── vein.log    [caps: Stdio, Fs, Env, Clock, Scheduler]
-          └── vein.trace [caps: Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler]
-                 └── vein.http  [caps: Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler]
-                        └── vein.test [test_deps only]
+```mermaid
+flowchart TD
+    core["vein.core (caps: [])"]
+    config["vein.config (Env, Fs)"]
+    log["vein.log (Stdio, Fs, Env, Clock, Scheduler)"]
+    trace["vein.trace (W3C + OTLP)"]
+    http["vein.http (lanes + QUERY + SSE/WS)"]
+    test["vein.test (test_deps only)"]
+    cli["vein-cli (cmd/vein-cli)"]
+    docs["vein-docs (site/ — ADR-022)"]
 
-vein-cli  [deps: vein.core]
-vein-docs [site/ — dogfooded Vein + htmx + md + html, ADR-020]
+    core --> config
+    core --> log
+    log --> trace
+    trace --> http
+    http --> test
+    core --> cli
+    http --> docs
 ```
 
 ## `workspace.blood` (Real Manifest)
@@ -41,4 +49,6 @@ Workspace {
 | `ADR-016` | `vein.config`, cloud-agnostic async CRI logs & OTLP export |
 | `ADR-017` | First-class SSE & RFC 6455 WebSockets in `vein.http` |
 | `ADR-018`–`019` | `v0.1.0` scope, agent-first ergonomics, `ServiceRuntime`, all-4-hook `ProxyAuth`, zero-bloat pruning |
-| `ADR-020` | Pure-Blood Vein + htmx docs site (`site/`) with `--export-static` & `/llms.txt` |
+| `ADR-020` | Superseded by `ADR-022` (original `Vein + htmx` docs site design) |
+| `ADR-021` | Framework-owned `OPTIONS` discovery & CORS preflight handling |
+| `ADR-022` | Static-first GitHub Pages docs site (`site/`) with `pkg/mermaid` & unified client search |

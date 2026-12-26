@@ -1,0 +1,141 @@
+namespace vein_docs
+
+priv const MERMAID_TEXT_HEX: u32 = 0xedebe7ffu32
+priv const MERMAID_MUTED_HEX: u32 = 0x9a9892ffu32
+priv const MERMAID_SURFACE_HEX: u32 = 0x0a0a0affu32
+priv const MERMAID_SURFACE_BORDER_HEX: u32 = 0x262626ffu32
+priv const MERMAID_NODE_FILL_HEX: u32 = 0x111111ffu32
+priv const MERMAID_NODE_BORDER_HEX: u32 = 0x3a3a3affu32
+priv const MERMAID_LINE_HEX: u32 = 0x9a9893ffu32
+priv const MERMAID_CLUSTER_FILL_HEX: u32 = 0x0a0a0bffu32
+priv const MERMAID_CLUSTER_BORDER_HEX: u32 = 0x3a3a3bffu32
+priv const MERMAID_LABEL_BG_HEX: u32 = 0x0a0a0cffu32
+
+priv fn vein_mermaid_style() -> mermaid.Style {
+    mermaid.Style {
+        text: color.from_rgba_u32(MERMAID_TEXT_HEX),
+        muted: color.from_rgba_u32(MERMAID_MUTED_HEX),
+        surface: color.from_rgba_u32(MERMAID_SURFACE_HEX),
+        surface_border: color.from_rgba_u32(MERMAID_SURFACE_BORDER_HEX),
+        node_fill: color.from_rgba_u32(MERMAID_NODE_FILL_HEX),
+        node_border: color.from_rgba_u32(MERMAID_NODE_BORDER_HEX),
+        line: color.from_rgba_u32(MERMAID_LINE_HEX),
+        cluster_fill: color.from_rgba_u32(MERMAID_CLUSTER_FILL_HEX),
+        cluster_border: color.from_rgba_u32(MERMAID_CLUSTER_BORDER_HEX),
+        label_bg: color.from_rgba_u32(MERMAID_LABEL_BG_HEX),
+    }
+}
+
+priv fn sentinel_hex(c: color.Rgba) -> str {
+    let r = color.to_srgb_u8(c.r).to_u64()
+    let g = color.to_srgb_u8(c.g).to_u64()
+    let b = color.to_srgb_u8(c.b).to_u64()
+    let out = std.bytes.Bytes.with_capacity(7u64)
+    out.push_byte(35u8)
+    out.push_byte(std.enc.hex_digit_lower((r >> 4u64) & 15u64))
+    out.push_byte(std.enc.hex_digit_lower(r & 15u64))
+    out.push_byte(std.enc.hex_digit_lower((g >> 4u64) & 15u64))
+    out.push_byte(std.enc.hex_digit_lower(g & 15u64))
+    out.push_byte(std.enc.hex_digit_lower((b >> 4u64) & 15u64))
+    out.push_byte(std.enc.hex_digit_lower(b & 15u64))
+    out.to_str() ?? "#000000"
+}
+
+priv fn css_var_for_hex(hex: str, style: mermaid.Style) -> Option<str> {
+    if hex == sentinel_hex(style.text) {
+        return .Some("var(--ink, #edebe7)")
+    }
+    if hex == sentinel_hex(style.muted) {
+        return .Some("var(--ink-secondary, #9a9892)")
+    }
+    if hex == sentinel_hex(style.surface) {
+        return .Some("var(--surface, #0a0a0a)")
+    }
+    if hex == sentinel_hex(style.surface_border) {
+        return .Some("var(--hairline, #262626)")
+    }
+    if hex == sentinel_hex(style.node_fill) {
+        return .Some("var(--surface-elevated, #111111)")
+    }
+    if hex == sentinel_hex(style.node_border) {
+        return .Some("var(--hairline-strong, #3a3a3a)")
+    }
+    if hex == sentinel_hex(style.line) {
+        return .Some("var(--ink-secondary, #9a9892)")
+    }
+    if hex == sentinel_hex(style.cluster_fill) {
+        return .Some("var(--surface, #0a0a0a)")
+    }
+    if hex == sentinel_hex(style.cluster_border) {
+        return .Some("var(--hairline-strong, #3a3a3a)")
+    }
+    if hex == sentinel_hex(style.label_bg) {
+        return .Some("var(--ground, #0a0a0a)")
+    }
+    .None
+}
+
+priv fn is_lower_hex_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+}
+
+priv fn is_hex_color_at(bytes: [u8], pos: u64) -> bool {
+    if pos + 8u64 > bytes.len() {
+        return false
+    }
+    if bytes[pos] != 35u8 || bytes[pos + 7u64] != 34u8 {
+        return false
+    }
+    for k in 1u64..7u64 {
+        if !is_lower_hex_byte(bytes[pos + k]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn rewrite_mermaid_theme(svg: str, style: mermaid.Style) -> str {
+    let bv = std.bytes.of_str(svg)
+    let bytes = bv.view_of()
+    let fill_pfx_v = std.bytes.of_str("fill=\"")
+    let fill_pfx = fill_pfx_v.view_of()
+    let stroke_pfx_v = std.bytes.of_str("stroke=\"")
+    let stroke_pfx = stroke_pfx_v.view_of()
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 256u64)
+    let i = 0u64
+    while i < bytes.len() {
+        let pfx_len = 0u64
+        if match_bytes_at(bytes, i, fill_pfx) {
+            pfx_len = fill_pfx.len()
+        } else if match_bytes_at(bytes, i, stroke_pfx) {
+            pfx_len = stroke_pfx.len()
+        }
+        if pfx_len > 0u64 && is_hex_color_at(bytes, i + pfx_len) {
+            let hex_start = i + pfx_len
+            let hex = svg[hex_start..(hex_start + 7u64)]
+            match css_var_for_hex(hex, style) {
+                .Some(css_val) => {
+                    out.push_str(svg[i..hex_start])
+                    out.push_str(css_val)
+                    out.push_byte(34u8)
+                    i = hex_start + 8u64
+                    continue
+                },
+                .None => (),
+            }
+        }
+        out.push_byte(bytes[i])
+        i = i + 1u64
+    }
+    out.to_str() ?? svg.clone()
+}
+
+/// Renders a Mermaid diagram source to a bare inline SVG whose near-`ink` palette colors
+/// are rewritten to CSS custom properties with dark-theme fallbacks. Returns `.None` on error.
+pub fn render_mermaid_svg(src: str) -> Option<str> {
+    let style = vein_mermaid_style()
+    match try mermaid.render_svg_bare(src, style) {
+        .Ok(svg) => .Some(rewrite_mermaid_theme(svg, style)),
+        .Err(_) => .None,
+    }
+}

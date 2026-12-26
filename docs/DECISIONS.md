@@ -29,8 +29,9 @@
 | [ADR-017](#adr-017-phase-3-realtime-http-sse--websocket-in-veinhttp--phase-4-peer-protocols) | Phase 3 Realtime HTTP (SSE & WebSocket in `vein.http`) & Phase 4 Peer Protocols | Accepted |
 | [ADR-018](#adr-018-v010-release-target--auth-ergonomics-security-suite-benchmarks-examples--packaging) | `v0.1.0` Release Target — Auth Ergonomics, Security Suite, Benchmarks, Examples & Packaging | Accepted (refined by [ADR-019](#adr-019-agent-first-ergonomics-p0-scaffoldopenapi-fixes--pre-v010-surface-simplification)) |
 | [ADR-019](#adr-019-agent-first-ergonomics-p0-scaffoldopenapi-fixes--pre-v010-surface-simplification) | Agent-First Ergonomics, P0 Scaffold/OpenAPI Fixes & Pre-`v0.1.0` Surface Simplification | Accepted |
-| [ADR-020](#adr-020-dogfooded-vein--htmx-documentation-site-site-with---export-static--agent-llmstxt) | Dogfooded Vein + htmx Documentation Site (`site/`) With `--export-static` & Agent `/llms.txt` | Accepted |
+| [ADR-020](#adr-020-dogfooded-vein--htmx-documentation-site-site-with---export-static--agent-llmstxt) | Dogfooded Vein + htmx Documentation Site (`site/`) With `--export-static` & Agent `/llms.txt` | Superseded by [ADR-022](#adr-022-static-first-github-pages-documentation-site-site-with-pkgmermaid--unified-client-search) |
 | [ADR-021](#adr-021-framework-owned-options-discovery--preflight-handling) | Framework-Owned `OPTIONS` Discovery & Preflight Handling | Accepted |
+| [ADR-022](#adr-022-static-first-github-pages-documentation-site-site-with-pkgmermaid--unified-client-search) | Static-First GitHub Pages Documentation Site (`site/`) With `pkg/mermaid` & Unified Client Search | Accepted |
 
 ---
 
@@ -196,7 +197,7 @@
 - **Consequences / Guardrails:** Keep `vein.core` strictly at `caps: []` and `deps: []`, and keep `vein-cli` depending only on `vein.core`. Reintroduce GraphQL/gRPC/`marrow.*` fields in `v0.2+` only when their packages are implemented. Drift-check both `examples/notes-api` and `examples/realtime-chat` OpenAPI specs in `./scripts/check.sh`.
 
 ## ADR-020: Dogfooded Vein + htmx Documentation Site (`site/`) With `--export-static` & Agent `/llms.txt`
-- **Status:** Accepted (`M3.6` `P3-14`)
+- **Status:** Superseded by [ADR-022](#adr-022-static-first-github-pages-documentation-site-site-with-pkgmermaid--unified-client-search) (`M3.6` `P3-14`)
 - **Decision:** Build Vein's official documentation site as a pure-Blood dogfood app in **`site/`** (`vein-docs`) using **Vein + htmx** (`Option A`) and Blood `v0.0.23`'s first-party `md` (Markdown/GFM -> sanitized HTML, non-`(early)`) and `html` (auto-escaping `html"..."` / `html.Buffer`, `(early)`), expanding to `syntax`, `mermaid`, and `fuzzy` in `P3-15`–`P3-16`:
   1. **Zero framework bloat (`ADR-002`, `ADR-019`):** Keep `md`, `html`, and future docs-only deps strictly inside `site/package.blood` — never inside `pkg/vein/*`.
   2. **Progressive enhancement + agent negotiation on one route:** Serve full `<!DOCTYPE html>` shell (`hx-boost="true"`) on normal `GET /`, swappable `<article class="prose">` fragment on `HX-Request: true`, raw Markdown on `Accept: text/markdown` or `GET /index.md`, `/llms.txt` (plus `/llms-full.txt` in `P3-15`) for coding agents, and static assets via `http.serve_file` (`ETag`, `Cache-Control`). Always send `Vary: Accept, HX-Request` on negotiated HTML/Markdown responses.
@@ -210,6 +211,17 @@
 - **Decision:** Keep `OPTIONS` responses framework-owned inside `vein.http.execute_request_compiled` (handling CORS preflight via `req.cors_preflight(compiled.cors_config)` and RFC 9110/10008 capability discovery via `Allow` + `Accept-Query` from `CompiledRoutes`). Do not add custom user `OPTIONS` handler dispatch, and do not forbid `"OPTIONS"` in `parse_http_method` or `Registry.validate`.
 - **Why:** `OPTIONS` in HTTP/REST APIs exists for CORS preflight and method/media-type discovery (`Allow` + `Accept-Query`). Centralizing it in `CompiledRoutes` prevents stale/inconsistent discovery headers and accidental CORS breakage without introducing breaking rejections on schemas/routes (`ADR-019`).
 - **Consequences / Guardrails:** Every registered path gets an auto-registered `OPTIONS` route unless explicitly listed, and `execute_request_compiled` intercepts `req.method() == .Options` uniformly before `Dispatcher`. Any future need for custom `OPTIONS` payloads should supersede this ADR explicitly.
+
+## ADR-022: Static-First GitHub Pages Documentation Site (`site/`) With `pkg/mermaid` & Unified Client Search
+- **Status:** Accepted (`v0.1.1`, Issue `#1`; supersedes [ADR-020](#adr-020-dogfooded-vein--htmx-documentation-site-site-with---export-static--agent-llmstxt))
+- **Decision:** Keep Vein's official documentation site (`site/`, `vein-docs`) as a **static-first GitHub Pages** pure-Blood application built via `--export-static` rather than operating a live hosted docs server with `htmx`, server-side `pkg/fuzzy`, or an interactive `/playground`:
+  1. **Zero framework bloat (`ADR-002`, `ADR-019`):** Keep all docs-only dependencies (`md`, `html`, `syntax`, `mermaid`, and `color`) strictly inside `site/package.blood` — never inside `pkg/vein/*` or `cmd/vein-cli`.
+  2. **Drop `htmx`, `pkg/fuzzy`, and live `/playground`:** Remove inert `<body hx-boost="true">`, `is_htmx_request` / `HX-Request` branches, `render_fragment`, `data-toc-heading`, and `htmx:afterSwap` listeners. Document RFC 10008 `QUERY` and SSE via static wire transcripts, copyable `curl` recipes, and runnable `examples/`.
+  3. **Server-rendered `pkg/mermaid` SVGs + native `md.to_html` heading IDs:** Render ```` ```mermaid ```` fences into single inline SVGs whose near-`ink` palette colors rewrite to `var(--token, #fallback)` CSS variables (failing `site_tests.blood` and `scripts/check.sh` on any real-doc fallback). Run `extract_h2_headings` in one pass over `md.to_html` output (reusing its native deduplicated `heading_ids: true` slugs) before `highlight_markdown_html`.
+  4. **Unified client-side search & agent Markdown:** Embed script-escaped (`<` -> `\u003c`) `#vein-search-index` JSON (pages + native `#<slug>` sections on Markdown-rendered pages only) scored client-side in `site/static/site.js`. Keep static `/docs/*.md`, `/llms.txt`, `/llms-full.txt`, and local `Accept: text/markdown` negotiation (`Vary: Accept`).
+  5. **Unified `SiteSnapshot` & `.Worker` static assets (`ADR-003`):** Pre-render all Markdown-backed pages, `home_html`, `benchmarks_html`, and `search_index_json` once into `SiteSnapshot` shared by `--export-static` and local `DocsDispatcher`, and serve static assets on `.Worker`.
+- **Why:** Managed L7 edge proxies (Cloud Run, Vercel, Netlify, shared ingress) risk blocking RFC 10008 `QUERY` or cannot execute compiled Blood binaries, while self-hosting a live VPS adds ongoing ops, billing, and abuse surface disproportionate to a documentation site. Static-first GitHub Pages keeps cost and ops at zero while maintaining one unified search engine and one rendering pipeline.
+- **Consequences / Guardrails:** Keep `md.to_html` safe defaults (`unsafe_html: false`, `heading_ids: true`). `.github/workflows/pages.yml` reads `steps.pages.outputs.base_path` from `actions/configure-pages@v5` so the site exports under `/vein` today and `/` once a custom domain (`CNAME`) is enabled. External `.Git` consumers of `pkg/vein/*` remain unaffected by `site/`.
 
 ---
 

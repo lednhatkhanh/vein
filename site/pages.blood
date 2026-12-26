@@ -103,7 +103,7 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "architecture",
             group: "GETTING STARTED",
             title: "Architecture",
-            summary: "6-package bottom-up DAG, explicit capability ceilings, and ADR-001 through ADR-020.",
+            summary: "6-package bottom-up DAG, explicit capability ceilings, and ADR-001 through ADR-022.",
             badge: "ADR-002",
             guide_topic: "core",
             fig_num: "FIG. 05",
@@ -303,14 +303,41 @@ pub fn load_pages(content_root: str) -> Vec<DocPage> needs { std.sys.Fs } {
     pages
 }
 
-/// Looks up a page by slug.
-pub fn find_page(pages: [DocPage], slug: str) -> Option<DocPage> {
-    for i in 0..pages.len() {
-        if pages[i].slug == slug {
-            return .Some(pages[i].clone())
+pub struct DocHeading {
+    pub id: str
+    pub text: str
+}
+
+pub struct RenderedPage {
+    pub page: DocPage
+    pub prose_html: str
+    pub headings: Vec<DocHeading>
+}
+
+pub struct SiteSnapshot {
+    pub pages: Vec<RenderedPage>
+    pub search_index_json: str
+    pub home_html: str
+    pub benchmarks_html: str
+}
+
+/// Looks up a pre-rendered page by slug without re-running Markdown rendering.
+pub fn find_rendered(snapshot: SiteSnapshot, slug: str) -> Option<RenderedPage> {
+    for i in 0..snapshot.pages.len() {
+        if snapshot.pages[i].page.slug == slug {
+            return .Some(snapshot.pages[i].clone())
         }
     }
     .None
+}
+
+/// Extracts `DocPage` metadata records from a `SiteSnapshot`.
+pub fn snapshot_doc_pages(snapshot: SiteSnapshot) -> Vec<DocPage> {
+    let out: Vec<DocPage> = []
+    for i in 0..snapshot.pages.len() {
+        out.push(snapshot.pages[i].page.clone())
+    }
+    out
 }
 
 /// Returns only sidebar documentation pages (excluding top-level mirrors).
@@ -324,31 +351,237 @@ pub fn docs_only(pages: [DocPage]) -> Vec<DocPage> {
     out
 }
 
-/// Renders Markdown to sanitized, syntax-highlighted HTML (`md.to_html` escapes raw HTML and validates link URLs).
-pub fn render_markdown(markdown: str) -> html.Html {
-    html.Html.raw_trusted(highlight_markdown_html(md.to_html(markdown)))
+priv fn find_sub_byte(bytes: [u8], start: u64, needle: u8) -> Option<u64> {
+    let i = start
+    while i < bytes.len() {
+        if bytes[i] == needle {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
 }
 
-/// Renders the htmx-swappable prose fragment for a single documentation page.
-pub fn render_fragment(page: DocPage) -> html.Html {
-    let body = render_markdown(page.markdown)
-    html"<article class=\"prose\">$body</article>"
+priv fn find_tag_bytes(bytes: [u8], start: u64, needle: [u8]) -> Option<u64> {
+    let i = start
+    while i + needle.len() <= bytes.len() {
+        if match_bytes_at(bytes, i, needle) {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
 }
 
-/// Extracts `## ` section headings from Markdown for the right-rail TOC.
-pub fn extract_toc_headings(markdown: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let lines = markdown.split("\n")
-    for i in 0..lines.len() {
-        let line = lines[i].trim()
-        if line.starts_with("## ") {
-            let heading = line[3u64..line.len()].trim()
-            if !heading.is_empty() {
-                out.push(heading)
+priv fn strip_inline_html_tags(inner: str) -> str {
+    let bv = std.bytes.of_str(inner)
+    let bytes = bv.view_of()
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let in_tag = false
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 60u8 {
+            in_tag = true
+        } else if b == 62u8 {
+            in_tag = false
+        } else if !in_tag {
+            out.push_byte(b)
+        }
+    }
+    let stripped = out.to_str() ?? ""
+    unescape_html_entities(stripped).trim().clone()
+}
+
+priv fn extract_id_attr(attrs: str) -> Option<str> {
+    let bv = std.bytes.of_str(attrs)
+    let bytes = bv.view_of()
+    let id_pfx_v = std.bytes.of_str("id=\"")
+    let id_pfx = id_pfx_v.view_of()
+    let i = 0u64
+    while i + id_pfx.len() <= bytes.len() {
+        let valid_boundary = i == 0u64 || bytes[i - 1u64] == 32u8 || bytes[i - 1u64] == 9u8
+        if valid_boundary && match_bytes_at(bytes, i, id_pfx) {
+            let val_start = i + id_pfx.len()
+            return match find_sub_byte(bytes, val_start, 34u8) {
+                .Some(end_q) => if end_q > val_start { .Some(attrs[val_start..end_q].clone()) } else { .None },
+                .None => .None,
+            }
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+/// Single-pass extractor over `md.to_html` output (run before `highlight_markdown_html`):
+/// skips `<pre>...</pre>` and collects each `<h2>` with a non-empty `id="..."` attribute
+/// and non-empty tag-stripped, entity-decoded label.
+pub fn extract_h2_headings(raw_html: str) -> Vec<DocHeading> {
+    let bv = std.bytes.of_str(raw_html)
+    let bytes = bv.view_of()
+    let pre_open_v = std.bytes.of_str("<pre")
+    let pre_open = pre_open_v.view_of()
+    let pre_close_v = std.bytes.of_str("</pre>")
+    let pre_close = pre_close_v.view_of()
+    let h2_open_v = std.bytes.of_str("<h2")
+    let h2_open = h2_open_v.view_of()
+    let h2_close_v = std.bytes.of_str("</h2>")
+    let h2_close = h2_close_v.view_of()
+
+    let headings: Vec<DocHeading> = []
+    let i = 0u64
+    let in_pre = false
+
+    while i < bytes.len() {
+        if in_pre {
+            match find_tag_bytes(bytes, i, pre_close) {
+                .Some(end_at) => {
+                    i = end_at + pre_close.len()
+                    in_pre = false
+                },
+                .None => break,
+            }
+            continue
+        }
+        if match_bytes_at(bytes, i, pre_open) {
+            let next_i = i + pre_open.len()
+            if next_i < bytes.len() && (bytes[next_i] == 62u8 || bytes[next_i] == 32u8 || bytes[next_i] == 9u8 || bytes[next_i] == 10u8) {
+                i = next_i
+                in_pre = true
+                continue
+            }
+        }
+        if match_bytes_at(bytes, i, h2_open) {
+            let next_i = i + h2_open.len()
+            if next_i < bytes.len() && (bytes[next_i] == 62u8 || bytes[next_i] == 32u8 || bytes[next_i] == 9u8) {
+                match find_sub_byte(bytes, next_i, 62u8) {
+                    .Some(gt_at) => {
+                        let attrs = raw_html[next_i..gt_at]
+                        let body_start = gt_at + 1u64
+                        match find_tag_bytes(bytes, body_start, h2_close) {
+                            .Some(close_at) => {
+                                match extract_id_attr(attrs) {
+                                    .Some(id) => {
+                                        let inner = raw_html[body_start..close_at]
+                                        let text = strip_inline_html_tags(inner)
+                                        if !text.is_empty() {
+                                            headings.push(DocHeading { id, text })
+                                        }
+                                    },
+                                    .None => (),
+                                }
+                                i = close_at + h2_close.len()
+                                continue
+                            },
+                            .None => {
+                                i = body_start
+                                continue
+                            },
+                        }
+                    },
+                    .None => (),
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    headings
+}
+
+/// Renders Markdown to sanitized, syntax/Mermaid-highlighted HTML along with
+/// extracted `<h2>` headings using `md.to_html`'s native deduplicated heading IDs.
+pub fn render_markdown_with_headings(markdown: str) -> (str, Vec<DocHeading>) {
+    let raw = md.to_html(markdown)
+    let headings = extract_h2_headings(raw)
+    let highlighted = highlight_markdown_html(raw)
+    (highlighted, headings)
+}
+
+priv fn escape_json_for_script(json: str) -> str {
+    let bv = std.bytes.of_str(json)
+    let bytes = bv.view_of()
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 32u64)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 60u8 {
+            out.push_str("\\u003c")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? json.clone()
+}
+
+/// Builds the inline `#vein-search-index` JSON array (pages + native `#<slug>` sections on Markdown-rendered pages).
+/// Escapes `<` as `\u003c` so inline `<script type="application/json">` cannot break out on `</script>`.
+pub fn build_search_index_json(rendered: [RenderedPage]) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    w.begin_object()
+    w.field_str("title", "Home")
+    w.field_str("group", "SITE")
+    w.field_str("url", "/")
+    w.field_str("summary", "Vein v0.1.0 overview, ServiceRuntime, QUERY, SSE/WS, and benchmarks snapshot.")
+    w.field_str("kind", "page")
+    w.end_object()
+    w.begin_object()
+    w.field_str("title", "Performance & Benchmarks")
+    w.field_str("group", "SITE")
+    w.field_str("url", "/benchmarks")
+    w.field_str("summary", "2x3 benchmarks vs Go net/http and Rust Axum: 107,262 RPS GET /ping, 11.1 MiB RSS.")
+    w.field_str("kind", "page")
+    w.end_object()
+    for i in 0..rendered.len() {
+        let r = rendered[i]
+        let p = r.page
+        if p.slug != "index" && p.slug != "benchmarks" {
+            let url = if p.is_doc { "/docs/${p.slug}" } else { "/${p.slug}" }
+            w.begin_object()
+            w.field_str("title", p.title)
+            w.field_str("group", p.group)
+            w.field_str("url", url)
+            w.field_str("summary", p.summary)
+            w.field_str("kind", "page")
+            w.end_object()
+            if p.is_doc || p.slug == "guides" || p.slug == "packages" {
+                for h in 0..r.headings.len() {
+                    let heading = r.headings[h]
+                    w.begin_object()
+                    w.field_str("title", heading.text)
+                    w.field_str("group", p.title)
+                    w.field_str("url", "$url#${heading.id}")
+                    w.field_str("summary", "")
+                    w.field_str("kind", "section")
+                    w.end_object()
+                }
             }
         }
     }
-    out
+    w.end_array()
+    escape_json_for_script(w.finish())
+}
+
+/// Pre-renders all Markdown-backed pages, the inline search index, and bespoke HTML pages once.
+pub fn build_site_snapshot_from_pages(pages: [DocPage]) -> SiteSnapshot {
+    let rendered: Vec<RenderedPage> = []
+    for i in 0..pages.len() {
+        let p = pages[i].clone()
+        if p.is_doc || p.slug == "guides" || p.slug == "packages" {
+            let (prose_html, headings) = render_markdown_with_headings(p.markdown)
+            rendered.push(RenderedPage { page: p, prose_html, headings })
+        } else {
+            rendered.push(RenderedPage { page: p, prose_html: "", headings: [] })
+        }
+    }
+    let search_index_json = build_search_index_json(rendered.view_of())
+    let home_html = render_home_page(search_index_json).into_str()
+    let benchmarks_html = render_benchmarks_page(search_index_json).into_str()
+    SiteSnapshot { pages: rendered, search_index_json, home_html, benchmarks_html }
+}
+
+/// Loads all content pages from `content_root` and builds a pre-rendered `SiteSnapshot`.
+pub fn build_site_snapshot(content_root: str) -> SiteSnapshot needs { std.sys.Fs } {
+    let pages = load_pages(content_root)
+    build_site_snapshot_from_pages(pages.view_of())
 }
 
 /// Builds the concise `/llms.txt` index for coding agents.
@@ -395,14 +628,6 @@ pub fn render_llms_full_txt(pages: [DocPage]) -> str {
 pub fn wants_markdown(req: http.Request) -> bool {
     match req.header("accept") {
         .Some(v) => v.lower().contains("text/markdown"),
-        .None => false,
-    }
-}
-
-/// Returns `true` when htmx requests a fragment swap via `HX-Request: true`.
-pub fn is_htmx_request(req: http.Request) -> bool {
-    match req.header("hx-request") {
-        .Some(v) => std.text.eq_ignore_ascii_case(v.trim(), "true"),
         .None => false,
     }
 }
@@ -543,53 +768,62 @@ pub fn export_static(
     make_dir_ok(guides_out)?
     make_dir_ok(pkgs_out)?
 
+    let snapshot = build_site_snapshot_from_pages(pages)
     let written = 0u64
-    let home = find_page(pages, "index") ?? pages[0].clone()
-    write_doc_file(std.path.join(out_dir, "index.html"), apply_html_base_path(render_home_page(pages).into_str(), bp))?
+    let home = match find_rendered(snapshot, "index") {
+        .Some(r) => r.page,
+        .None => pages[0].clone(),
+    }
+    write_doc_file(std.path.join(out_dir, "index.html"), apply_html_base_path(snapshot.home_html, bp))?
     write_doc_file(std.path.join(out_dir, "index.md"), apply_text_base_path(home.markdown, bp))?
-    write_doc_file(std.path.join(out_dir, "404.html"), apply_html_base_path(render_not_found_page(pages).into_str(), bp))?
+    write_doc_file(std.path.join(out_dir, "404.html"), apply_html_base_path(render_not_found_page(snapshot.search_index_json).into_str(), bp))?
     write_doc_file(std.path.join(out_dir, ".nojekyll"), "")?
     written = written + 4u64
 
-    write_doc_file(std.path.join(bench_out, "index.html"), apply_html_base_path(render_benchmarks_page(pages).into_str(), bp))?
-    match find_page(pages, "benchmarks") {
-        .Some(bp_page) => {
-            write_doc_file(std.path.join(out_dir, "benchmarks.md"), apply_text_base_path(bp_page.markdown, bp))?
+    write_doc_file(std.path.join(bench_out, "index.html"), apply_html_base_path(snapshot.benchmarks_html, bp))?
+    match find_rendered(snapshot, "benchmarks") {
+        .Some(br) => {
+            write_doc_file(std.path.join(out_dir, "benchmarks.md"), apply_text_base_path(br.page.markdown, bp))?
             written = written + 1u64
         },
         .None => (),
     }
     written = written + 1u64
 
-    match find_page(pages, "guides") {
-        .Some(gp) => {
-            write_doc_file(std.path.join(guides_out, "index.html"), apply_html_base_path(render_directory_page(gp, pages, "guides").into_str(), bp))?
-            write_doc_file(std.path.join(out_dir, "guides.md"), apply_text_base_path(gp.markdown, bp))?
+    match find_rendered(snapshot, "guides") {
+        .Some(gr) => {
+            write_doc_file(std.path.join(guides_out, "index.html"), apply_html_base_path(render_directory_page(gr, snapshot.search_index_json, "guides").into_str(), bp))?
+            write_doc_file(std.path.join(out_dir, "guides.md"), apply_text_base_path(gr.page.markdown, bp))?
             written = written + 2u64
         },
         .None => (),
     }
-    match find_page(pages, "packages") {
-        .Some(pp) => {
-            write_doc_file(std.path.join(pkgs_out, "index.html"), apply_html_base_path(render_directory_page(pp, pages, "packages").into_str(), bp))?
-            write_doc_file(std.path.join(out_dir, "packages.md"), apply_text_base_path(pp.markdown, bp))?
+    match find_rendered(snapshot, "packages") {
+        .Some(pr) => {
+            write_doc_file(std.path.join(pkgs_out, "index.html"), apply_html_base_path(render_directory_page(pr, snapshot.search_index_json, "packages").into_str(), bp))?
+            write_doc_file(std.path.join(out_dir, "packages.md"), apply_text_base_path(pr.page.markdown, bp))?
             written = written + 2u64
         },
         .None => (),
     }
 
-    let doc_pages = docs_only(pages)
-    if doc_pages.len() > 0u64 {
-        let first_doc = find_page(pages, "http-query") ?? doc_pages[0].clone()
-        write_doc_file(std.path.join(docs_out, "index.html"), apply_html_base_path(render_docs_page(first_doc, pages).into_str(), bp))?
+    let doc_rendered: Vec<RenderedPage> = []
+    for i in 0..snapshot.pages.len() {
+        if snapshot.pages[i].page.is_doc {
+            doc_rendered.push(snapshot.pages[i].clone())
+        }
+    }
+    if doc_rendered.len() > 0u64 {
+        let first_doc = find_rendered(snapshot, "http-query") ?? doc_rendered[0].clone()
+        write_doc_file(std.path.join(docs_out, "index.html"), apply_html_base_path(render_docs_page(first_doc, pages, snapshot.search_index_json).into_str(), bp))?
         written = written + 1u64
     }
-    for i in 0..doc_pages.len() {
-        let p = doc_pages[i]
-        let slug_dir = std.path.join(docs_out, p.slug)
+    for i in 0..doc_rendered.len() {
+        let r = doc_rendered[i]
+        let slug_dir = std.path.join(docs_out, r.page.slug)
         make_dir_ok(slug_dir)?
-        write_doc_file(std.path.join(slug_dir, "index.html"), apply_html_base_path(render_docs_page(p, pages).into_str(), bp))?
-        write_doc_file(std.path.join(docs_out, "${p.slug}.md"), apply_text_base_path(p.markdown, bp))?
+        write_doc_file(std.path.join(slug_dir, "index.html"), apply_html_base_path(render_docs_page(r, pages, snapshot.search_index_json).into_str(), bp))?
+        write_doc_file(std.path.join(docs_out, "${r.page.slug}.md"), apply_text_base_path(r.page.markdown, bp))?
         written = written + 2u64
     }
 

@@ -1,5 +1,16 @@
 `vein.http` separates low-latency reactor work (`Inline`) from blocking/CPU work (`Worker`) with bounded `OffloadGate` backpressure (`503 + Retry-After`) and built-in 5-stage graceful shutdown (`ADR-006`, `ADR-017`).
 
+## Request Lane Dispatch
+
+```mermaid
+flowchart LR
+    req["HTTP Request"] --> head["check_head"]
+    head --> inline[".Inline (Exchange / probes / SSE / WS)"]
+    head --> gate["OffloadGate"]
+    gate -->|permit| worker[".Worker (WorkerPool)"]
+    gate -->|saturated| shed["503 + Retry-After"]
+```
+
 ## Declaring `Inline` vs `Worker` Routes
 
 ```blood
@@ -65,6 +76,14 @@ pub layer TasksDispatcher(
 ```
 
 ## Readiness Probe & 5-Stage Shutdown
+
+```mermaid
+flowchart LR
+    s1["1. /readyz -> 503"] --> s2["2. pre_stop_ms"]
+    s2 --> s3["3. HTTP/SSE drain"]
+    s3 --> s4["4. WS 1001 close"]
+    s4 --> s5["5. OTLP then logs"]
+```
 
 `ServiceRuntime` installs `shareable service ServerLifecycle` with signal masking before spawning worker pools:
 

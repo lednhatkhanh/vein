@@ -39,6 +39,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         .None => (),
     }
 
+    let snapshot = build_site_snapshot(content_root)
     provide { http.Client.Host } {
         let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
             name: "vein-docs",
@@ -50,7 +51,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         provide {
             vein.http.ServiceRuntime.Runtime(svc),
             http.SseHub.None,
-            DocsDispatcher(content_root, static_root),
+            DocsDispatcher(snapshot, static_root),
         } {
             svc.serve()
         }

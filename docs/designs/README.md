@@ -26,4 +26,4 @@ Name files `docs/designs/<slug>.md` (lowercase kebab-case, e.g. `vein-grpc.md`).
 
 | Spec | Status | Target Milestone | Linked Issues |
 |---|---|---|---|
-| *(None yet — post-`v0.1.0` specs start here)* | — | — | — |
+| [site-docs-polish.md](./site-docs-polish.md) | `Accepted` | `v0.1.1 — Docs Polish & Post-Launch` | `#1` |
