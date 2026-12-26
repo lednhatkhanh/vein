@@ -1,27 +1,127 @@
 namespace vein.cli
 
-priv fn cmd_new_parsed(move name: str, move dir_opt: Option<str>, dry_run: bool, show_diff: bool, force: bool, as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+priv fn is_git_url(preset: str) -> bool {
+    preset.starts_with("https://")
+        || preset.starts_with("http://")
+        || preset.starts_with("ssh://")
+        || preset.starts_with("git@")
+        || preset.starts_with("file://")
+}
+
+priv struct ScaffoldFile {
+    pub rel_path: str
+    pub content: str
+}
+
+priv fn build_minimal_files(name: str, ns: str, prod_proxy: bool) -> Vec<ScaffoldFile> {
+    let pkg_content = "Package {\n    name: \"$name\"\n    entry: \"$ns.main\"\n    caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    deps: [\n        Dep { name: \"config\", source: .Blood, caps: [.Env, .Fs] }\n        Dep { name: \"http\", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Dep { name: \"otel\", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Dep { name: \"vein.core\" }\n        Dep { name: \"vein.config\", caps: [.Env, .Fs] }\n        Dep { name: \"vein.log\", caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }\n        Dep { name: \"vein.trace\", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n        Dep { name: \"vein.http\", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n    test_deps: [\n        Dep { name: \"vein.test\", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n}\n"
+    let lint_content = "{\n  \"lexicon\": true\n}\n"
+    let env_example = "# Vein runtime environment configuration (copy to .env for local dev; never commit .env)\nVEIN_ENV=development\nVEIN_HOST=127.0.0.1\nVEIN_PORT=8080\nVEIN_WORKERS=4\nVEIN_MAX_IN_FLIGHT=128\nVEIN_DRAIN_MS=5s\nVEIN_PRE_STOP_MS=0ms\nVEIN_LOG=info\nVEIN_LOG_FORMAT=auto\nOTEL_SERVICE_NAME=$name\n# OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318\n# VEIN_UNIX_SOCKET=/run/vein/app.sock\n# VEIN_CORS_ORIGINS=https://app.example.com\n"
+    let gitignore = ".env\n.env.local\n.env.*.local\ntarget/\n*.sock\n"
+
+    let main_minimal = "namespace $ns\n\n@derive(Eq, Show, std.Json)\npub struct ProbeStatus {\n    pub status: str\n}\n\npub const ROUTE_HEALTH: u32 = 1u32\npub const ROUTE_READY: u32 = 2u32\n\npub layer AppDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {\n    fn routes() -> Vec<vein.http.RouteSpec> {\n        [\n            vein.http.RouteSpec { id: ROUTE_HEALTH, method: .Get, path: \"/healthz\", lane: .Inline, body_plan: .Discard, is_probe: true },\n            vein.http.RouteSpec { id: ROUTE_READY, method: .Get, path: \"/readyz\", lane: .Inline, body_plan: .Discard, is_probe: true },\n        ]\n    }\n    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {\n        match route_id {\n            ROUTE_HEALTH => http.Response.json<ProbeStatus>(200u16, ProbeStatus { status: \"ok\" }),\n            ROUTE_READY => {\n                if vein.http.ServerLifecycle.is_ready() {\n                    http.Response.json<ProbeStatus>(200u16, ProbeStatus { status: \"ready\" })\n                } else {\n                    http.Response.json<ProbeStatus>(503u16, ProbeStatus { status: \"draining\" })\n                }\n            },\n            _ => fail vein.core.not_found(\"route\", std.text.show(route_id)),\n        }\n    }\n    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {\n        fail vein.core.not_found(\"route\", std.text.show(route_id))\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {\n    let runtime_cfg = match try vein.config.load_runtime_config() {\n        .Ok(c) => c,\n        .Err(e) => {\n            std.sys.Stdio.eprintln(\"$name: invalid config: $${std.text.show(e)}\")\n            return 1u8\n        },\n    }\n    let log_fmt = match runtime_cfg.log.format {\n        .Pretty => vein.log.Format.PrettyDev,\n        .Jsonl => vein.log.Format.OtelJson,\n        .Auto => vein.log.Format.Auto,\n    }\n    let sink_state = vein.log.new_sink_state()\n    defer std.sync.Shared.release_mutex(move sink_state)\n    let tracer_state = match try vein.trace.new_tracer_state() {\n        .Ok(ts) => ts,\n        .Err(_) => {\n            std.sys.Stdio.eprintln(\"$name: failed to initialize CSPRNG tracer\")\n            return 1u8\n        },\n    }\n    defer std.sync.Shared.release_mutex(move tracer_state)\n    let processor = otel.SharedBatchProcessor.new(vein.trace.build_resource_from_env(\"$name\"))\n    defer processor.release()\n    let lc = vein.http.LifecycleHandle.new()\n    defer lc.release()\n    let lc_layer = lc.share()\n    defer lc_layer.release()\n    let filter = vein.log.filter_spec_from_env()\n    provide {\n        std.tasks.PoolTasks,\n        vein.log.Sink(vein.log.Config { format: log_fmt, min_level: filter.default_level, max_line_bytes: runtime_cfg.log.max_line_bytes.bytes }, sink_state),\n        vein.log.Redactor(vein.log.RedactConfig {}),\n        vein.trace.Tracer.Batch(processor, tracer_state),\n        vein.http.ServerLifecycle.Live(lc_layer),\n        AppDispatcher,\n    } {\n        vein.http.serve_tcp_with_lifecycle(\n            vein.http.ServeConfig {\n                port: runtime_cfg.server.port,\n                workers: runtime_cfg.server.workers,\n                max_in_flight: runtime_cfg.server.max_in_flight,\n                drain_ms: runtime_cfg.server.drain_ms.ms,\n                pre_stop_ms: runtime_cfg.server.pre_stop_ms.ms,\n            },\n            lc,\n            { _h => () },\n            { => let _ = processor.shutdown() },\n        )\n    }\n}\n"
+
+    let main_prod = "namespace $ns\n\n@derive(Eq, Show, std.Json)\npub struct ProbeStatus {\n    pub status: str\n}\n\npub const ROUTE_HEALTH: u32 = 1u32\npub const ROUTE_READY: u32 = 2u32\n\npub layer AppDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {\n    fn routes() -> Vec<vein.http.RouteSpec> {\n        [\n            vein.http.RouteSpec { id: ROUTE_HEALTH, method: .Get, path: \"/healthz\", lane: .Inline, body_plan: .Discard, is_probe: true },\n            vein.http.RouteSpec { id: ROUTE_READY, method: .Get, path: \"/readyz\", lane: .Inline, body_plan: .Discard, is_probe: true },\n        ]\n    }\n    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {\n        match route_id {\n            ROUTE_HEALTH => http.Response.json<ProbeStatus>(200u16, ProbeStatus { status: \"ok\" }),\n            ROUTE_READY => {\n                if vein.http.ServerLifecycle.is_ready() {\n                    http.Response.json<ProbeStatus>(200u16, ProbeStatus { status: \"ready\" })\n                } else {\n                    http.Response.json<ProbeStatus>(503u16, ProbeStatus { status: \"draining\" })\n                }\n            },\n            _ => fail vein.core.not_found(\"route\", std.text.show(route_id)),\n        }\n    }\n    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {\n        fail vein.core.not_found(\"route\", std.text.show(route_id))\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix } {\n    let runtime_cfg = match try vein.config.load_runtime_config() {\n        .Ok(c) => c,\n        .Err(e) => {\n            std.sys.Stdio.eprintln(\"$name: invalid config: $${std.text.show(e)}\")\n            return 1u8\n        },\n    }\n    let log_fmt = match runtime_cfg.log.format {\n        .Pretty => vein.log.Format.PrettyDev,\n        .Jsonl => vein.log.Format.OtelJson,\n        .Auto => vein.log.Format.Auto,\n    }\n    let filter = vein.log.filter_spec_from_env()\n    let (log_writer, log_drain) = vein.log.new_async_sink(\n        vein.log.Config { format: log_fmt, min_level: filter.default_level, max_line_bytes: runtime_cfg.log.max_line_bytes.bytes },\n        vein.log.AsyncConfig { capacity: runtime_cfg.log.async_capacity },\n    )\n    defer log_writer.release()\n    defer log_drain.close()\n    let tracer_state = match try vein.trace.new_prod_tracer_state(vein.trace.ExportConfig {\n        service_name: runtime_cfg.trace.service_name.clone(),\n        sample_ratio: runtime_cfg.trace.sample_ratio.ratio,\n    }) {\n        .Ok(ts) => ts,\n        .Err(_) => {\n            std.sys.Stdio.eprintln(\"$name: failed to initialize CSPRNG tracer\")\n            return 1u8\n        },\n    }\n    defer std.sync.Shared.release_mutex(move tracer_state)\n    let processor = otel.SharedBatchProcessor.new(vein.trace.build_resource_from_env(runtime_cfg.trace.service_name))\n    defer processor.release()\n    let lc = vein.http.LifecycleHandle.new()\n    defer lc.release()\n    let lc_layer = lc.share()\n    defer lc_layer.release()\n    let serve_cfg = vein.http.ServeConfig {\n        port: runtime_cfg.server.port,\n        workers: runtime_cfg.server.workers,\n        max_in_flight: runtime_cfg.server.max_in_flight,\n        drain_ms: runtime_cfg.server.drain_ms.ms,\n        pre_stop_ms: runtime_cfg.server.pre_stop_ms.ms,\n    }\n    provide {\n        std.tasks.PoolTasks,\n        vein.log.AsyncSink(log_writer),\n        vein.log.Redactor(vein.log.RedactConfig {}),\n        vein.trace.Tracer.BatchWithProbes(processor, tracer_state, [\"/healthz\", \"/readyz\", \"/metrics\"], true),\n        vein.http.ServerLifecycle.Live(lc_layer),\n        AppDispatcher,\n    } {\n        match runtime_cfg.server.unix_socket {\n            .Some(sock) if !sock.is_empty() => vein.http.serve_unix_with_lifecycle(\n                sock,\n                serve_cfg,\n                lc,\n                { _h => () },\n                { =>\n                    let _ = processor.shutdown()\n                    let _ = log_drain.shutdown_and_flush()\n                },\n            ),\n            _ => vein.http.serve_tcp_with_lifecycle(\n                serve_cfg,\n                lc,\n                { _h => () },\n                { =>\n                    let _ = processor.shutdown()\n                    let _ = log_drain.shutdown_and_flush()\n                },\n            ),\n        }\n    }\n}\n"
+
+    let test_content = "namespace $ns\n\ntest \"$name health and readiness probes\" {\n    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })\n    defer h.close()\n    provide { std.sys.Clock.Test, vein.test.Harness.Runtime(h), AppDispatcher } {\n        vein.test.with_app(h) { app =>\n            vein.test.expect_status(app.get(\"/healthz\"), 200u16)?\n            vein.test.expect_status(app.get(\"/readyz\"), 200u16)?\n        }?\n    }\n}\n"
+
+    let files: Vec<ScaffoldFile> = [
+        ScaffoldFile { rel_path: "package.blood", content: pkg_content },
+        ScaffoldFile { rel_path: "blood-lint.json", content: lint_content },
+        ScaffoldFile { rel_path: ".env.example", content: env_example },
+        ScaffoldFile { rel_path: ".gitignore", content: gitignore },
+        ScaffoldFile { rel_path: "main.blood", content: if prod_proxy { main_prod } else { main_minimal } },
+        ScaffoldFile { rel_path: "app_tests.blood", content: test_content },
+    ]
+
+    if prod_proxy {
+        files.push(ScaffoldFile {
+            rel_path: "deploy/Caddyfile",
+            content: "api.example.com {\n    reverse_proxy unix//run/vein/app.sock {\n        header_up X-Request-Id {http.request.header.X-Request-Id}\n        header_up traceparent {http.request.header.traceparent}\n        header_up tracestate {http.request.header.tracestate}\n        header_up baggage {http.request.header.baggage}\n        health_uri /readyz\n        health_interval 5s\n    }\n}\n",
+        })
+        files.push(ScaffoldFile {
+            rel_path: "deploy/envoy.yaml",
+            content: "# Envoy v1.40+ edge proxy forwarding HTTP/1.1 (including RFC 10008 QUERY) to Vein.\nstatic_resources:\n  listeners:\n    - name: ingress_http\n      address:\n        socket_address: { address: 0.0.0.0, port_value: 8443 }\n      filter_chains:\n        - filters:\n            - name: envoy.filters.network.http_connection_manager\n              typed_config:\n                \"@type\": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager\n                stat_prefix: vein_edge\n                generate_request_id: true\n                preserve_external_request_id: true\n                route_config:\n                  name: vein_routes\n                  virtual_hosts:\n                    - name: vein_api\n                      domains: [\"*\"]\n                      routes:\n                        - match: { prefix: \"/\" }\n                          route: { cluster: vein_upstream, timeout: 30s }\n                http_filters:\n                  - name: envoy.filters.http.router\n                    typed_config:\n                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router\n  clusters:\n    - name: vein_upstream\n      type: STATIC\n      connect_timeout: 2s\n      load_assignment:\n        cluster_name: vein_upstream\n        endpoints:\n          - lb_endpoints:\n              - endpoint:\n                  address:\n                    pipe: { path: /run/vein/app.sock }\n",
+        })
+        files.push(ScaffoldFile {
+            rel_path: "deploy/nginx.conf",
+            content: "# nginx edge proxy (note: older nginx may not pass RFC 10008 QUERY reliably).\nupstream vein_backend {\n    server unix:/run/vein/app.sock;\n    keepalive 32;\n}\nserver {\n    listen 443 ssl http2;\n    server_name api.example.com;\n    location / {\n        proxy_http_version 1.1;\n        proxy_set_header Connection \"\";\n        proxy_set_header Host $$host;\n        proxy_set_header X-Request-Id $$request_id;\n        proxy_set_header traceparent $$http_traceparent;\n        proxy_set_header tracestate $$http_tracestate;\n        proxy_set_header baggage $$http_baggage;\n        proxy_pass http://vein_backend;\n    }\n}\n",
+        })
+        files.push(ScaffoldFile {
+            rel_path: "deploy/k8s-deployment.yaml",
+            content: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: $name\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: $name\n  template:\n    metadata:\n      labels:\n        app: $name\n    spec:\n      terminationGracePeriodSeconds: 30\n      containers:\n        - name: $name\n          image: ghcr.io/example/$name:latest\n          ports:\n            - containerPort: 8080\n          env:\n            - name: VEIN_ENV\n              value: \"production\"\n            - name: VEIN_PRE_STOP_MS\n              value: \"5s\"\n            - name: VEIN_DRAIN_MS\n              value: \"15s\"\n            - name: OTEL_SERVICE_NAME\n              value: \"$name\"\n            - name: POD_NAME\n              valueFrom:\n                fieldRef:\n                  fieldPath: metadata.name\n            - name: OTEL_RESOURCE_ATTRIBUTES\n              value: \"k8s.pod.name=$$(POD_NAME)\"\n          readinessProbe:\n            httpGet: { path: /readyz, port: 8080 }\n            periodSeconds: 5\n          livenessProbe:\n            httpGet: { path: /healthz, port: 8080 }\n            periodSeconds: 10\n",
+        })
+        files.push(ScaffoldFile {
+            rel_path: ".github/workflows/ci.yml",
+            content: "name: ci\non: [push, pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    env:\n      BLOOD_DB: $${{ github.workspace }}/.cache/blood/v1/ws\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/blood/v1/ws\n          key: blood-db-$${{ runner.os }}-$${{ hashFiles('package.lock') }}\n      - run: blood check && blood lint && blood lint --dead && blood test && blood build\n",
+        })
+    }
+
+    files
+}
+
+priv fn cmd_new_parsed(
+    move name: str,
+    move dir_opt: Option<str>,
+    preset: str,
+    dry_run: bool,
+    show_diff: bool,
+    force: bool,
+    as_json: bool,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     if name.is_empty() {
         return emit_result(Envelope {
             ok: false,
             command: "new",
-            diagnostics: [Diagnostic { severity: "error", code: "missing_name", message: "usage: vein new <name> [--dir <path>] [--dry-run] [--diff] [--force] [--json]" }],
+            diagnostics: [Diagnostic { severity: "error", code: "missing_name", message: "usage: vein new <name> [--dir <path>] [--preset minimal|production-proxy|<git-url>] [--dry-run] [--diff] [--force] [--json]" }],
         }, as_json, EXIT_USAGE_OR_DRIFT)
     }
 
     let dir = dir_opt ?? name.clone()
+
+    if is_git_url(preset) {
+        let plan: Vec<str> = ["git clone --depth 1 $preset $dir"]
+        if dry_run || show_diff {
+            return emit_result(Envelope {
+                ok: true,
+                command: "new",
+                dry_run: true,
+                plan,
+            }, as_json, EXIT_OK)
+        }
+        let cmd = std.sys.command("git")
+        cmd.args = ["clone", "--depth", "1", preset.clone(), dir.clone()]
+        let run_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        match run_res {
+            .Some(_) => return emit_result(Envelope {
+                ok: true,
+                command: "new",
+                plan,
+                artifacts: [dir],
+            }, as_json, EXIT_OK),
+            .None => return emit_result(Envelope {
+                ok: false,
+                command: "new",
+                diagnostics: [Diagnostic { severity: "error", code: "git_clone_failed", message: "failed to clone template '$preset'", path: dir }],
+            }, as_json, EXIT_ERROR),
+        }
+    }
+
+    let prod_proxy = match preset {
+        "minimal" => false,
+        "" => false,
+        "production-proxy" => true,
+        _ => return emit_result(Envelope {
+            ok: false,
+            command: "new",
+            diagnostics: [Diagnostic { severity: "error", code: "unknown_preset", message: "unknown preset '$preset'; expected minimal, production-proxy, or a git URL" }],
+        }, as_json, EXIT_USAGE_OR_DRIFT),
+    }
+
     let ns = name.replace("-", "_")
     let pkg_path = std.path.join(dir, "package.blood")
-    let lint_path = std.path.join(dir, "blood-lint.json")
-    let main_path = std.path.join(dir, "main.blood")
-    let test_path = std.path.join(dir, "app_tests.blood")
 
-    let pkg_content = "Package {\n    name: \"$name\"\n    entry: \"$ns.main\"\n    caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    deps: [\n        Dep { name: \"http\", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Dep { name: \"otel\", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Dep { name: \"vein.core\" }\n        Dep { name: \"vein.log\", caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }\n        Dep { name: \"vein.trace\", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n        Dep { name: \"vein.http\", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n    test_deps: [\n        Dep { name: \"vein.test\", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n}\n"
-    let lint_content = "{\n  \"lexicon\": true\n}\n"
-    let main_content = "namespace $ns\n\n@derive(Eq, Show, std.Json)\npub struct ProbeStatus {\n    pub status: str\n}\n\npub const ROUTE_HEALTH: u32 = 1u32\npub const ROUTE_READY: u32 = 2u32\n\npub layer AppDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {\n    fn routes() -> Vec<vein.http.RouteSpec> {\n        [\n            vein.http.RouteSpec { id: ROUTE_HEALTH, method: .Get, path: \"/healthz\", lane: .Inline, body_plan: .Discard, is_probe: true },\n            vein.http.RouteSpec { id: ROUTE_READY, method: .Get, path: \"/readyz\", lane: .Inline, body_plan: .Discard, is_probe: true },\n        ]\n    }\n    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {\n        match route_id {\n            ROUTE_HEALTH => http.Response.json<ProbeStatus>(200u16, ProbeStatus { status: \"ok\" }),\n            ROUTE_READY => {\n                if vein.http.ServerLifecycle.is_ready() {\n                    http.Response.json<ProbeStatus>(200u16, ProbeStatus { status: \"ready\" })\n                } else {\n                    http.Response.json<ProbeStatus>(503u16, ProbeStatus { status: \"draining\" })\n                }\n            },\n            _ => fail vein.core.not_found(\"route\", std.text.show(route_id)),\n        }\n    }\n    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {\n        fail vein.core.not_found(\"route\", std.text.show(route_id))\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {\n    let sink_state = vein.log.new_sink_state()\n    defer std.sync.Shared.release_mutex(move sink_state)\n    let tracer_state = match try vein.trace.new_tracer_state() {\n        .Ok(ts) => ts,\n        .Err(_) => {\n            std.sys.Stdio.eprintln(\"$name: failed to initialize CSPRNG tracer\")\n            return 1u8\n        },\n    }\n    defer std.sync.Shared.release_mutex(move tracer_state)\n    let processor = otel.SharedBatchProcessor.new(otel.Resource.with_service_name(\"$name\"))\n    defer processor.release()\n    let lc = vein.http.LifecycleHandle.new()\n    defer lc.release()\n    let lc_layer = lc.share()\n    defer lc_layer.release()\n    let filter = vein.log.filter_spec_from_env()\n    provide {\n        std.tasks.PoolTasks,\n        vein.log.Sink(vein.log.Config { min_level: filter.default_level }, sink_state),\n        vein.log.Redactor(vein.log.RedactConfig {}),\n        vein.trace.Tracer.Batch(processor, tracer_state),\n        vein.http.ServerLifecycle.Live(lc_layer),\n        AppDispatcher,\n    } {\n        vein.http.serve_tcp_with_lifecycle(\n            vein.http.ServeConfig { port: 8080u16 },\n            lc,\n            { _h => () },\n            { => let _ = processor.shutdown() },\n        )\n    }\n}\n"
-    let test_content = "namespace $ns\n\ntest \"$name health and readiness probes\" {\n    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })\n    defer h.close()\n    provide { std.sys.Clock.Test, vein.test.Harness.Runtime(h), AppDispatcher } {\n        vein.test.with_app(h) { app =>\n            vein.test.expect_status(app.get(\"/healthz\"), 200u16)?\n            vein.test.expect_status(app.get(\"/readyz\"), 200u16)?\n        }?\n    }\n}\n"
-
-    if file_exists(pkg_path) && !force && !dry_run {
+    if file_exists(pkg_path) && !force && !dry_run && !show_diff {
         return emit_result(Envelope {
             ok: false,
             command: "new",
@@ -34,18 +134,21 @@ priv fn cmd_new_parsed(move name: str, move dir_opt: Option<str>, dry_run: bool,
         }, as_json, EXIT_REFUSED)
     }
 
-    let plan: Vec<str> = [
-        "create $pkg_path",
-        "create $lint_path",
-        "create $main_path",
-        "create $test_path",
-    ]
+    let files = build_minimal_files(name, ns, prod_proxy)
+    let plan: Vec<str> = []
+    let artifacts: Vec<str> = []
+    for i in 0..files.len() {
+        let full = std.path.join(dir, files[i].rel_path)
+        plan.push("create $full")
+        artifacts.push(full)
+    }
+
     if dry_run || show_diff {
         if show_diff && !as_json {
-            write_out_best_effort("--- /dev/null\n+++ $pkg_path\n$pkg_content")
-            write_out_best_effort("--- /dev/null\n+++ $lint_path\n$lint_content")
-            write_out_best_effort("--- /dev/null\n+++ $main_path\n$main_content")
-            write_out_best_effort("--- /dev/null\n+++ $test_path\n$test_content")
+            for i in 0..files.len() {
+                let full = std.path.join(dir, files[i].rel_path)
+                write_out_best_effort("--- /dev/null\n+++ $full\n${files[i].content}")
+            }
         }
         return emit_result(Envelope {
             ok: true,
@@ -55,32 +158,34 @@ priv fn cmd_new_parsed(move name: str, move dir_opt: Option<str>, dry_run: bool,
         }, as_json, EXIT_OK)
     }
 
-    let mk_res = try std.sys.Fs.make_dir_all(dir)
-    match mk_res {
-        .Ok(()) => (),
-        .Err(_) => {
-            return emit_result(Envelope {
+    for i in 0..files.len() {
+        let full = std.path.join(dir, files[i].rel_path)
+        let parent_dir = match try std.path.parent(full) {
+            .Ok(p) if !p.is_empty() => p,
+            _ => dir.clone(),
+        }
+        match try std.sys.Fs.make_dir_all(parent_dir) {
+            .Ok(()) => (),
+            .Err(_) => return emit_result(Envelope {
                 ok: false,
                 command: "new",
-                diagnostics: [Diagnostic { severity: "error", code: "mkdir_failed", message: "could not create '$dir'", path: dir }],
-            }, as_json, EXIT_ERROR)
-        },
+                diagnostics: [Diagnostic { severity: "error", code: "mkdir_failed", message: "could not create '$parent_dir'", path: parent_dir }],
+            }, as_json, EXIT_ERROR),
+        }
+        match try std.sys.write_text(full, files[i].content) {
+            .Ok(()) => (),
+            .Err(_) => return emit_result(Envelope {
+                ok: false,
+                command: "new",
+                diagnostics: [Diagnostic { severity: "error", code: "write_failed", message: "failed writing '$full'", path: full }],
+            }, as_json, EXIT_ERROR),
+        }
     }
-    let w1 = try std.sys.write_text(pkg_path, pkg_content)
-    let w2 = try std.sys.write_text(lint_path, lint_content)
-    let w3 = try std.sys.write_text(main_path, main_content)
-    let w4 = try std.sys.write_text(test_path, test_content)
-    match (w1, w2, w3, w4) {
-        (.Ok(()), .Ok(()), .Ok(()), .Ok(())) => emit_result(Envelope {
-            ok: true,
-            command: "new",
-            plan,
-            artifacts: [pkg_path, lint_path, main_path, test_path],
-        }, as_json, EXIT_OK),
-        _ => emit_result(Envelope {
-            ok: false,
-            command: "new",
-            diagnostics: [Diagnostic { severity: "error", code: "write_failed", message: "failed writing scaffold files in '$dir'", path: dir }],
-        }, as_json, EXIT_ERROR),
-    }
+
+    emit_result(Envelope {
+        ok: true,
+        command: "new",
+        plan,
+        artifacts,
+    }, as_json, EXIT_OK)
 }

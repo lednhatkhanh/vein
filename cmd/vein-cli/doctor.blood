@@ -101,6 +101,130 @@ pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diag
     diags
 }
 
+priv fn is_secret_field_name(name: str) -> bool {
+    let lower = name.lower()
+    lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("secret")
+        || lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("token")
+        || lower.contains("private_key")
+        || lower.contains("auth_key")
+}
+
+/// Checks `@derive(config.Config)` structs for secret-named fields using plain `str`
+/// instead of `std.Redacted<str>` or `NonEmptySecret`.
+pub fn scan_config_secrets(path: str, content: str, severity: str) -> Vec<Diagnostic> {
+    let diags: Vec<Diagnostic> = []
+    let lines = content.lines()
+    let saw_config_derive: bool = false
+    let in_config_struct: bool = false
+    let brace_depth: u64 = 0u64
+
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("//") { continue }
+
+        if line.contains("@derive(") && line.contains("config.Config") {
+            saw_config_derive = true
+            continue
+        }
+        if saw_config_derive && !in_config_struct && line.contains("struct ") {
+            if line.contains("{") {
+                in_config_struct = true
+                brace_depth = 1u64
+            }
+            saw_config_derive = false
+            continue
+        }
+        if in_config_struct {
+            for c in 0..line.len() {
+                let b = line.byte(c)
+                if b == '{' { brace_depth += 1u64 }
+                if b == '}' && brace_depth > 0u64 { brace_depth -= 1u64 }
+            }
+            if brace_depth == 0u64 {
+                in_config_struct = false
+                continue
+            }
+            if !line.starts_with("@") {
+                match try line.find(":") {
+                    .Ok(colon) => {
+                        let raw_name = line[0..colon].trim()
+                        let name_parts = raw_name.split(" ")
+                        let field_name = if name_parts.len() > 0u64 { name_parts[name_parts.len() - 1u64].clone() } else { raw_name }
+                        let field_ty = line[(colon + 1u64)..line.len()].trim()
+                        let is_redacted = field_ty.contains("Redacted") || field_ty.contains("NonEmptySecret")
+                        let is_plain_str = field_ty == "str"
+                            || field_ty.starts_with("str ")
+                            || field_ty.starts_with("str=")
+                            || field_ty.starts_with("str,")
+                            || field_ty.starts_with("Option<str>")
+                        if is_secret_field_name(field_name) && !is_redacted && is_plain_str {
+                            diags.push(Diagnostic {
+                                severity: severity.clone(),
+                                code: "unredacted_config_secret",
+                                message: "config field '$field_name' looks secret on line ${i + 1u64}; use std.Redacted<str> or vein.config.NonEmptySecret",
+                                path: path.clone(),
+                            })
+                        }
+                    },
+                    .Err(_) => (),
+                }
+            }
+        }
+    }
+    diags
+}
+
+priv fn scan_runtime_hygiene(path: str, content: str, severity: str, mut diags: Vec<Diagnostic>) {
+    let is_test = path.ends_with("_tests.blood") || path.contains("pkg/vein/test/")
+    if is_test { return }
+    let is_trace_pkg = path.contains("pkg/vein/trace/")
+    let lines = content.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("//") { continue }
+        if !is_trace_pkg && (line.contains("http.Client.execute(") || line.contains("http.Client.open(")) {
+            let prev_has_prop = (i >= 1u64 && lines[i - 1u64].contains("ClientPropagator"))
+                || (i >= 2u64 && lines[i - 2u64].contains("ClientPropagator"))
+                || (i >= 3u64 && lines[i - 3u64].contains("ClientPropagator"))
+            if !prev_has_prop {
+                diags.push(Diagnostic {
+                    severity: severity.clone(),
+                    code: "untraced_http_client",
+                    message: "direct http.Client call on line ${i + 1u64}; use vein.trace.send_traced or ClientPropagator",
+                    path: path.clone(),
+                })
+            }
+        }
+        if line.contains("cors_origins: [\"*\"]") {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "wildcard_cors_origins",
+                message: "wildcard CORS origin on line ${i + 1u64}; specify explicit allowlisted origins",
+                path: path.clone(),
+            })
+        }
+    }
+}
+
+priv fn check_dotenv_hygiene(root: str, severity: str, mut diags: Vec<Diagnostic>) needs { std.sys.Fs } {
+    let has_env = file_exists(std.path.join(root, ".env")) || file_exists(std.path.join(root, ".env.local"))
+    if !has_env { return }
+    let gi_path = std.path.join(root, ".gitignore")
+    match read_text_opt(gi_path) {
+        .Some(txt) if txt.contains(".env") => (),
+        _ => diags.push(Diagnostic {
+            severity: severity.clone(),
+            code: "unignored_dotenv",
+            message: ".env or .env.local exists without a .env entry in .gitignore",
+            path: gi_path,
+        }),
+    }
+}
+
 priv fn collect_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
     for i in 0..entries.len() {
@@ -128,6 +252,7 @@ priv fn cmd_doctor_parsed(root: str, strict: bool, as_json: bool) -> u8 needs { 
     let sev = if strict { "error" } else { "warning" }
 
     let diags: Vec<Diagnostic> = []
+    check_dotenv_hygiene(root, sev, mut diags)
     let lint_path = std.path.join(root, "blood-lint.json")
     match read_text_opt(lint_path) {
         .Some(txt) => {
@@ -183,6 +308,11 @@ priv fn cmd_doctor_parsed(root: str, strict: bool, as_json: bool) -> u8 needs { 
                     for j in 0..found.len() {
                         diags.push(found[j].clone())
                     }
+                    let sec_found = scan_config_secrets(path, txt, sev)
+                    for j in 0..sec_found.len() {
+                        diags.push(sec_found[j].clone())
+                    }
+                    scan_runtime_hygiene(path, txt, sev, mut diags)
                 },
                 .None => (),
             }

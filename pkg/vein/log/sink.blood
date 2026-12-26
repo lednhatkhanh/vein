@@ -195,27 +195,7 @@ pub fn format_jsonl_line(rec: log.OwnedRecord, max_line_bytes: u64 = DEFAULT_MAX
 }
 
 pub fn format_pretty_line(rec: log.OwnedRecord) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_byte('[')
-    out.push_str(rec.level.as_str())
-    out.push_str("] ")
-    out.push_str(rec.target)
-    out.push_str(": ")
-    out.push_str(rec.msg)
-    for i in 0..rec.fields.len() {
-        let f = rec.fields[i]
-        out.push_byte(' ')
-        out.push_str(f.key)
-        out.push_byte('=')
-        match f.value {
-            .Str(v) => out.push_str(v),
-            .Int(v) => out.push_i64(v),
-            .Uint(v) => out.push_u64(v),
-            .Float(v) => out.push_str(std.text.show(v)),
-            .Bool(v) => out.push_str(if v { "true" } else { "false" }),
-        }
-    }
-    out.to_str() ?? ""
+    format_pretty_record(rec, true)
 }
 
 priv fn should_use_pretty(config: Config) -> bool needs { std.sys.Stdio } {

@@ -20,7 +20,7 @@ Before designing or changing APIs, architecture, or behavior, consult these sour
 |---|---|
 | [README.md](file:///Users/klausle/workspace/vein/README.md) | Project overview, quick start, package/CLI index |
 | [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) | Engineering principles & **mandatory 9-point pre-change checklist** |
-| [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-015`) |
+| [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-017`) |
 | [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) | **Official roadmap & execution tracker** — check `## Current Status` first; never create shadow `TODO.md` files |
 | [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) | Validated architecture plan & risk register |
 | [docs/spike-notes.md](file:///Users/klausle/workspace/vein/docs/spike-notes.md) | Empirical Blood `v0.0.23` mechanics & pitfalls |
@@ -38,11 +38,12 @@ Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx) and forw
 | Package | Path | `caps` | Role |
 |---|---|---|---|
 | `vein.core` | `pkg/vein/core/` | `[]` | `SchemaIR`, `Context`, 13-variant `Error`, `@derive(std.Json)` `Registry`, `describe_json`, `openapi_json` |
-| `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe atomic JSONL (`std.json.Writer`, `<= 14 KiB`), `SinkState`, `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` |
-| `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `new_tracer_state()` (CSPRNG), `Tracer.Batch`, `MemoryCollector` |
+| `vein.config` | `pkg/vein/config/` | `Env, Fs` | `VEIN_ENV` `.env`/TOML precedence over `pkg/config`, domain `Value` decoders, runtime configs & validation |
+| `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe atomic JSONL (`std.json.Writer`, `<= 14 KiB`), `PrettyDev`, `AsyncSink`/`AsyncDrain`, `SinkState`, `Redactor`, `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` |
+| `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `new_tracer_state()` (CSPRNG), `Tracer.Batch`/`BatchWithProbes`, OTLP helpers, `flush_traces_and_logs`, `MemoryCollector` |
 | `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `CompiledRoutes`, `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, `ServerLifecycle` + 5-stage graceful shutdown (`serve_*_with_lifecycle`/`serve_*_with_hooks`), `http.ProblemDetails`, RFC 10008 `QUERY`, `QueryHandleStore`, `scope_key`-isolated `QueryCache` |
 | `vein.test` | `pkg/vein/test/` | full test ceiling (`test_deps` only) | `Harness`, `Harness.Runtime` (incl. `ServerLifecycle`), `with_app`, `TestExchange` (runs both lanes), `expect_*` |
-| `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | `new`, `map`, `openapi`, `doctor`, `guide`, `db`, `completion` |
+| `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | `new` (`--preset`), `map`, `openapi`, `doctor`, `guide`, `db`, `completion` |
 | `notes-api` | `examples/notes-api/` | full app ceiling | End-to-end reference app & drift-checked generated artifacts |
 
 ## Agent Work-Loop

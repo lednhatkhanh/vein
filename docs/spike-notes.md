@@ -2,7 +2,7 @@
 
 > **Toolchain:** `blood 0.0.23 (#d1b78d0b, store vintage #ce5d0f30)` on macOS arm64.
 > **Outcome:** **19/19** spike tests passed, `blood check` clean, `blood lint` verified `{"lexicon": true}`. No blocking compiler ICEs or architectural mismatches. Throwaway `cmd/spike/` has been deleted.
-> **Companion Docs:** [README.md](../README.md), [DECISIONS.md](./DECISIONS.md) (`ADR-001`–`ADR-015`), [PLAN.md](../PLAN.md).
+> **Companion Docs:** [README.md](../README.md), [DECISIONS.md](./DECISIONS.md) (`ADR-001`–`ADR-017`), [PLAN.md](../PLAN.md).
 
 ---
 
@@ -127,5 +127,5 @@
 3. **`vein.core.Context`:** Keep `cancelled: bool = false` only (do **not** embed `std.tasks.CancelToken`). Pass `CancelSource.share()` or `CancelToken` separately if a worker needs live cancellation waiting.
 4. **`vein.test`:** Explicitly dispatch `BodyPlan.Worker` routes to `WorkerHandler` (or shared route dispatcher) because `http.TestServer` calls `Exchange.handle` for all `BodyPlan`s.
 5. **`vein.http` `QUERY` semantics:** Reuse `http.redirects_to_get` directly (preserves `QUERY` on `301`/`302`/`307`/`308`), override `CorsConfig.allow_methods` to include `QUERY`, and note `http.parse_method` advances past the trailing space (`after == 6`).
-6. **`vein.gql` SSE readiness:** `http.SseHub` wakes cross-task subscribers promptly (`0ms`) without `tick_ms`, so `graphql-sse` is unblocked for Phase 3.
+6. **SSE readiness (`vein.http` / `vein.gql`):** `http.SseHub` wakes cross-task subscribers promptly (`0ms`) without `tick_ms`, unblocking Phase 3 SSE in `vein.http` and Phase 4 `vein.gql` `graphql-sse`.
 7. **Blood `v0.0.23` ergonomics for `skills/vein/SKILL.md`:** `std.time.millis(...)` takes `i64`; non-linear types auto-implement `Clone` (no `@derive(Clone)`); `http.FlightId.new(0u64)` instead of struct literal; `Shared.with_atomic` does not exist (use `Shared.with` or `Shared.with_mutex`); short Unix socket paths on macOS (`/tmp/...`); `Channel` handoff for linear values entering `fork`.

@@ -1,0 +1,173 @@
+namespace vein.config
+
+@derive(config.Config)
+priv struct AppCustomConfig {
+    @config.Config(key: "app.api_key", env: "APP_API_KEY")
+    pub api_key: NonEmptySecret
+    @config.Config(key: "app.timeout", env: "APP_TIMEOUT")
+    pub timeout: DurationMs = DurationMs { ms: 2_000u64 }
+}
+
+test "profile parsing and VEIN_ENV resolution" {
+    provide { std.sys.Env.Test } {
+        assert Profile.from_env()? == .Development
+
+        std.sys.Env.Test.set("VEIN_ENV", "PROD")
+        assert Profile.from_env()? == .Production
+
+        std.sys.Env.Test.set("VEIN_ENV", "test")
+        assert Profile.from_env()?.is_test()
+
+        std.sys.Env.Test.set("VEIN_ENV", "dev")
+        assert Profile.from_env()?.is_development()
+
+        std.sys.Env.Test.set("VEIN_ENV", "secret-bad-profile")
+        let bad = try Profile.from_env()
+        match bad {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                let txt = std.text.show(e)
+                assert !txt.contains("secret-bad-profile")
+                assert txt.contains("VEIN_ENV")
+            },
+        }
+    }
+}
+
+test "precedence chain and Test profile skips .env.local" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.write_text("/cfg/config.toml", "[server]\nhost = \"toml-host\"\nport = 1111\n")?
+        std.sys.write_text("/cfg/.env", "VEIN_HOST=dotenv-host\nVEIN_PORT=2222\n")?
+        std.sys.write_text("/cfg/.env.production", "VEIN_HOST=prod-host\nVEIN_WORKERS=6\n")?
+        std.sys.write_text("/cfg/.env.local", "VEIN_HOST=local-host\nVEIN_PORT=3333\n")?
+        std.sys.write_text("/cfg/.env.production.local", "VEIN_HOST=prod-local-host\n")?
+
+        std.sys.Env.Test.set("VEIN_ENV", "production")
+        std.sys.Env.Test.set("VEIN_PORT", "4444")
+
+        let cfg = load_runtime_config(LoadOptions {
+            base_dir: "/cfg",
+            overrides: [("VEIN_RETRY_AFTER_SECS", "9")],
+        })?
+        assert cfg.profile == .Production
+        assert cfg.server.host == "prod-local-host"
+        assert cfg.server.port == 4444u16
+        assert cfg.server.workers == 6u64
+        assert cfg.server.retry_after_secs == 9u64
+        assert cfg.log.format == .Jsonl
+
+        // In Test profile, .env.local and .env.test.local must be skipped.
+        std.sys.write_text("/cfg/.env.test", "VEIN_HOST=test-host\n")?
+        std.sys.write_text("/cfg/.env.test.local", "VEIN_HOST=test-local-host\n")?
+        std.sys.Env.Test.unset("VEIN_PORT")
+        let tcfg = load_runtime_config(LoadOptions {
+            base_dir: "/cfg",
+            profile: .Some(.Test),
+        })?
+        assert tcfg.server.host == "test-host"
+        assert tcfg.server.port == 2222u16
+        assert tcfg.log.format == .Jsonl
+    }
+}
+
+test "missing files are no-ops and explain_sources omits values" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("VEIN_PORT", "9090")
+        let (profile, snap) = load_snapshot(LoadOptions {
+            base_dir: "/nonexistent",
+            env_keys: ["VEIN_PORT", "VEIN_HOST"],
+        })?
+        assert profile == .Development
+        let explained = explain_sources(snap, ["VEIN_PORT", "VEIN_HOST"])
+        assert explained.len() == 2u64
+        let (k0, s0) = explained[0]
+        let (k1, s1) = explained[1]
+        assert k0 == "VEIN_PORT" && s0.contains("env") && !s0.contains("9090")
+        assert k1 == "VEIN_HOST" && s1 == "default"
+    }
+}
+
+test "domain value decoders and secret redaction" {
+    let orig = config.Origin.env("TEST_KEY")
+    let list = CommaList.from_config(" https://a.example , , https://b.example ", "cors", orig)?
+    assert list.items.len() == 2u64 && list.items[0] == "https://a.example" && list.items[1] == "https://b.example"
+
+    assert DurationMs.parse("250") == .Some(DurationMs { ms: 250u64 })
+    assert DurationMs.parse("5s") == .Some(DurationMs { ms: 5_000u64 })
+    assert DurationMs.parse("2m") == .Some(DurationMs { ms: 120_000u64 })
+    assert DurationMs.parse("1h") == .Some(DurationMs { ms: 3_600_000u64 })
+    assert DurationMs.parse("10x").is_none()
+    assert DurationMs.parse("99999999999999999999h").is_none()
+
+    assert ByteSize.parse("512") == .Some(ByteSize { bytes: 512u64 })
+    assert ByteSize.parse("14KiB") == .Some(ByteSize { bytes: 14_336u64 })
+    assert ByteSize.parse("2MB") == .Some(ByteSize { bytes: 2_000_000u64 })
+    assert ByteSize.parse("1MiB") == .Some(ByteSize { bytes: 1_048_576u64 })
+    assert ByteSize.parse("1GiB") == .Some(ByteSize { bytes: 1_073_741_824u64 })
+    assert ByteSize.parse("12TB").is_none()
+
+    assert LogFormat.parse("PRETTY") == .Some(.Pretty)
+    assert LogFormat.parse("jsonl") == .Some(.Jsonl)
+    assert LogFormat.parse("auto") == .Some(.Auto)
+    assert RequestIdMode.parse("always_generate") == .Some(.AlwaysGenerate)
+    assert RequestIdMode.parse("trust") == .Some(.TrustIncoming)
+
+    assert SampleRatio.parse("0.25") == .Some(SampleRatio { ratio: 0.25 })
+    assert SampleRatio.parse("1.5").is_none()
+    assert SampleRatio.parse("-0.1").is_none()
+    assert SampleRatio.parse("NaN").is_none()
+
+    let sec = NonEmptySecret.from_config("super-secret-value", "api_key", orig)?
+    assert sec.eq_str("super-secret-value")
+    assert sec.expose() == "super-secret-value"
+
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("APP_API_KEY", "   ")
+        let bad = try load_typed<AppCustomConfig>(LoadOptions {
+            base_dir: "/empty",
+            load_toml: false,
+            load_dotenv: false,
+            env_keys: ["APP_API_KEY", "APP_TIMEOUT"],
+        })
+        match bad {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                let txt = std.text.show(e)
+                assert txt.contains("REDACTED")
+            },
+        }
+
+        std.sys.Env.Test.set("APP_API_KEY", "tok_live_123")
+        std.sys.Env.Test.set("APP_TIMEOUT", "3s")
+        let (_p, ok_cfg) = load_typed<AppCustomConfig>(LoadOptions {
+            base_dir: "/empty",
+            load_toml: false,
+            load_dotenv: false,
+            env_keys: ["APP_API_KEY", "APP_TIMEOUT"],
+        })?
+        assert ok_cfg.api_key.eq_str("tok_live_123") && ok_cfg.timeout.ms == 3_000u64
+    }
+}
+
+test "runtime validation rejects invalid bounds and production wildcard CORS" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("VEIN_ENV", "production")
+        std.sys.Env.Test.set("VEIN_WORKERS", "0")
+        std.sys.Env.Test.set("VEIN_CORS_ORIGINS", "https://app.example, *")
+        std.sys.Env.Test.set("VEIN_LOG_MAX_LINE_BYTES", "32KiB")
+        std.sys.Env.Test.set("VEIN_LOG_OUTPUT", "syslog")
+
+        let res = try load_runtime_config(LoadOptions { base_dir: "/missing" })
+        match res {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                let txt = std.text.show(e)
+                assert txt.contains("server.workers")
+                assert txt.contains("server.cors_origins")
+                assert txt.contains("log.max_line_bytes")
+                assert txt.contains("log.output")
+            },
+        }
+    }
+}

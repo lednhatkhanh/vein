@@ -1,0 +1,266 @@
+namespace vein.config
+
+/// Canonical env var names for `ServerConfig`.
+/// Pass these to `config.Loader.with_env_keys` because `@config.Config(env: ...)` reads from `Snapshot`.
+pub fn server_env_keys() -> Vec<str> {
+    [
+        "VEIN_HOST",
+        "VEIN_PORT",
+        "VEIN_UNIX_SOCKET",
+        "VEIN_WORKERS",
+        "VEIN_MAX_IN_FLIGHT",
+        "VEIN_RETRY_AFTER_SECS",
+        "VEIN_DRAIN_MS",
+        "VEIN_PRE_STOP_MS",
+        "VEIN_MAX_BODY_BYTES",
+        "VEIN_CORS_ORIGINS",
+    ]
+}
+
+/// Canonical env var names for `LogConfig`.
+pub fn log_env_keys() -> Vec<str> {
+    [
+        "VEIN_LOG",
+        "VEIN_LOG_FORMAT",
+        "VEIN_LOG_MAX_LINE_BYTES",
+        "VEIN_LOG_ASYNC_CAPACITY",
+        "VEIN_LOG_OUTPUT",
+    ]
+}
+
+/// Canonical env var names for `TraceConfig`.
+pub fn trace_env_keys() -> Vec<str> {
+    [
+        "VEIN_REQUEST_ID_POLICY",
+        "VEIN_BAGGAGE_ALLOWLIST",
+        "VEIN_EXPOSE_TRACEPARENT",
+        "OTEL_SERVICE_NAME",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "VEIN_TRACE_SAMPLE_RATIO",
+    ]
+}
+
+/// Canonical env var names for `QueryCacheConfig`.
+pub fn query_cache_env_keys() -> Vec<str> {
+    [
+        "VEIN_QUERY_CACHE_MAX_ENTRIES",
+        "VEIN_QUERY_CACHE_TTL",
+    ]
+}
+
+/// Combines all Vein runtime env var keys with caller-supplied app keys (deduplicated).
+pub fn all_runtime_env_keys(extra: [str] = []) -> Vec<str> {
+    let out: Vec<str> = []
+    let groups: [Vec<str>] = [server_env_keys(), log_env_keys(), trace_env_keys(), query_cache_env_keys()]
+    for g in 0..groups.len() {
+        let keys = groups[g]
+        for i in 0..keys.len() {
+            if !out.contains(keys[i]) {
+                out.push(keys[i].clone())
+            }
+        }
+    }
+    for i in 0..extra.len() {
+        if !out.contains(extra[i]) {
+            out.push(extra[i].clone())
+        }
+    }
+    out
+}
+
+@derive(config.Config)
+pub struct ServerConfig {
+    @config.Config(key: "server.host", env: "VEIN_HOST")
+    pub host: str = "127.0.0.1"
+    @config.Config(key: "server.port", env: "VEIN_PORT")
+    pub port: u16 = 8080u16
+    @config.Config(key: "server.unix_socket", env: "VEIN_UNIX_SOCKET")
+    pub unix_socket: Option<str> = .None
+    @config.Config(key: "server.workers", env: "VEIN_WORKERS")
+    pub workers: u64 = 4u64
+    @config.Config(key: "server.max_in_flight", env: "VEIN_MAX_IN_FLIGHT")
+    pub max_in_flight: u64 = 128u64
+    @config.Config(key: "server.retry_after_secs", env: "VEIN_RETRY_AFTER_SECS")
+    pub retry_after_secs: u64 = 5u64
+    @config.Config(key: "server.drain_ms", env: "VEIN_DRAIN_MS")
+    pub drain_ms: DurationMs = DurationMs { ms: 5_000u64 }
+    @config.Config(key: "server.pre_stop_ms", env: "VEIN_PRE_STOP_MS")
+    pub pre_stop_ms: DurationMs = DurationMs { ms: 0u64 }
+    @config.Config(key: "server.max_body_bytes", env: "VEIN_MAX_BODY_BYTES")
+    pub max_body_bytes: ByteSize = ByteSize { bytes: 1_048_576u64 }
+    @config.Config(key: "server.cors_origins", env: "VEIN_CORS_ORIGINS")
+    pub cors_origins: CommaList = CommaList {}
+}
+
+@derive(config.Config)
+pub struct LogConfig {
+    @config.Config(key: "log.level", env: "VEIN_LOG")
+    pub level: str = "info"
+    @config.Config(key: "log.format", env: "VEIN_LOG_FORMAT")
+    pub format: LogFormat = LogFormat.Auto
+    @config.Config(key: "log.max_line_bytes", env: "VEIN_LOG_MAX_LINE_BYTES")
+    pub max_line_bytes: ByteSize = ByteSize { bytes: 14_336u64 }
+    @config.Config(key: "log.async_capacity", env: "VEIN_LOG_ASYNC_CAPACITY")
+    pub async_capacity: u64 = 1_024u64
+    @config.Config(key: "log.output", env: "VEIN_LOG_OUTPUT")
+    pub output: str = "stdout"
+}
+
+@derive(config.Config)
+pub struct TraceConfig {
+    @config.Config(key: "trace.request_id_policy", env: "VEIN_REQUEST_ID_POLICY")
+    pub request_id_policy: RequestIdMode = RequestIdMode.TrustIncoming
+    @config.Config(key: "trace.baggage_allowlist", env: "VEIN_BAGGAGE_ALLOWLIST")
+    pub baggage_allowlist: CommaList = CommaList {}
+    @config.Config(key: "trace.expose_traceparent", env: "VEIN_EXPOSE_TRACEPARENT")
+    pub expose_traceparent: bool = false
+    @config.Config(key: "trace.service_name", env: "OTEL_SERVICE_NAME")
+    pub service_name: str = "vein-service"
+    @config.Config(key: "trace.otlp_endpoint", env: "OTEL_EXPORTER_OTLP_ENDPOINT")
+    pub otlp_endpoint: Option<str> = .None
+    @config.Config(key: "trace.sample_ratio", env: "VEIN_TRACE_SAMPLE_RATIO")
+    pub sample_ratio: SampleRatio = SampleRatio { ratio: 1.0 }
+}
+
+@derive(Copy, config.Config)
+pub struct QueryCacheConfig {
+    @config.Config(key: "query_cache.max_entries", env: "VEIN_QUERY_CACHE_MAX_ENTRIES")
+    pub max_entries: u64 = 1_024u64
+    @config.Config(key: "query_cache.ttl", env: "VEIN_QUERY_CACHE_TTL")
+    pub ttl: DurationMs = DurationMs { ms: 30_000u64 }
+}
+
+/// Composed Vein runtime configuration decoded from one shared `config.Snapshot`.
+pub struct RuntimeConfig {
+    pub profile: Profile
+    pub server: ServerConfig
+    pub log: LogConfig
+    pub trace: TraceConfig
+    pub query_cache: QueryCacheConfig
+}
+
+/// Resolves `LogFormat.Auto` based on active profile (`Pretty` in `Development`, `Jsonl` otherwise).
+pub fn resolve_log_format(profile: Profile, fmt: LogFormat) -> LogFormat {
+    match fmt {
+        .Auto => if profile.is_development() { .Pretty } else { .Jsonl },
+        other => other,
+    }
+}
+
+priv fn push_validation_issue(mut err: config.Error, key: str, message: str) {
+    err.push(config.Issue {
+        key: key.clone(),
+        kind: .InvalidValue,
+        message: message.clone(),
+        origin: .None,
+        secret: false,
+    })
+}
+
+priv fn append_config_error(mut dst: config.Error, move src: config.Error) {
+    let config.Error { issues } = move src
+    for issue in move issues {
+        dst.push(move issue)
+    }
+}
+
+/// Validates cross-field invariants and `Production` guardrails, accumulating every failure.
+pub fn validate_runtime_config(runtime_config: RuntimeConfig) fails { config.Error } {
+    let err = config.Error.new()
+    if runtime_config.server.workers == 0u64 {
+        push_validation_issue(mut err, "server.workers", "must be >= 1")
+    }
+    if runtime_config.server.max_in_flight == 0u64 {
+        push_validation_issue(mut err, "server.max_in_flight", "must be >= 1")
+    }
+    if runtime_config.server.drain_ms.ms == 0u64 {
+        push_validation_issue(mut err, "server.drain_ms", "must be > 0ms")
+    }
+    if runtime_config.server.max_body_bytes.bytes == 0u64 {
+        push_validation_issue(mut err, "server.max_body_bytes", "must be > 0 bytes")
+    }
+    if runtime_config.log.max_line_bytes.bytes < 256u64 || runtime_config.log.max_line_bytes.bytes > 16_384u64 {
+        push_validation_issue(mut err, "log.max_line_bytes", "must be between 256 and 16384 bytes (CRI limit)")
+    }
+    if runtime_config.log.async_capacity == 0u64 {
+        push_validation_issue(mut err, "log.async_capacity", "must be >= 1")
+    }
+    let out_lower = runtime_config.log.output.trim()
+    if !std.text.eq_ignore_ascii_case(out_lower, "stdout") && !std.text.eq_ignore_ascii_case(out_lower, "stderr") {
+        push_validation_issue(mut err, "log.output", "must be stdout or stderr")
+    }
+    if runtime_config.query_cache.max_entries == 0u64 {
+        push_validation_issue(mut err, "query_cache.max_entries", "must be >= 1")
+    }
+    if runtime_config.profile.is_production() {
+        for i in 0..runtime_config.server.cors_origins.items.len() {
+            if runtime_config.server.cors_origins.items[i] == "*" {
+                push_validation_issue(mut err, "server.cors_origins", "wildcard '*' origin is forbidden in production")
+                break
+            }
+        }
+    }
+    if !err.is_empty() {
+        fail err
+    }
+}
+
+/// Loads, decodes, resolves, and validates all Vein runtime config blocks in one pass.
+pub fn load_runtime_config(options: LoadOptions = LoadOptions {}) -> RuntimeConfig needs { std.sys.Env, std.sys.Fs } fails { config.Error } {
+    let merged_opts = LoadOptions {
+        base_dir: options.base_dir.clone(),
+        toml_file: options.toml_file.clone(),
+        load_toml: options.load_toml,
+        load_dotenv: options.load_dotenv,
+        profile: options.profile,
+        env_keys: all_runtime_env_keys(options.env_keys.view_of()),
+        env_prefix: options.env_prefix.clone(),
+        prefixed_keys: options.prefixed_keys.clone(),
+        overrides: options.overrides.clone(),
+    }
+    let (profile, snap) = load_snapshot(merged_opts)?
+
+    let errs = config.Error.new()
+    let server = match try snap.decode<ServerConfig>() {
+        .Ok(v) => v,
+        .Err(e) => {
+            append_config_error(mut errs, move e)
+            ServerConfig {}
+        },
+    }
+    let log = match try snap.decode<LogConfig>() {
+        .Ok(v) => v,
+        .Err(e) => {
+            append_config_error(mut errs, move e)
+            LogConfig {}
+        },
+    }
+    let trace = match try snap.decode<TraceConfig>() {
+        .Ok(v) => v,
+        .Err(e) => {
+            append_config_error(mut errs, move e)
+            TraceConfig {}
+        },
+    }
+    let query_cache = match try snap.decode<QueryCacheConfig>() {
+        .Ok(v) => v,
+        .Err(e) => {
+            append_config_error(mut errs, move e)
+            QueryCacheConfig {}
+        },
+    }
+    if !errs.is_empty() {
+        fail errs
+    }
+
+    let resolved_log = LogConfig {
+        level: log.level.clone(),
+        format: resolve_log_format(profile, log.format),
+        max_line_bytes: log.max_line_bytes,
+        async_capacity: log.async_capacity,
+        output: log.output.clone(),
+    }
+    let cfg = RuntimeConfig { profile, server, log: resolved_log, trace, query_cache }
+    validate_runtime_config(cfg)?
+    cfg
+}

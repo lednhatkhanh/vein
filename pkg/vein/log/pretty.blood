@@ -1,0 +1,57 @@
+namespace vein.log
+
+/// Picks the default log format for the runtime environment (`PrettyDev` in dev, `OtelJson` in prod).
+pub fn format_for_env(is_production: bool) -> Format {
+    if is_production { .OtelJson } else { .PrettyDev }
+}
+
+/// Formats a human-readable development log line with optional short trace/span correlation,
+/// span duration/status, and `key=value` structured fields.
+pub fn format_pretty_record(rec: log.OwnedRecord, include_trace: bool = true) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('[')
+    out.push_str(rec.level.as_str())
+    out.push_str("] ")
+    out.push_str(rec.target)
+    if include_trace {
+        match rec.ctx {
+            .Some(sc) => {
+                let tid = sc.trace_id.to_hex()
+                out.push_str(" trace=")
+                if tid.len() >= 8u64 {
+                    out.push_str(tid[0..8])
+                } else {
+                    out.push_str(tid)
+                }
+                out.push_str(" span=")
+                out.push_str(sc.span_id.to_hex())
+            },
+            .None => (),
+        }
+    }
+    out.push_str(": ")
+    out.push_str(rec.msg)
+    match rec.kind {
+        .SpanEnd => {
+            out.push_str(" duration_ms=")
+            out.push_u64(rec.duration_ns / 1_000_000u64)
+            out.push_str(" status=")
+            out.push_str(span_status_str(rec.status))
+        },
+        _ => (),
+    }
+    for i in 0..rec.fields.len() {
+        let f = rec.fields[i]
+        out.push_byte(' ')
+        out.push_str(f.key)
+        out.push_byte('=')
+        match f.value {
+            .Str(v) => out.push_str(v),
+            .Int(v) => out.push_i64(v),
+            .Uint(v) => out.push_u64(v),
+            .Float(v) => out.push_str(std.text.show(v)),
+            .Bool(v) => out.push_str(if v { "true" } else { "false" }),
+        }
+    }
+    out.to_str() ?? ""
+}

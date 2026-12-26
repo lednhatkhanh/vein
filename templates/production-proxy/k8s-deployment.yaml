@@ -1,0 +1,48 @@
+# Optional static Kubernetes Deployment blueprint (no framework K8s runtime dependency).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vein-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vein-api
+  template:
+    metadata:
+      labels:
+        app: vein-api
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: vein-api
+          image: ghcr.io/example/vein-api:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: VEIN_ENV
+              value: "production"
+            - name: VEIN_HOST
+              value: "0.0.0.0"
+            - name: VEIN_PORT
+              value: "8080"
+            - name: VEIN_PRE_STOP_MS
+              value: "5s"
+            - name: VEIN_DRAIN_MS
+              value: "15s"
+            - name: OTEL_SERVICE_NAME
+              value: "vein-api"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector:4318"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "k8s.pod.name=$(POD_NAME)"
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 10

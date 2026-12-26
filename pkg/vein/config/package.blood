@@ -1,0 +1,9 @@
+Package {
+    name: "vein.config"
+    caps: [.Env, .Fs]
+    test_caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "vein.core" }
+    ]
+}

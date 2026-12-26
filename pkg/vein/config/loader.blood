@@ -1,0 +1,87 @@
+namespace vein.config
+
+/// Options controlling Vein's layered configuration loader (`ADR-016`).
+///
+/// Precedence (lowest to highest):
+/// 1. Struct default initializers
+/// 2. Optional `config.toml`
+/// 3. Optional `.env`
+/// 4. Optional `.env.<profile>`
+/// 5. Optional `.env.local` and `.env.<profile>.local` (skipped in `Profile.Test`)
+/// 6. Process environment (`std.sys.Env`) via explicit `env_keys` / `env_prefix` + `prefixed_keys`
+/// 7. Explicit `overrides` pairs
+pub struct LoadOptions {
+    pub base_dir: str = "."
+    pub toml_file: str = "config.toml"
+    pub load_toml: bool = true
+    pub load_dotenv: bool = true
+    pub profile: Option<Profile> = .None
+    pub env_keys: Vec<str> = []
+    pub env_prefix: str = ""
+    pub prefixed_keys: Vec<str> = []
+    pub overrides: Vec<(str, str)> = []
+}
+
+/// Builds a layered `config.Loader` following Vein's explicit `VEIN_ENV` precedence order.
+pub fn build_loader(options: LoadOptions) -> (Profile, config.Loader) needs { std.sys.Env, std.sys.Fs } fails { config.Error } {
+    let profile = match options.profile {
+        .Some(p) => p,
+        .None => Profile.from_env()?,
+    }
+    let loader = config.Loader.new()
+
+    if options.load_toml && !options.toml_file.is_empty() {
+        let toml_path = std.path.join(options.base_dir, options.toml_file)
+        loader = loader.with_toml_file(toml_path, true)
+    }
+
+    if options.load_dotenv {
+        let pname = profile.as_str()
+        loader = loader.with_dotenv_file(std.path.join(options.base_dir, ".env"), true)
+        loader = loader.with_dotenv_file(std.path.join(options.base_dir, ".env.$pname"), true)
+        if !profile.is_test() {
+            loader = loader.with_dotenv_file(std.path.join(options.base_dir, ".env.local"), true)
+            loader = loader.with_dotenv_file(std.path.join(options.base_dir, ".env.$pname.local"), true)
+        }
+    }
+
+    if options.env_keys.len() > 0u64 {
+        loader = loader.with_env_keys(options.env_keys.view_of())
+    }
+    if !options.env_prefix.is_empty() && options.prefixed_keys.len() > 0u64 {
+        loader = loader.with_env_prefixed(options.env_prefix, options.prefixed_keys.view_of())
+    }
+    if options.overrides.len() > 0u64 {
+        loader = loader.with_override_pairs(options.overrides.clone())
+    }
+
+    (profile, move loader)
+}
+
+/// Loads and merges all configured sources into a single immutable `config.Snapshot`.
+pub fn load_snapshot(options: LoadOptions) -> (Profile, config.Snapshot) needs { std.sys.Env, std.sys.Fs } fails { config.Error } {
+    let (profile, loader) = build_loader(options)?
+    let snap = loader.finish()?
+    (profile, move snap)
+}
+
+/// Loads all configured sources and decodes a typed `@derive(config.Config)` struct.
+pub fn load_typed<C: config.Config>(options: LoadOptions) -> (Profile, C) from {} needs { std.sys.Env, std.sys.Fs } fails { config.Error } {
+    let (profile, loader) = build_loader(options)?
+    let decoded = loader.decode<C>()?
+    (profile, move decoded)
+}
+
+/// Reports the winning `config.Origin` label for each key without ever reading raw values.
+pub fn explain_sources(snap: config.Snapshot, keys: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let source = match snap.origin(key) {
+            .Some(orig) => std.text.show(orig),
+            .None => "default",
+        }
+        out.push((key.clone(), move source))
+    }
+    out
+}

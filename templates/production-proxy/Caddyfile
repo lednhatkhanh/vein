@@ -1,0 +1,10 @@
+api.example.com {
+    reverse_proxy unix//run/vein/app.sock {
+        header_up X-Request-Id {http.request.header.X-Request-Id}
+        header_up traceparent {http.request.header.traceparent}
+        header_up tracestate {http.request.header.tracestate}
+        header_up baggage {http.request.header.baggage}
+        health_uri /readyz
+        health_interval 5s
+    }
+}

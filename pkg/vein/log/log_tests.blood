@@ -368,3 +368,81 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
     assert icur.field("field_ts_ns")?.as_i64()? == 123i64
     assert icur.field("k")?.as_str()? == "first"
 }
+
+test "async sink priority drop shedding and SIGTERM flush" {
+    let cfg = Config { output: .Stdout, format: .OtelJson, min_level: .Trace }
+    let (writer, drain) = new_async_sink(cfg, AsyncConfig { capacity: 4u64, high_priority_reserve: 2u64 })
+    defer drain.close()
+    defer writer.release()
+    let w_copy = writer.share()
+    defer w_copy.release()
+
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, AsyncSink(writer), Redactor(RedactConfig {}) } {
+        std.Log.info("m1", [])
+        std.Log.info("m2", [])
+        // Queue is now at 2/4 (low_limit = 2): Debug and Trace must shed first.
+        std.Log.debug("drop_debug", [])
+        std.Log.trace("drop_trace", [])
+        // Reserved slots still accept Info/Error.
+        std.Log.warn("m3", [])
+        std.Log.error("m4", [])
+        // Queue is now full (4/4): further Error drops non-blockingly.
+        std.Log.error("drop_err", [])
+
+        let pre = w_copy.stats()
+        assert pre.queued == 4u64
+        assert pre.enqueued == 4u64
+        assert pre.dropped_low_priority == 2u64
+        assert pre.dropped_high_priority == 1u64
+        assert pre.dropped_total == 3u64
+
+        let final = drain.shutdown_and_flush()
+        assert final.written == 4u64
+        assert final.queued == 0u64
+        assert final.write_errors == 0u64
+
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("m1") && out.contains("m2") && out.contains("m3") && out.contains("m4")
+        assert !out.contains("drop_debug") && !out.contains("drop_trace") && !out.contains("drop_err")
+    }
+}
+
+test "async sink handles BrokenPipe and formats pretty with redaction" {
+    let (w1, d1) = new_async_sink(Config { output: .Stdout, format: .OtelJson, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
+    defer d1.close()
+    defer w1.release()
+    let _ = w1.enqueue(.Info, "{\"msg\":\"bp\"}")
+    provide { std.sys.Stdio.BrokenPipe } {
+        let st = d1.shutdown_and_flush()
+        assert st.write_errors == 1u64
+        assert st.written == 0u64
+    }
+
+    assert format_for_env(true) == .OtelJson
+    assert format_for_env(false) == .PrettyDev
+
+    let (w2, d2) = new_async_sink(Config { output: .Stdout, format: format_for_env(false), min_level: .Info }, AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
+    defer d2.close()
+    defer w2.release()
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, AsyncSink(w2), Redactor(RedactConfig {}) } {
+        std.Log.info("dev request", [std.log.Field.Str("api_key", "sk_live_secret")])
+        let st = d2.shutdown_and_flush()
+        assert st.written == 1u64
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("[info]")
+        assert out.contains("dev request")
+        assert !out.contains("sk_live_secret")
+        assert out.contains("[REDACTED]")
+    }
+
+    // Exercise run_until_closed deterministically on a pre-closed sink.
+    let (w3, d3) = new_async_sink(Config { output: .Stdout, format: .OtelJson, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
+    defer d3.close()
+    let _ = w3.enqueue(.Info, "{\"msg\":\"drain_loop\"}")
+    w3.release()
+    provide { std.sys.Stdio.Capture } {
+        let _ = d3.shutdown_and_flush()
+        d3.run_until_closed()
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("drain_loop")
+    }
+}

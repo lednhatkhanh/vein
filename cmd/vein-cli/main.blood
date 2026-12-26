@@ -60,9 +60,10 @@ priv fn build_cli_spec(as_json_errors: bool) -> (cli.Spec, CliCmds) {
     let spec3 = if as_json_errors { cli.with_error_style(move spec2, .Json) } else { move spec2 }
     add_json_flag(mut spec3, cli.ROOT_CMD)
 
-    let new_id = cli.sub(mut spec3, cli.ROOT_CMD, "new", "Scaffold a minimal runnable Vein HTTP workspace")
+    let new_id = cli.sub(mut spec3, cli.ROOT_CMD, "new", "Scaffold a runnable Vein HTTP workspace")
     let _ = cli.arg(mut spec3, new_id, "name", .Maybe, pos_attrs("NAME", "Project package name"))
     let _ = cli.arg(mut spec3, new_id, "dir", .Maybe, opt_attrs("dir", "PATH", "Target output directory"))
+    let _ = cli.arg(mut spec3, new_id, "preset", .Maybe, opt_attrs("preset", "PRESET", "Template preset: minimal, production-proxy, or git URL", .Some("minimal")))
     let _ = cli.arg(mut spec3, new_id, "dry_run", .Flag, flag_attrs("dry-run", "Show planned actions without writing files"))
     let _ = cli.arg(mut spec3, new_id, "diff", .Flag, flag_attrs("diff", "Show unified diff preview without writing files"))
     let _ = cli.arg(mut spec3, new_id, "force", .Flag, flag_attrs("force", "Overwrite existing scaffold files"))
@@ -118,7 +119,21 @@ priv fn first_text(m: cli.Matches, cmd: cli.CmdId, field: str) -> Option<str> {
 }
 
 priv fn is_known_flag(s: str) -> bool {
-    s == "--json" || s == "--strict" || s == "--check" || s == "--dry-run" || s == "--diff" || s == "--force" || s == "--help" || s == "-h"
+    s == "--json"
+        || s == "--strict"
+        || s == "--check"
+        || s == "--dry-run"
+        || s == "--diff"
+        || s == "--force"
+        || s == "--help"
+        || s == "-h"
+        || s == "--dir"
+        || s == "--preset"
+        || s == "--registry-json"
+        || s == "--filter"
+        || s == "--protocol"
+        || s == "--out"
+        || s == "--root"
 }
 
 priv fn checked_opt(m: cli.Matches, cmd: cli.CmdId, field: str, flag_name: str, as_json: bool) -> Result<Option<str>, u8> needs { std.sys.Stdio } {
@@ -176,7 +191,7 @@ priv fn cmd_completion_parsed(sh_name: str, spec: cli.Spec, as_json: bool) -> u8
 
 /// Testable in-process CLI entry point powered by `std.cli` (`cli.matches` + `cli.report`).
 /// Tested under `MemFs` + `Stdio.Capture`.
-pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let json_err_mode = wants_json_errors(args.view_of())
     let (spec, ids) = build_cli_spec(json_err_mode)
 
@@ -209,7 +224,8 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if chosen == ids.new_id {
         let name = first_text(m, ids.new_id, "name") ?? ""
         let dir = match checked_opt(m, ids.new_id, "dir", "--dir", as_json) { .Ok(v) => v, .Err(rc) => return rc }
-        return cmd_new_parsed(move name, move dir, flag_set(m, ids.new_id, "dry_run"), flag_set(m, ids.new_id, "diff"), flag_set(m, ids.new_id, "force"), as_json)
+        let preset = (match checked_opt(m, ids.new_id, "preset", "--preset", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "minimal"
+        return cmd_new_parsed(move name, move dir, preset, flag_set(m, ids.new_id, "dry_run"), flag_set(m, ids.new_id, "diff"), flag_set(m, ids.new_id, "force"), as_json)
     }
     if chosen == ids.map_id {
         let reg_path = (match checked_opt(m, ids.map_id, "registry_json", "--registry-json", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "registry.json"
@@ -254,7 +270,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }, as_json, EXIT_USAGE_OR_DRIFT)
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     // Note: in Blood, std.os.args()[0] is the FIRST argument (not program name).
     run_cli(std.os.args())
 }

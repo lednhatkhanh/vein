@@ -20,7 +20,8 @@
      - **HTTP, `QUERY` & Caching:** RFC 9110 (weak/list `If-None-Match`, `Vary: Accept`, opt-in `WWW-Authenticate`), RFC 9111 (token-aware `no-transform`), RFC 9112 (HTTP/1.1), RFC 10008 (HTTP `QUERY`), RFC 9651 (`Accept-Query` List validation & `Deprecation` Date), RFC 9457 (Problem Details defaulting to `"about:blank"`), RFC 9745 (`Deprecation: @<epoch>`), RFC 8594 (`Sunset`), RFC 3986 (URI syntax), WHATWG Fetch (CORS).
      - **Schemas & JSON:** OpenAPI `3.2.0` (unique `operationId`, native `query`, `"default"` problem response), JSON Schema `2020-12` (nullable unions / `anyOf`, `{}` for arbitrary JSON), RFC 8259 (JSON), RFC 7493 (I-JSON duplicate/reserved-key guard).
      - **Observability & Runtime:** W3C Trace Context Level 1 & Baggage, OTel Tracing SDK (CSPRNG prod IDs, `.Unset` default status, `record_error`, low-cardinality client spans, redacted `url.full`), Kubernetes CRI (`<= 14 KiB` flat single-line JSONL), ECMA-48 (CSI boundaries).
-     - **Phase 3 Peer Protocols:** Proto3 + gRPC over H2 + `google.rpc.Code`, GraphQL over HTTP (`application/graphql-response+json`) + `graphql-sse` + `graphql-ws` (RFC 6455).
+     - **Phase 3 Realtime HTTP:** WHATWG Server-Sent Events (`text/event-stream`), RFC 6455 WebSockets (explicit `Origin` allowlist, masking, size/UTF-8 limits, `1001` drain), OpenAPI `3.2.0` `itemSchema`.
+     - **Phase 4 Peer Protocols:** Proto3 + gRPC over H2 + `google.rpc.Code`, GraphQL over HTTP (`application/graphql-response+json`) + `graphql-sse` + `graphql-ws` (RFC 6455).
 
 3. **Maximize Blood Power — Build Only What Blood Lacks**
    - Inspect `std` and `pkg/*` via `blood map --sig`, `blood show --docs`, and `blood guide` before writing any helper. Reuse directly:
@@ -36,7 +37,7 @@
 5. **Explicit Over Implicit**
    - Declare explicit `caps` ceilings on every `package.blood` (deduplicated transitive `grants` in `workspace.blood`).
    - Declare `http.Method`, path, `ExecutionLane`, `BodyPlan`/budget, accepted media types, and `SchemaIR` op ref on every route; declare `needs`/`fails` on every handler.
-   - Keep `compat_post_fallback` and shared caching strictly opt-in. Drift-check committed specs (`vein openapi --check`) and future Phase 3 codegen (`vein gen proto|sdl|gql`).
+   - Keep `compat_post_fallback` and shared caching strictly opt-in. Drift-check committed specs (`vein openapi --check`) and future Phase 4 codegen (`vein gen proto|sdl|gql`).
 
 6. **Strong, Extendable, Testable Architecture (With Built-In Graceful Shutdown)**
    - **Graceful shutdown:** `vein.http` owns the 5-stage shutdown lifecycle + `shareable service ServerLifecycle` as a core runtime contract.
@@ -66,7 +67,7 @@ Run through all 9 points **before** writing code or proposing a design change:
 
 - **External TLS termination:** Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx); forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`.
 - **Banned unaudited crypto/TLS:** Never depend on `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, or cryptographic `std.crypto.*` primitives. Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.
-- **HashDoS defense:** Use `std.SecureMap.with_key(sip_key)` for untrusted maps; pre-hash untrusted keys with `std.SipHash.sip_hash(..., app_sip_key)` before `cache.Loading` or `ratelimit.KeyedLimiter`.
+- **HashDoS defense:** Use `std.SecureMap.with_key(sip_key)` for untrusted maps; pre-hash untrusted keys with `std.SipHash.sip_hash(..., app_sip_key)` before passing them to `cache.Loading` or keyed caches/limiters.
 - **Tenant/principal isolation:** Always pass explicit `scope_key: str` into `QueryCache.compute_key`.
 - **Opaque handle privacy:** Mint `Location`/`Content-Location` IDs with CSPRNG (`vein.http.generate_opaque_handle_id()`); enforce middleware, scope check, and `If-None-Match` (`304`) on companion `GET` routes.
 - **Safe encoding & canonicalization:** Encode query components via `std.url.encode_component` / `std.url.push_with_query(..., .Percent)`. Enforce `std.json.MAX_DEPTH`, trailing-byte rejection, and duplicate-key rejection in `canonicalize_json` and `TypeRef` decoding.

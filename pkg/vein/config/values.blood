@@ -1,0 +1,253 @@
+namespace vein.config
+
+/// Builds a single secret-safe `config.Error` (`InvalidValue`) that never echoes `raw`.
+pub fn invalid_value_error(key: str, expected: str, origin: config.Origin) -> config.Error {
+    let err = config.Error.new()
+    err.push(config.Issue.invalid_value(key, expected, "", .Some(origin.clone()), true))
+    err
+}
+
+/// Comma-separated string list decoded with whitespace trimming and empty-item skipping.
+@derive(Eq, Show)
+pub struct CommaList {
+    pub items: Vec<str> = []
+}
+
+impl config.Value for CommaList {
+    fn from_config(raw: str, _key: str, _origin: config.Origin) -> CommaList fails { config.Error } {
+        let items: Vec<str> = []
+        let parts = raw.split(",")
+        for i in 0..parts.len() {
+            let t = parts[i].trim()
+            if !t.is_empty() {
+                items.push(t)
+            }
+        }
+        CommaList { items }
+    }
+}
+
+priv fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
+    if a == 0u64 || b == 0u64 {
+        return .Some(0u64)
+    }
+    if a > std.u64.MAX / b {
+        return .None
+    }
+    .Some(a * b)
+}
+
+priv fn split_num_unit(raw: str) -> (str, str) {
+    let trimmed = raw.trim()
+    let n = trimmed.len()
+    let idx: u64 = 0u64
+    while idx < n {
+        let b = trimmed.byte(idx)
+        if b < '0' || b > '9' {
+            break
+        }
+        idx += 1u64
+    }
+    (trimmed[0..idx].clone(), trimmed[idx..n].trim())
+}
+
+/// Duration in milliseconds parsed from bare `u64` ms or `<n>ms`, `<n>s`, `<n>m`, `<n>h`.
+@derive(Copy, Eq, Show)
+pub struct DurationMs {
+    pub ms: u64
+}
+
+pub fn DurationMs.parse(raw: str) -> Option<DurationMs> {
+    let (num_s, unit) = split_num_unit(raw)
+    if num_s.is_empty() {
+        return .None
+    }
+    let val_opt: Option<u64> = try std.num.parse_u64(num_s)
+    let val = match val_opt {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let mult: u64 = if unit.is_empty() || std.text.eq_ignore_ascii_case(unit, "ms") {
+        1u64
+    } else if std.text.eq_ignore_ascii_case(unit, "s") {
+        1_000u64
+    } else if std.text.eq_ignore_ascii_case(unit, "m") {
+        60_000u64
+    } else if std.text.eq_ignore_ascii_case(unit, "h") {
+        3_600_000u64
+    } else {
+        return .None
+    }
+    match checked_mul_u64(val, mult) {
+        .Some(ms) => .Some(DurationMs { ms }),
+        .None => .None,
+    }
+}
+
+impl config.Value for DurationMs {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> DurationMs fails { config.Error } {
+        match DurationMs.parse(raw) {
+            .Some(d) => d,
+            .None => fail invalid_value_error(key, "duration (<n>[ms|s|m|h])", origin),
+        }
+    }
+}
+
+/// Byte count parsed from bare `u64` bytes or `B`/`KB`/`KiB`/`MB`/`MiB`/`GB`/`GiB`.
+@derive(Copy, Eq, Show)
+pub struct ByteSize {
+    pub bytes: u64
+}
+
+pub fn ByteSize.parse(raw: str) -> Option<ByteSize> {
+    let (num_s, unit) = split_num_unit(raw)
+    if num_s.is_empty() {
+        return .None
+    }
+    let val_opt: Option<u64> = try std.num.parse_u64(num_s)
+    let val = match val_opt {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let mult: u64 = if unit.is_empty() || std.text.eq_ignore_ascii_case(unit, "b") {
+        1u64
+    } else if std.text.eq_ignore_ascii_case(unit, "kb") {
+        1_000u64
+    } else if std.text.eq_ignore_ascii_case(unit, "kib") {
+        1_024u64
+    } else if std.text.eq_ignore_ascii_case(unit, "mb") {
+        1_000_000u64
+    } else if std.text.eq_ignore_ascii_case(unit, "mib") {
+        1_048_576u64
+    } else if std.text.eq_ignore_ascii_case(unit, "gb") {
+        1_000_000_000u64
+    } else if std.text.eq_ignore_ascii_case(unit, "gib") {
+        1_073_741_824u64
+    } else {
+        return .None
+    }
+    match checked_mul_u64(val, mult) {
+        .Some(bytes) => .Some(ByteSize { bytes }),
+        .None => .None,
+    }
+}
+
+impl config.Value for ByteSize {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> ByteSize fails { config.Error } {
+        match ByteSize.parse(raw) {
+            .Some(sz) => sz,
+            .None => fail invalid_value_error(key, "byte size (<n>[B|KB|KiB|MB|MiB|GB|GiB])", origin),
+        }
+    }
+}
+
+/// Log output format mode (`jsonl`, `pretty`, or `auto`).
+@derive(Copy, Eq, Show)
+pub enum LogFormat {
+    Jsonl
+    Pretty
+    Auto
+}
+
+pub fn LogFormat.parse(raw: str) -> Option<LogFormat> {
+    let t = raw.trim()
+    if std.text.eq_ignore_ascii_case(t, "jsonl") || std.text.eq_ignore_ascii_case(t, "json") || std.text.eq_ignore_ascii_case(t, "otel_json") {
+        return .Some(.Jsonl)
+    }
+    if std.text.eq_ignore_ascii_case(t, "pretty") || std.text.eq_ignore_ascii_case(t, "dev") {
+        return .Some(.Pretty)
+    }
+    if std.text.eq_ignore_ascii_case(t, "auto") {
+        return .Some(.Auto)
+    }
+    .None
+}
+
+impl config.Value for LogFormat {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> LogFormat fails { config.Error } {
+        match LogFormat.parse(raw) {
+            .Some(fmt) => fmt,
+            .None => fail invalid_value_error(key, "jsonl|pretty|auto", origin),
+        }
+    }
+}
+
+/// Incoming `X-Request-Id` policy setting.
+@derive(Copy, Eq, Show)
+pub enum RequestIdMode {
+    TrustIncoming
+    AlwaysGenerate
+}
+
+pub fn RequestIdMode.parse(raw: str) -> Option<RequestIdMode> {
+    let t = raw.trim()
+    if std.text.eq_ignore_ascii_case(t, "trust_incoming") || std.text.eq_ignore_ascii_case(t, "trust") {
+        return .Some(.TrustIncoming)
+    }
+    if std.text.eq_ignore_ascii_case(t, "always_generate") || std.text.eq_ignore_ascii_case(t, "generate") {
+        return .Some(.AlwaysGenerate)
+    }
+    .None
+}
+
+impl config.Value for RequestIdMode {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> RequestIdMode fails { config.Error } {
+        match RequestIdMode.parse(raw) {
+            .Some(m) => m,
+            .None => fail invalid_value_error(key, "trust_incoming|always_generate", origin),
+        }
+    }
+}
+
+/// Trace head-sampling ratio constrained to `[0.0, 1.0]` (rejects `NaN` / `Infinity`).
+@derive(Copy, Eq, Show)
+pub struct SampleRatio {
+    pub ratio: f64
+}
+
+pub fn SampleRatio.parse(raw: str) -> Option<SampleRatio> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let v = match try std.num.parse_f64(t) {
+        .Ok(n) => n,
+        .Err(_) => return .None,
+    }
+    // Reject NaN (v != v) and out-of-range values (including +/-Infinity).
+    if !(v >= 0.0 && v <= 1.0) {
+        return .None
+    }
+    .Some(SampleRatio { ratio: v })
+}
+
+impl config.Value for SampleRatio {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> SampleRatio fails { config.Error } {
+        match SampleRatio.parse(raw) {
+            .Some(r) => r,
+            .None => fail invalid_value_error(key, "float in [0.0, 1.0]", origin),
+        }
+    }
+}
+
+/// Non-empty secret wrapper over `std.Redacted<str>`. Intentionally omits `std.Show`.
+pub struct NonEmptySecret {
+    priv inner: std.Redacted<str>
+}
+
+pub fn NonEmptySecret.expose(s: NonEmptySecret) -> view str {
+    std.Redacted.expose<str>(s.inner)
+}
+
+pub fn NonEmptySecret.eq_str(s: NonEmptySecret, candidate: str) -> bool {
+    std.Redacted.eq_str(s.inner, candidate)
+}
+
+impl config.Value for NonEmptySecret {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> NonEmptySecret fails { config.Error } {
+        if raw.trim().is_empty() {
+            fail invalid_value_error(key, "non-empty secret", origin)
+        }
+        NonEmptySecret { inner: std.Redacted.new<str>(raw.clone()) }
+    }
+}

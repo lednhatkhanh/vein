@@ -1,0 +1,69 @@
+namespace vein.http
+
+@budget(max_heap_allocs: 0)
+priv fn budget_validate_request_id() -> bool {
+    vein.trace.validate_request_id("req_0123456789abcdef")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_has_cache_directive() -> bool {
+    has_cache_directive(.Some("private, no-transform"), "no-transform")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_matches_if_none_match(req: http.Request) -> bool {
+    matches_if_none_match(req, .Some("\"def\""))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn budget_is_probe_span_name() -> bool {
+    vein.trace.is_probe_span_name("GET /healthz", ["/healthz", "/readyz"])
+}
+
+test "hot pure helpers satisfy zero-heap-allocation budgets" {
+    assert budget_validate_request_id()
+    assert budget_has_cache_directive()
+    assert budget_is_probe_span_name()
+
+    let raw = http.TestReq.get("/notes").header("If-None-Match", "W/\"abc\", \"def\"").to_http1_bytes()?
+    let head = http.parse_head(raw.view_of(), raw.len())?
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw.view_of())
+    let req = http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: raw.len().to_u32(), len: 0u32 } }, move rx)
+    assert budget_matches_if_none_match(req)
+}
+
+test "std.perf.Bencher baseline reports run cleanly for hot HTTP paths" {
+    let cfg = std.perf.BenchConfig.default()
+    cfg.warmup_batches = 1u64
+    cfg.samples = 2u64
+    cfg.fixed_batch_iters = .Some(16u64)
+
+    let b1 = std.perf.Bencher.with_config("vein.trace.validate_request_id", cfg)
+    while b1.step() {
+        let _ = vein.trace.validate_request_id("req_0123456789abcdef")
+    }
+    assert b1.finish().to_json().contains("validate_request_id")
+
+    let b2 = std.perf.Bencher.with_config("vein.http.has_cache_directive", cfg)
+    while b2.step() {
+        let _ = has_cache_directive(.Some("private, no-transform"), "no-transform")
+    }
+    assert b2.finish().to_json().contains("has_cache_directive")
+
+    let payload = std.bytes.of_str("{\"z\":1,\"a\":[true,null,\"hi\"]}")
+    let b3 = std.perf.Bencher.with_config("vein.http.canonicalize_json", cfg)
+    while b3.step() {
+        let _ = try canonicalize_json(payload.view_of())
+    }
+    assert b3.finish().to_json().contains("canonicalize_json")
+
+    let b4 = std.perf.Bencher.with_config("vein.http.CompiledRoutes.compile", cfg)
+    while b4.step() {
+        let _ = try CompiledRoutes.compile([
+            RouteSpec { id: 1u32, method: .Get, path: "/healthz", lane: .Inline, is_probe: true },
+            RouteSpec { id: 2u32, method: .Query, path: "/notes/search", lane: .Worker },
+        ], ["https://app.example"], "Content-Type")
+    }
+    assert b4.finish().to_json().contains("CompiledRoutes.compile")
+}

@@ -1,0 +1,328 @@
+namespace vein.log
+
+/// Configuration for the bounded non-blocking `AsyncSink`.
+/// Reserves `high_priority_reserve` slots so `Trace`/`Debug` traffic sheds first under backpressure.
+@derive(Copy, Eq, Show)
+pub struct AsyncConfig {
+    pub capacity: u64 = 1_024u64
+    pub high_priority_reserve: u64 = 256u64
+}
+
+/// Snapshot of async log queue & drop counters (including `vein_log_dropped_total` equivalent).
+@derive(Copy, Eq, Show)
+pub struct AsyncStats {
+    pub enqueued: u64 = 0u64
+    pub written: u64 = 0u64
+    pub dropped_total: u64 = 0u64
+    pub dropped_low_priority: u64 = 0u64
+    pub dropped_high_priority: u64 = 0u64
+    pub write_errors: u64 = 0u64
+    pub queued: u64 = 0u64
+}
+
+/// Shareable non-blocking producer handle feeding `AsyncDrain`.
+/// Wraps `std.sync.Sink<str>` in `Shared<Mutex<...>>` so `AsyncSink` satisfies `shareable service std.Log`.
+pub struct AsyncWriter {
+    priv sink: std.sync.Shared<std.sync.Mutex<std.sync.Sink<str>>>
+    priv queued: std.sync.Shared<std.sync.Atomic<u64>>
+    priv stats: std.sync.Shared<std.sync.Mutex<AsyncStats>>
+    priv sink_state: std.sync.Shared<std.sync.Mutex<SinkState>>
+    pub config: Config
+    pub async_config: AsyncConfig
+}
+
+/// Single-owner consumer/drainer handle flushed on shutdown (`on_shutdown`).
+pub linear struct AsyncDrain {
+    priv ch: std.sync.Channel<str>
+    priv queued: std.sync.Shared<std.sync.Atomic<u64>>
+    priv stats: std.sync.Shared<std.sync.Mutex<AsyncStats>>
+    pub config: Config
+}
+
+/// Creates a bounded non-blocking async log writer and its matching drain handle.
+pub fn new_async_sink(
+    config: Config = Config {},
+    async_config: AsyncConfig = AsyncConfig {},
+) -> (AsyncWriter, AsyncDrain) {
+    let cap = if async_config.capacity == 0u64 { 1u64 } else { async_config.capacity }
+    let reserve = if async_config.high_priority_reserve >= cap {
+        cap / 2u64
+    } else {
+        async_config.high_priority_reserve
+    }
+    let normalized = AsyncConfig { capacity: cap, high_priority_reserve: reserve }
+    let ch = std.sync.Channel.new<str>(cap)
+    let raw_sink = ch.sink()
+    let sink = std.sync.Shared.new_mutex<std.sync.Sink<str>>(move raw_sink)
+    let queued = std.sync.Shared.new_atomic<u64>(0u64)
+    let stats = std.sync.Shared.new_mutex<AsyncStats>(AsyncStats {})
+    let sink_state = new_sink_state()
+    let writer = AsyncWriter {
+        sink,
+        queued: queued.share(),
+        stats: stats.share(),
+        sink_state,
+        config,
+        async_config: normalized,
+    }
+    let drain = AsyncDrain {
+        ch,
+        queued,
+        stats,
+        config,
+    }
+    (writer, drain)
+}
+
+pub fn AsyncWriter.share(w: AsyncWriter) -> AsyncWriter {
+    AsyncWriter {
+        sink: w.sink.share(),
+        queued: w.queued.share(),
+        stats: w.stats.share(),
+        sink_state: w.sink_state.share(),
+        config: w.config,
+        async_config: w.async_config,
+    }
+}
+
+pub fn AsyncWriter.release(move w: AsyncWriter) {
+    let AsyncWriter { sink, queued, stats, sink_state, .. } = move w
+    std.sync.Shared.release_mutex_with<std.sync.Sink<str>>(move sink) { move inner =>
+        inner.release()
+    }
+    std.sync.Shared.release_atomic(move queued)
+    std.sync.Shared.release_mutex(move stats)
+    std.sync.Shared.release_mutex(move sink_state)
+}
+
+priv fn load_queued(q: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    std.sync.Shared.with(q) { a => a.load(.Acquire) }
+}
+
+priv fn inc_queued(q: std.sync.Shared<std.sync.Atomic<u64>>) {
+    let _ = std.sync.Shared.with(q) { a => a.fetch_add(1u64, .AcqRel) }
+}
+
+priv fn dec_queued(q: std.sync.Shared<std.sync.Atomic<u64>>) {
+    let _ = std.sync.Shared.with(q) { a =>
+        let cur = a.load(.Acquire)
+        if cur > 0u64 {
+            a.fetch_sub(1u64, .AcqRel)
+        } else {
+            0u64
+        }
+    }
+}
+
+priv fn is_low_priority_level(level: std.log.Level) -> bool {
+    match level {
+        .Trace => true,
+        .Debug => true,
+        _ => false,
+    }
+}
+
+/// Non-blockingly enqueues a formatted log line.
+/// Sheds `Trace`/`Debug` lines once `queued >= capacity - high_priority_reserve`,
+/// reserving remaining buffer capacity for `Info`/`Warn`/`Error` lines.
+pub fn AsyncWriter.enqueue(w: AsyncWriter, level: std.log.Level, move line: str) -> bool {
+    let low_limit = if w.async_config.capacity > w.async_config.high_priority_reserve {
+        w.async_config.capacity - w.async_config.high_priority_reserve
+    } else {
+        0u64
+    }
+    if is_low_priority_level(level) && load_queued(w.queued) >= low_limit {
+        std.sync.Shared.with_mutex(w.stats) { mut st =>
+            st.dropped_total += 1u64
+            st.dropped_low_priority += 1u64
+        }
+        return false
+    }
+    let sent = std.sync.Shared.with_mutex(w.sink) { mut s =>
+        s.try_send(move line).is_ok()
+    }
+    if sent {
+        inc_queued(w.queued)
+        std.sync.Shared.with_mutex(w.stats) { mut st =>
+            st.enqueued += 1u64
+        }
+        true
+    } else {
+        std.sync.Shared.with_mutex(w.stats) { mut st =>
+            st.dropped_total += 1u64
+            if is_low_priority_level(level) {
+                st.dropped_low_priority += 1u64
+            } else {
+                st.dropped_high_priority += 1u64
+            }
+        }
+        false
+    }
+}
+
+/// Returns current queue depth and cumulative drop/write counters.
+pub fn AsyncWriter.stats(w: AsyncWriter) -> AsyncStats {
+    let q = load_queued(w.queued)
+    std.sync.Shared.with_mutex(w.stats) { mut st =>
+        AsyncStats {
+            enqueued: st.enqueued,
+            written: st.written,
+            dropped_total: st.dropped_total,
+            dropped_low_priority: st.dropped_low_priority,
+            dropped_high_priority: st.dropped_high_priority,
+            write_errors: st.write_errors,
+            queued: q,
+        }
+    }
+}
+
+priv fn write_raw_line(config: Config, line: str) -> bool needs { std.sys.Stdio } {
+    let framed: std.bytes.Bytes = std.bytes.Bytes.new()
+    framed.push_str(line)
+    framed.push_byte('\n')
+    match config.output {
+        .Stdout => (try std.sys.Stdio.write_out_no_sigpipe(framed.view_of())).is_ok(),
+        .Stderr => (try std.sys.Stdio.write_err_bytes_no_sigpipe(framed.view_of())).is_ok(),
+    }
+}
+
+priv fn record_drain_write(d: AsyncDrain, ok: bool) {
+    dec_queued(d.queued)
+    std.sync.Shared.with_mutex(d.stats) { mut st =>
+        if ok {
+            st.written += 1u64
+        } else {
+            st.write_errors += 1u64
+        }
+    }
+}
+
+/// Drains all currently queued lines and writes them atomically to `config.output`.
+pub fn AsyncDrain.flush_now(d: AsyncDrain) -> u64 needs { std.sys.Stdio } {
+    let batch: Vec<str> = []
+    let _ = d.ch.drain(mut batch)
+    let count = batch.len()
+    for i in 0..count {
+        let ok = write_raw_line(d.config, batch[i])
+        record_drain_write(d, ok)
+    }
+    count
+}
+
+/// Continuously drains lines until all senders close and the channel is empty.
+pub fn AsyncDrain.run_until_closed(d: AsyncDrain) needs { std.sys.Stdio } {
+    loop {
+        match try d.ch.recv() {
+            .Ok(line) => {
+                let ok = write_raw_line(d.config, line)
+                record_drain_write(d, ok)
+            },
+            .Err(_) => break,
+        }
+    }
+    let _ = d.flush_now()
+}
+
+/// Closes the channel, flushes every remaining buffered line, and returns final counters.
+pub fn AsyncDrain.shutdown_and_flush(d: AsyncDrain) -> AsyncStats needs { std.sys.Stdio } {
+    d.ch.close()
+    let _ = d.flush_now()
+    let q = load_queued(d.queued)
+    std.sync.Shared.with_mutex(d.stats) { mut st =>
+        AsyncStats {
+            enqueued: st.enqueued,
+            written: st.written,
+            dropped_total: st.dropped_total,
+            dropped_low_priority: st.dropped_low_priority,
+            dropped_high_priority: st.dropped_high_priority,
+            write_errors: st.write_errors,
+            queued: q,
+        }
+    }
+}
+
+pub fn AsyncDrain.close(move d: AsyncDrain) {
+    let AsyncDrain { ch, queued, stats, .. } = move d
+    ch.close_drain() { move _item => () }
+    std.sync.Shared.release_atomic(move queued)
+    std.sync.Shared.release_mutex(move stats)
+}
+
+/// Non-blocking `std.Log` layer backed by `AsyncWriter`.
+/// Formats CRI-safe JSONL or PrettyDev lines and enqueues without blocking worker threads.
+pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+    fn enabled(level: std.log.Level, _target: str) -> bool {
+        log.level_at_least(level, writer.config.min_level)
+    }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if !log.level_at_least(level, writer.config.min_level) { return }
+        let rec = log.OwnedRecord {
+            kind: .Event,
+            level,
+            target: target.clone(),
+            ts_ns: std.sys.Clock.now().to_i64(),
+            ctx,
+            parent_id: .None,
+            msg: msg.clone(),
+            fields: log.own_fields(fields),
+            duration_ns: 0u64,
+            status: .Unset,
+        }
+        let line = if should_use_pretty(writer.config) {
+            format_pretty_line(rec)
+        } else {
+            format_jsonl_line(rec, writer.config.max_line_bytes)
+        }
+        let _ = writer.enqueue(level, move line)
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        if !log.level_at_least(level, writer.config.min_level) { return .None }
+        let now_ns = std.sys.Clock.now()
+        let (child_sc, parent_id) = match mint_child_span_context(writer.sink_state, parent) {
+            .Some(pair) => pair,
+            .None => return .None,
+        }
+        let rec = log.OwnedRecord {
+            kind: .SpanBegin,
+            level,
+            target: target.clone(),
+            ts_ns: now_ns.to_i64(),
+            ctx: .Some(child_sc),
+            parent_id,
+            msg: name.clone(),
+            fields: log.own_fields(fields),
+            duration_ns: 0u64,
+            status: .Unset,
+        }
+        let line = if should_use_pretty(writer.config) {
+            format_pretty_line(rec)
+        } else {
+            format_jsonl_line(rec, writer.config.max_line_bytes)
+        }
+        let _ = writer.enqueue(level, move line)
+        .Some(std.log.SpanOpen.new(child_sc, parent_id, now_ns))
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        let now_ns = std.sys.Clock.now()
+        let (sc, pid, start_ns) = std.log.SpanOpen.into_parts(move open)
+        let dur = if now_ns >= start_ns { now_ns - start_ns } else { 0u64 }
+        let rec = log.OwnedRecord {
+            kind: .SpanEnd,
+            level: writer.config.min_level,
+            target: "vein.span",
+            ts_ns: now_ns.to_i64(),
+            ctx: .Some(sc),
+            parent_id: pid,
+            msg: "span.end",
+            fields: log.own_fields(fields),
+            duration_ns: dur,
+            status,
+        }
+        let line = if should_use_pretty(writer.config) {
+            format_pretty_line(rec)
+        } else {
+            format_jsonl_line(rec, writer.config.max_line_bytes)
+        }
+        let _ = writer.enqueue(writer.config.min_level, move line)
+    }
+}

@@ -20,15 +20,16 @@ Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 | Package | Path | Role |
 |---|---|---|
 | `vein.core` | `pkg/vein/core/` | `caps: []` — `SchemaIR`, `Context`, `Error` (13 variants), `@derive(std.Json)` `Registry`, `describe_json`, canonical `openapi_json` (`3.2`) |
-| `vein.log` | `pkg/vein/log/` | CRI-safe atomic JSONL (`std.json.Writer`, `<= 14 KiB`), `new_sink_state()` (root/child spans), `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` + `2xx` probe demotion |
-| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span`/`in_span_result`, `ClientPropagator`, `new_tracer_state()`, `Tracer.Batch`, `MemoryCollector` |
+| `vein.config` | `pkg/vein/config/` | `caps: [.Env, .Fs]` — `VEIN_ENV` `.env`/TOML precedence over `pkg/config`, domain `Value` decoders (`DurationMs`, `ByteSize`, `CommaList`, `SampleRatio`, `NonEmptySecret`), composable runtime configs + `*_ENV_KEYS`, `explain_sources` |
+| `vein.log` | `pkg/vein/log/` | CRI-safe atomic JSONL (`<= 14 KiB`), `PrettyDev`, non-blocking `AsyncSink`/`AsyncDrain` (priority drop shedding), `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` + `2xx` probe demotion |
+| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `new_prod_tracer_state()`, `Tracer.Batch`/`BatchWithProbes`, OTLP env helpers, `flush_traces_and_logs`, `MemoryCollector` |
 | `vein.http` | `pkg/vein/http/` | `CompiledRoutes` (`http.MethodSet` `Allow`), `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, `ServerLifecycle` + 5-stage graceful shutdown (`serve_*_with_lifecycle` / `serve_*_with_hooks`), `http.ProblemDetails`, RFC 10008 `QUERY`, `QueryHandleStore`, `scope_key`-isolated `QueryCache` |
 | `vein.test` | `pkg/vein/test/` | `Harness`, `Harness.Runtime` (incl. `ready` toggle for `ServerLifecycle`), `with_app`, `TestExchange` (both lanes + shared `check_request_head`), `query()`, non-trapping `expect_*` |
-| `vein-cli` | `cmd/vein-cli/` | `std.cli` (`cli.matches`/`cli.report`): `new`, `map`, `openapi` (single-source), `doctor`, `guide`, `completion`, reserved `db` stub |
+| `vein-cli` | `cmd/vein-cli/` | `std.cli` (`cli.matches`/`cli.report`): `new` (`--preset`), `map`, `openapi` (single-source), `doctor`, `guide`, `completion`, reserved `db` stub |
 
 ## CLI Quick Reference
 
-- `vein new <name> [--dir <path>] [--dry-run] [--diff] [--force] [--json]`
+- `vein new <name> [--dir <path>] [--preset minimal|production-proxy|<git-url>] [--dry-run] [--diff] [--force] [--json]`
 - `vein map [--registry-json <path>] [--filter <text>] [--protocol <proto>] [--json]`
 - `vein openapi [--registry-json <path>] [--out <path>] [--check] [--dry-run] [--json]`
 - `vein doctor [--root <path>] [--strict] [--json]`
@@ -47,6 +48,8 @@ Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
 | `vein.log.new_sink_state()` | raw `Shared<Mutex<u64>>` for `vein.log.Sink` |
 | `vein.http.ServerLifecycle.is_ready()` + `serve_*_with_hooks` | unbounded `MemoryCollector` or missing `on_shutdown` flush in prod |
 | `vein.trace.new_tracer_state()` (CSPRNG) for `Tracer.Batch` | `otel.Tracer.seeded` in production (tests only; flagged by `vein doctor`) |
+| `vein.config.load_runtime_config()` + `*_ENV_KEYS` | assuming `@config.Config(env: ...)` reads `std.sys.Env` directly (reads `Snapshot`) |
+| `vein.log.AsyncSink` + `vein.trace.flush_traces_and_logs` | blocking stdout writes or closing logs before OTLP flush in prod |
 | `std.url.push_with_query(mut u, base, "q", q, .Percent)` / `std.url.encode_component` | raw `$q` interpolation in outbound URL query strings |
 | `vein.test.Harness` + `Harness.Runtime` + `with_app` | manual `Ring`/`MemoryCollector`/`Tracer`/`TestExchange` wiring or bare `http.TestServer` |
 | `std.tasks.CancelSource.share()` across `fork`/`Channel` | moving `CancelToken` across tasks |

@@ -275,3 +275,111 @@ test "resolve_request_id, MemoryCollector.spans/clear, and Tracer.Batch work det
     collector.clear()
     assert collector.spans().len() == 0u64
 }
+
+test "OTLP env config, resource merging, probe unsampling, queue drops, and ordered shutdown flush" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.local:4318")
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "k8s.pod.name=api-1,deployment.environment=prod")
+        let otlp_cfg = build_otlp_config_from_env()?
+        assert otlp_cfg.endpoint == "http://collector.local:4318/v1/traces"
+        assert otlp_cfg.compression == .Gzip
+
+        let res = build_resource_from_env("fallback-svc")
+        let has_pod = false
+        let has_svc = false
+        for i in 0..res.attributes.len() {
+            let a = res.attributes[i]
+            if a.key == "k8s.pod.name" { has_pod = true }
+            if a.key == "service.name" { has_svc = true }
+        }
+        assert has_pod && has_svc
+    }
+
+    assert is_probe_span_name("GET /healthz", ["/healthz", "/readyz"])
+    assert is_probe_span_name("/readyz", ["/healthz", "/readyz"])
+    assert !is_probe_span_name("GET /notes", ["/healthz", "/readyz"])
+
+    // Probe unsampling retains errors and normal routes while dropping healthy probes.
+    let p_cfg = otel.BatchConfig { max_queue_size: 2u64, max_export_batch_size: 2u64, scheduled_delay_ms: 1000u64 }
+    let proc = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("probe-svc"), p_cfg)
+    defer proc.release()
+    let proc_layer = proc.share()
+    defer proc_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {
+        sampler: otel.Sampler.parent_based(otel.SampleRule.always_on()),
+    }, 55u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+
+    let (lw, ld) = vein.log.new_async_sink(vein.log.Config { output: .Stdout, format: .OtelJson, min_level: .Info }, vein.log.AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
+    defer lw.release()
+    defer ld.close()
+    let _ = lw.enqueue(.Info, "{\"msg\":\"tail\"}")
+
+    let stub_cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/traces" }, 200u16, ""))
+
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        std.sys.Stdio.Capture,
+        http.Client.Stub(stub_cfg),
+        Tracer.BatchWithProbes(proc_layer, ts_layer, ["/healthz", "/readyz"], true),
+    } {
+        let healthy = Tracer.start_span("GET /healthz", .Server, otel.SpanContext.invalid())
+        healthy.set_status(.Ok)
+        Tracer.finish_span(move healthy)
+
+        let err_probe = Tracer.start_span("GET /readyz", .Server, otel.SpanContext.invalid())
+        err_probe.set_status(.Error, "db_down")
+        Tracer.finish_span(move err_probe)
+
+        let normal = Tracer.start_span("GET /notes", .Server, otel.SpanContext.invalid())
+        Tracer.finish_span(move normal)
+
+        // Queue capacity is 2: 3rd retained span increments dropped_spans_total.
+        let overflow = Tracer.start_span("GET /overflow", .Server, otel.SpanContext.invalid())
+        Tracer.finish_span(move overflow)
+
+        assert dropped_spans_total(proc) == 1u64
+
+        let exporter = otel.OtlpHttpExporter.new(otel.OtlpHttpConfig {
+            endpoint: "http://collector.local:4318/v1/traces",
+            protocol: .Protobuf,
+            compression: .None,
+            max_retries: 0u32,
+        })
+        let report = flush_traces_and_logs(mut exporter, proc, ld)
+        assert report.trace_export_ok
+        assert report.trace_stats.exported == 2u64
+        assert report.trace_stats.dropped == 1u64
+        assert report.log_stats.written == 1u64
+        assert http.ClientStubCtrl.requests().len() == 1u64
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("tail")
+    }
+}
+
+test "parent_based ratio 0 drops roots but keeps remote sampled parents" {
+    let t_cfg = ExportConfig { sample_ratio: 0.0 }
+    provide { std.sys.Random.Fixed } {
+        let prod_ts = new_prod_tracer_state(t_cfg)?
+        std.sync.Shared.with_mutex(prod_ts) { mut t =>
+            let root = t.start_span("GET /root", .Server, otel.SpanContext.invalid(), 100u64)
+            assert root.finish(200u64).is_none()
+
+            let remote = otel.extract_trace_context_from_str(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                "",
+            )
+            match remote {
+                .Some(parent) => {
+                    let child = t.start_span("GET /child", .Server, parent, 100u64)
+                    assert child.finish(200u64).is_some()
+                },
+                .None => assert false,
+            }
+        }
+        std.sync.Shared.release_mutex(move prod_ts)
+    }
+}

@@ -218,59 +218,65 @@ pub fn build_discovery_response(allow_header: str, accepted_query: [str], is_hea
         .with_header("Accept-Query", format_accept_query(accepted_query))
 }
 
-/// Token-aware check for a directive inside a `Cache-Control` header (e.g., `"no-transform"`).
+priv fn trim_ascii_ws_bounds(s: str, lo_in: u64, hi_in: u64) -> (u64, u64) {
+    let lo = lo_in
+    let hi = hi_in
+    while lo < hi {
+        let b = s.byte(lo)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            lo += 1u64
+        } else {
+            break
+        }
+    }
+    while hi > lo {
+        let b = s.byte(hi - 1u64)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+            hi -= 1u64
+        } else {
+            break
+        }
+    }
+    (lo, hi)
+}
+
+/// Zero-allocation token-aware check for a directive inside a `Cache-Control` header (e.g., `"no-transform"`).
 pub fn has_cache_directive(header: Option<str>, directive: str) -> bool {
     let raw = match header {
         .Some(v) => v,
         .None => return false,
     }
-    let parts = raw.split(",")
-    for i in 0..parts.len() {
-        let item = parts[i].trim()
-        let name = match try item.find("=") {
-            .Ok(eq) => item[0..eq].trim(),
-            .Err(_) => item,
+    let n = raw.len()
+    let pos: u64 = 0u64
+    while pos <= n {
+        let comma: u64 = pos
+        while comma < n && raw.byte(comma) != ',' {
+            comma += 1u64
         }
-        if std.text.eq_ignore_ascii_case(name, directive) {
+        let (lo, hi) = trim_ascii_ws_bounds(raw, pos, comma)
+        let eq: u64 = lo
+        while eq < hi && raw.byte(eq) != '=' {
+            eq += 1u64
+        }
+        let (_, name_hi) = trim_ascii_ws_bounds(raw, lo, eq)
+        if std.text.eq_ignore_ascii_case(raw[lo..name_hi], directive) {
             return true
         }
+        if comma >= n {
+            break
+        }
+        pos = comma + 1u64
     }
     false
 }
 
-priv fn strip_weak_etag(s: str) -> str {
-    let t = s.trim()
-    if t.len() >= 2u64 && (t.byte(0u64) == 'W' || t.byte(0u64) == 'w') && t.byte(1u64) == '/' {
-        t[2u64..t.len()].trim()
+priv fn strip_weak_etag_bounds(s: str, lo: u64, hi: u64) -> (u64, u64) {
+    let (a, b) = trim_ascii_ws_bounds(s, lo, hi)
+    if b - a >= 2u64 && (s.byte(a) == 'W' || s.byte(a) == 'w') && s.byte(a + 1u64) == '/' {
+        trim_ascii_ws_bounds(s, a + 2u64, b)
     } else {
-        t
+        (a, b)
     }
-}
-
-priv fn split_etag_list(raw: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let n = raw.len()
-    let start: u64 = 0u64
-    let in_quotes: bool = false
-    for i in 0..n {
-        let b = raw.byte(i)
-        if b == '"' {
-            in_quotes = !in_quotes
-        } else if b == ',' && !in_quotes {
-            let item = raw[start..i].trim()
-            if !item.is_empty() {
-                out.push(item)
-            }
-            start = i + 1u64
-        }
-    }
-    if start < n {
-        let tail = raw[start..n].trim()
-        if !tail.is_empty() {
-            out.push(tail)
-        }
-    }
-    out
 }
 
 /// Delegates conditional request checks (`If-None-Match` / `If-Modified-Since`).
@@ -284,17 +290,44 @@ pub fn check_query_conditions(move req: http.Request, etag: Option<str>) -> http
     http.check_conditions(wire, raw.view_of(), .None, etag)
 }
 
-/// Non-consuming RFC 9110 §8.8.3 weak `If-None-Match` comparison supporting `*`, `W/`/`w/`,
-/// and comma-separated ETag lists.
+/// Zero-allocation non-consuming RFC 9110 §8.8.3 weak `If-None-Match` comparison supporting
+/// `*`, `W/`/`w/`, and comma-separated ETag lists.
 pub fn matches_if_none_match(req: http.Request, etag: Option<str>) -> bool {
     match (req.header("if-none-match"), etag) {
         (.Some(inm), .Some(tag)) => {
-            let target = strip_weak_etag(tag)
-            let candidates = split_etag_list(inm)
-            for i in 0..candidates.len() {
-                let c = candidates[i]
-                if c == "*" || strip_weak_etag(c) == target {
-                    return true
+            let (tlo, thi) = strip_weak_etag_bounds(tag, 0u64, tag.len())
+            let target = tag[tlo..thi]
+            let n = inm.len()
+            let start: u64 = 0u64
+            let in_quotes: bool = false
+            for i in 0..n {
+                let b = inm.byte(i)
+                if b == '"' {
+                    in_quotes = !in_quotes
+                } else if b == ',' && !in_quotes {
+                    let (clo, chi) = trim_ascii_ws_bounds(inm, start, i)
+                    if clo < chi {
+                        if inm[clo..chi] == "*" {
+                            return true
+                        }
+                        let (wlo, whi) = strip_weak_etag_bounds(inm, clo, chi)
+                        if inm[wlo..whi] == target {
+                            return true
+                        }
+                    }
+                    start = i + 1u64
+                }
+            }
+            if start < n {
+                let (clo, chi) = trim_ascii_ws_bounds(inm, start, n)
+                if clo < chi {
+                    if inm[clo..chi] == "*" {
+                        return true
+                    }
+                    let (wlo, whi) = strip_weak_etag_bounds(inm, clo, chi)
+                    if inm[wlo..whi] == target {
+                        return true
+                    }
                 }
             }
             false
