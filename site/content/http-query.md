@@ -1,27 +1,93 @@
-> **Explicit middlebox defaults:** Vein emits `Cache-Control: private` by default unless you opt into `trust_body_keyed_shared_cache: true`. Legacy `POST` fallback is strictly opt-in via `compat_post_fallback: true` and emits RFC 9745 `Deprecation: @<epoch>` + `Sunset`. Stateful `QueryHandleStore` handles (`303 Location` / `Content-Location`) are intentionally deferred to `v0.2+` until shared multi-replica Redis/`marrow.*` backing exists.
+> **Explicit middlebox defaults:** Vein emits `Cache-Control: private` by default unless you opt into `trust_body_keyed_shared_cache: true`. Legacy `POST` fallback is strictly opt-in via `compat_post_fallback: true` and emits RFC 9745 `Deprecation: @<epoch>` + `Sunset`. Stateful `QueryHandleStore` handles (`303 Location` / `Content-Location`) are deferred to `v0.2+` until shared multi-replica Redis/`marrow.*` backing exists.
 
-Vein implements safe, idempotent, body-bearing queries over Blood's `http.Method.Query`, eliminating URL length limits and sensitive predicate leakage in proxy access logs.
+## 1. Declare a `QUERY` Operation in `schema.blood`
 
-## Declaring with `RouteSpec.from_op`
-
-Bind routes directly from your OpenAPI `3.2.0` `Registry` using `RouteSpec.from_op(id, op)` and assert zero drift at startup with `vein.http.verify_registry_routes(reg, routes)`:
+From `examples/tasks-api/schema.blood`:
 
 ```blood
-let search_op = reg.query("/search", "searchNotes")
-    .request_json::<SearchFilter>()
-    .response_json::<SearchPage>()
+reg.add_op(vein.core.OpDef {
+    name: "search_tasks",
+    kind: .Query,
+    doc: "Search tasks belonging to the authenticated principal via RFC 10008 QUERY",
+    input_type: .Some("SearchTasksInput"),
+    output_type: "TaskListOutput",
+    idempotent: true,
+    http: .Some(vein.core.HttpBinding {
+        method: "QUERY",
+        path: "/tasks/search",
+        lane: .Worker,
+        compat_post_fallback: true,
+        sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+        deprecation_at: .Some(1_767_225_600i64),
+    }),
+})
+```
 
-let routes = [
-    RouteSpec.from_op(1u32, search_op)
-        .with_lane(.Worker)
-        .with_body_plan(.Worker { max_bytes: 1_048_576 }),
-]
-vein.http.verify_registry_routes(reg, routes)?
+## 2. Bind Routes with `RouteSpec.from_op` & Verify Zero Drift
+
+```blood
+pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
+    id: ROUTE_SEARCH_NOTES,
+    method: .Query,
+    path: "/notes/search",
+    lane: .Worker,
+    body_plan: .Worker {},
+    accepted_media_types: ["application/json"],
+    produced_media_types: ["application/json"],
+    op_name: "search_notes",
+    compat_post_fallback: true,
+    deprecation_at: .Some(1_767_225_600i64),
+    sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+}
+
+pub fn notes_routes() -> Vec<vein.http.RouteSpec> {
+    let reg = notes_registry()
+    let ids: [u32] = [ROUTE_HEALTH, ROUTE_READY, ROUTE_LIST_NOTES, ROUTE_CREATE_NOTE, ROUTE_SEARCH_NOTES]
+    let out: Vec<vein.http.RouteSpec> = []
+    for i in 0..reg.ops.len() {
+        match try vein.http.RouteSpec.from_op(ids[i], reg.ops[i]) {
+            .Ok(r) => out.push(r),
+            .Err(_) => (),
+        }
+    }
+    out
+}
+
+// In tests or startup:
+vein.http.verify_registry_routes(reg, routes.view_of())?
+```
+
+## 3. Handle `QUERY` with SipHash `QueryCache.get_or_compute`
+
+Real handler from `examples/notes-api/app.blood` — canonicalizes JSON (rejecting duplicate keys, depth overflow, and trailing bytes), isolates tenants by `scope_key` (`principal_sub`), and handles `If-None-Match` `304`, `Vary: Accept`, and RFC 9745 `Deprecation`/`Sunset` automatically:
+
+```blood
+let (eff_id, is_post_fallback) = match vein.http.classify_route_id(route_id) {
+    .Primary(id) => (id, false),
+    .PostFallback(id) => (id, true),
+}
+
+match eff_id {
+    ROUTE_SEARCH_NOTES => {
+        query_cache.get_or_compute(SEARCH_ROUTE, principal_sub, req, is_post_fallback) { _acc, raw_body =>
+            match try parse_search_query(raw_body) {
+                .Err(e) => .Err(e),
+                .Ok(q) => {
+                    let items = vein.trace.in_span(mut ctx, "notes.store.query", .Internal) { mut child_ctx =>
+                        let _ = Enricher.enrich(child_ctx, q)
+                        NotesStore.search(q)
+                    }
+                    let json = std.json.encode<NoteListOutput>(NoteListOutput { notes: items })
+                    .Ok((200u16, std.bytes.of_str(json)))
+                },
+            }
+        }?
+    },
+    _ => fail vein.core.not_found("route", std.text.show(route_id)),
+}
 ```
 
 ## Header & Status Matrix
-
-Every `QUERY` endpoint enforces deterministic content negotiation, strict JSON canonicalization, and conditional caching headers without media-type sniffing:
 
 | Status | Condition | Key Response Headers |
 |---|---|---|
@@ -30,21 +96,19 @@ Every `QUERY` endpoint enforces deterministic content negotiation, strict JSON c
 | `406` | Unsatisfiable `Accept` negotiation | `Content-Type: application/problem+json` |
 | `422` | Duplicate JSON keys, depth overflow, trailing bytes, or `Violations` | `Content-Type: application/problem+json` |
 | `304` | Weak or list `If-None-Match` ETag match | `ETag`, `Vary: Accept`, `Cache-Control: private` |
-| `200` | Successful query (`scope_key`-isolated `QueryCache.get_or_compute`) | `Cache-Control: private`, `Vary: Accept`, `ETag`, `X-Request-Id` |
+| `200` | Successful query (`scope_key`-isolated `QueryCache`) | `Cache-Control: private`, `Vary: Accept`, `ETag`, `X-Request-Id` |
 | `200` (`POST`) | Opt-in `compat_post_fallback` via `classify_route_id` | `Deprecation: @<epoch>` (RFC 9745), `Sunset` (RFC 8594) |
 
-## SipHash `QueryCache` & Wire Example
-
-`QueryCache.get_or_compute` canonicalizes the JSON body (rejecting duplicate object keys including Unicode escapes, nesting past `std.json.MAX_DEPTH`, and trailing non-whitespace bytes) and keys Blood's bounded `cache.Loading` using keyed `std.SipHash` + explicit `scope_key`:
+## Wire Example
 
 ```http
-QUERY /search HTTP/1.1
+QUERY /notes/search HTTP/1.1
 Content-Type: application/json
 X-Tenant: acme_prod
 Accept: application/json
 traceparent: 00-4bf92f3577b34da6-00f067aa0ba902b7-01
 
-{"tag":"architecture","limit":20}
+{"q":"architecture"}
 ```
 
 ```http
@@ -59,14 +123,16 @@ traceparent: 00-4bf92f3577b34da6-b7ad6b7169203331-01
 
 ## SSE over `QUERY`
 
-`OpKind.Stream` accepts both `GET` and `QUERY`, letting clients send structured filter bodies while streaming `text/event-stream` responses with `Last-Event-ID` resume and OpenAPI `3.2.0` `itemSchema`.
-
-## Opt-In `POST` Fallback
-
-When legacy proxies block `QUERY`, enable `compat_post_fallback` and branch on `classify_route_id`. Vein automatically emits RFC 9745 `Deprecation: @<epoch>` and RFC 8594 `Sunset` headers on fallback responses and appends `${op.name}_post_compat` in OpenAPI `3.2.0`.
-
-## Deferred to `v0.2+`
-
-Stateful `QueryHandleStore` (`303 Location` / `Content-Location` opaque URI handles) is deferred until shared multi-replica Redis or `marrow.*` backing is available.
+```blood
+vein.http.RouteSpec {
+    id: ROUTE_SSE_QUERY,
+    method: .Query,
+    path: "/events/feed",
+    lane: .Inline,
+    body_plan: .Buffer {},
+    accepted_media_types: ["application/json"],
+    sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
+}
+```
 
 > **Benchmark context:** `QUERY /search` hit: **`60,237 RPS`** · miss: **`59,764 RPS`** · `0.642–0.645 ms` p99 · zero safety shortcuts disabled. See [Benchmarks](/benchmarks).

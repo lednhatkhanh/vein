@@ -14,15 +14,20 @@ vein-cli  [deps: vein.core]
 vein-docs [site/ — dogfooded Vein + htmx + md + html, ADR-020]
 ```
 
-## Architectural Boundaries
+## `workspace.blood` (Real Manifest)
 
-1. **Zero-cap pure core (`ADR-002`):** `vein.core` declares `caps: []` and `deps: []` (`verify` in `test_deps` only). Zero SQL or Redis dependencies exist anywhere inside `vein.*`.
-2. **Track latest Blood (`ADR-001`):** Zero backward-compatibility shims; refactor call sites directly; OpenAPI `3.2.0`-only.
-3. **Pragmatic standards-first (`ADR-015`):** Follow Blood `std` and first-party `pkg/*` first, adopting RFC 9110/9111/10008/9457/9651/9745/7493/6455, WHATWG SSE, OpenAPI `3.2.0`, W3C Trace Context/Baggage, OTel SDK, and CRI.
-4. **Never trade correctness for speed:** Optimize via zero-RC buffers, static dispatch, `CompiledRoutes`, and `OffloadGate` — never by disabling validation, `scope_key`, `Origin` allowlists, or telemetry.
-5. **External TLS & edge auth (`ADR-009`):** Terminate TLS + HTTP/2/HTTP/3 and JWT/`forward_auth` at Caddy, Envoy `v1.40+`, or nginx.
-6. **Built-in 5-stage graceful shutdown (`ADR-006`, `ADR-017`):** Owned by `vein.http.ServerLifecycle`.
-7. **Dogfooded docs outside `pkg/vein/*` (`ADR-020`):** `site/` depends on `md` and `html` without adding any docs bloat to framework packages.
+```blood
+Workspace {
+    toolchain: "0.0.23"
+    members: ["pkg/vein/*", "cmd/*", "examples/*", "benchmarks/vein", "site"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
+```
 
 ## Key ADRs (`docs/DECISIONS.md`)
 

@@ -1,30 +1,109 @@
-Vein ships first-class **Server-Sent Events** and **RFC 6455 WebSockets** inside `vein.http` (`ADR-017`), wired directly into `ServerLifecycle` shutdown draining, `ProxyAuth`, and zero-payload summary telemetry.
+Vein ships first-class **Server-Sent Events (`OpKind.Stream`)** and **RFC 6455 WebSockets (`OpKind.BidiStream`)** inside `vein.http` (`ADR-017`), wired directly into `ServerLifecycle` shutdown draining, `ProxyAuth`, and zero-payload summary telemetry.
 
-## Server-Sent Events (`OpKind.Stream`)
+## 1. Declare SSE (`GET` & `QUERY`) and WebSocket Routes
 
-- Accepts both **`GET`** and RFC 10008 **`QUERY`** returning `text/event-stream`.
-- Forwards **`Last-Event-ID`** for stream resumption.
-- Uses `SseStart`, `sse_json_frame`, and Blood's `http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {})`.
-- Automatically calls `unsubscribe_all` via `on_close` when clients disconnect.
-- Bounded per-subscriber queues prevent slow-client starvation.
-- Exports OpenAPI `3.2.0` `itemSchema` and emits zero-payload `sse.close` summary telemetry.
+From `examples/realtime-chat/app.blood`:
 
 ```blood
-fn stream_events(req: Request) -> SseStart needs { http.SseHub } {
-    let since = req.header("Last-Event-ID")
-    SseStart.subscribe("room:main", since, on_close: unsubscribe_all)
+vein.http.RouteSpec {
+    id: ROUTE_SSE_GET,
+    method: .Get,
+    path: "/events/feed",
+    lane: .Inline,
+    body_plan: .Discard,
+    sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
+},
+vein.http.RouteSpec {
+    id: ROUTE_SSE_QUERY,
+    method: .Query,
+    path: "/events/feed",
+    lane: .Inline,
+    body_plan: .Buffer {},
+    accepted_media_types: ["application/json"],
+    sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
+},
+vein.http.RouteSpec {
+    id: ROUTE_WS_CHAT,
+    method: .Get,
+    path: "/ws/chat",
+    lane: .Inline,
+    body_plan: .Discard,
+    ws: .Some(vein.http.WsOptions {
+        allowed_origins: ["https://chat.example"], // never "*"
+        subprotocols: ["vein.chat.v1"],
+        ping_interval_ms: 0u64,
+        idle_timeout_ms: 0u64,
+    }),
 }
 ```
 
-## RFC 6455 WebSockets (`OpKind.BidiStream`)
+## 2. SSE Streams & Fan-Out (`dispatch_sse`, `SseHub`)
 
-- **Inline-only `101` upgrade:** `BodyPlan.Discard`; worker-lane WebSocket routes return `501`.
-- **Mandatory non-wildcard `Origin` allowlist:** `WsOptions.allowed_origins` rejects `["*"]` to defend against CSWSH (`403` on disallowed origin).
-- **Strict wire checks:** client frame masking (`1002`), fragment/message size caps (`1009`), UTF-8 validation (`1007`), Ping/Pong/idle timeouts, and bounded `max_ws_connections` (`503` + `Retry-After`).
-- **Fan-out & teardown:** refcounted `WsSender` (`sender.share()` into `WsHub.join` + `hub.leave_all(info.conn_id)` in `on_ws_close`) backed by HashDoS-safe `std.SecureMap.with_key(sip_key)`.
-- **Graceful drain:** `ServerLifecycle` sends **`1001 Going Away`** to connected clients during shutdown.
-- **OpenAPI `3.2.0`:** exports `101` response and emits zero-payload `ws.close` telemetry.
+```blood
+fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request, sse: vein.http.SseRequest) -> vein.http.SseStart fails { vein.core.Error } {
+    match route_id {
+        ROUTE_SSE_GET => {
+            let lid = sse.last_event_id ?? "0"
+            vein.http.SseStart {}
+                .with_topic("general")
+                .with_frame(vein.http.sse_json_frame<ChatMessage>("welcome", lid, ChatMessage { room: "general", text: "connected" }))
+        },
+        ROUTE_SSE_QUERY => {
+            let filter = try { std.json.decode_bytes<FeedFilterInput>(req.body_bytes())? } catch {
+                std.json.Bad { .. } => fail vein.core.unprocessable("invalid_filter", "expected JSON object with room"),
+            }
+            let room = if filter.room.trim().is_empty() { "general" } else { filter.room.trim() }
+            vein.http.SseStart {}
+                .with_topic(room)
+                .with_frame(vein.http.sse_json_frame<ChatMessage>("welcome", "q0", ChatMessage { room, text: "subscribed" }))
+        },
+        _ => fail vein.core.not_found("sse_route", std.text.show(route_id)),
+    }
+}
+```
 
-## Reference App
+Publish simultaneously to both SSE subscribers and WebSocket rooms:
 
-See [`examples/realtime-chat`](https://github.com/lednhatkhanh/vein/tree/main/examples/realtime-chat) for live SSE (`GET` + `QUERY`), WebSocket `WsHub` broadcast, and `SIGTERM` `1001` drain tests.
+```blood
+priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseHub } {
+    let encoded = std.json.encode<ChatMessage>(msg)
+    let _ = vein.http.publish_sse(msg.room, vein.http.sse_frame("message", "", encoded))
+    let _ = hub.broadcast_text(msg.room, encoded)
+}
+```
+
+## 3. RFC 6455 WebSocket Lifecycle (`WsHub`, `1001` Drain)
+
+```blood
+fn on_ws_upgrade(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request, info: vein.http.WsUpgradeInfo) -> vein.http.WsAccept fails { vein.core.Error } {
+    vein.http.WsAccept { subprotocol: info.selected_subprotocol.clone(), session_tag: "general" }
+}
+fn on_ws_open(route_id: u32, _ctx: vein.core.Context, _info: vein.http.WsSessionInfo, sender: vein.http.WsSender) {
+    if route_id == ROUTE_WS_CHAT {
+        let _ = hub.join("general", sender.share())
+    }
+}
+fn on_ws_close(_route_id: u32, _ctx: vein.core.Context, info: vein.http.WsSessionInfo) {
+    hub.leave_all(info.conn_id)
+}
+```
+
+## 4. Provide `WsHub` & `SseHub.MemoryWithKey` (`main.blood`)
+
+```blood
+let sip_key = match try std.crypto.SipKey.random() {
+    .Ok(k) => k,
+    .Err(_) => return 1u8,
+}
+let ws_hub = vein.http.WsHub.new(sip_key)
+defer ws_hub.close()
+provide {
+    vein.http.ServiceRuntime.Runtime(svc),
+    http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {}),
+    ChatDispatcher(ws_hub),
+} {
+    svc.serve()
+}
+```
+
+Full source: [`examples/realtime-chat`](https://github.com/lednhatkhanh/vein/tree/main/examples/realtime-chat).

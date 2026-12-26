@@ -1,42 +1,82 @@
-Vein terminates **TLS, HTTP/2, HTTP/3, and edge JWT/OIDC/`forward_auth`** externally at a trusted reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**), forwarding plain HTTP/1.1 over loopback TCP or a private Unix domain socket (`BoundServer.bind_unix`).
+Vein terminates **TLS, HTTP/2, HTTP/3, and edge JWT/OIDC/`forward_auth`** externally at a trusted reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**), forwarding plain HTTP/1.1 over loopback TCP or `BoundServer.bind_unix`.
 
-## All-Ingress Crypto-Free `ProxyAuth`
+## 1. All-Ingress Crypto-Free `ProxyAuth` (`main.blood`)
 
-`vein.http.ProxyAuth` wraps **all four `Dispatcher` ingress hooks** so realtime endpoints can never bypass auth:
+`vein.http.ProxyAuth` wraps **all four `Dispatcher` ingress hooks** (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`) so realtime routes never bypass auth:
 
-- `dispatch_inline`
-- `dispatch_worker`
-- `dispatch_sse`
-- `on_ws_upgrade`
+```blood
+let auth_cfg = vein.http.ProxyAuthConfig {
+    proxy_secret_header: if proxy_secret.is_some() { "x-vein-proxy-secret" } else { "" },
+    proxy_secret,
+    require_auth_by_default: true,
+    public_paths: ["/healthz", "/readyz"],
+}
+provide {
+    vein.http.ServiceRuntime.Runtime(svc),
+    http.SseHub.None,
+    TaskStore.Sqlite(db_path, db_lock),
+    TasksDispatcher(qc),
+    vein.http.ProxyAuth(auth_cfg),
+} {
+    svc.serve()
+}
+```
 
-Behavior:
+## 2. Guard Routes with `require_scope` / `require_principal`
 
-1. Strips/clears any pre-existing `ctx.principal` before inspecting trusted proxy headers.
-2. Optionally verifies a shared proxy secret header (`X-Vein-Proxy-Secret` / `vein.config.NonEmptySecret`) using constant-time comparison on TCP hops.
-3. Rejects control characters and oversized (`> 256`-byte) identity subjects.
-4. Pairs with `require_principal`, `require_scope`, and `require_any_scope` (`401` + `WWW-Authenticate` / `403`).
+```blood
+let p = vein.http.require_scope(ctx, "tasks:write")?
+let input = vein.http.decode_json<CreateTaskInput>(req)?
+let created = TaskStore.create(p.subject, input.title, trace_id)?
+http.Response.json<Task>(201u16, created)
+```
 
-## Banned Unaudited Crypto & TLS
+## 3. Custom Wrapping `Dispatcher` Layer (`RequestGuard`)
 
-Vein prohibits `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, and cryptographic `std.crypto.*` primitives.
+Pattern from `examples/notes-api/app.blood` — forward untouched hooks with `..`:
 
-Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.
+```blood
+pub layer RequestGuard: vein.http.Dispatcher needs { vein.http.Dispatcher, std.Log } {
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        let res = vein.http.Dispatcher.dispatch_inline(route_id, mut ctx, mut req)?
+        res.with_header("X-Content-Type-Options", "nosniff")
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        let res = vein.http.Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
+        res.with_header("X-Content-Type-Options", "nosniff")
+    }
+    ..
+}
+```
 
-## Threat-Model Highlights (`SECURITY.md`)
+## 4. Reverse Proxy Blueprint (`templates/production-proxy/Caddyfile`)
 
-| Threat | Built-In Mitigation |
-|---|---|
-| Header spoofing (HTTP/SSE/WS) | All-4-hook `ProxyAuth` + optional constant-time `NonEmptySecret` |
-| CRLF / Request-ID injection | `validate_request_id` ASCII/length guard (`<= 128` bytes), CSPRNG replacement |
-| `QUERY` parser differentials | `canonicalize_json` rejects duplicate keys, deep nesting, trailing bytes |
-| HashDoS | Keyed `std.SipHash` / `std.SecureMap.with_key` in `QueryCache`, `SseHub`, `WsHub` |
-| WebSocket CSWSH & DoS | Non-wildcard `Origin`, masking `1002`, size `1009`, UTF-8 `1007`, connection caps |
-| Log injection & secret leak | ECMA-48 CSI/OSC/C1/`U+2028` `Redactor`, RFC 7493 key guard, zero payload logging |
-| Predictable prod traces | CSPRNG `new_prod_tracer_state()`; `vein doctor --strict` rejects seeded tracers |
+```caddyfile
+api.example.com {
+    # forward_auth auth.internal:9000 {
+    #     uri /verify
+    #     copy_headers X-Auth-Subject X-Auth-Scopes
+    # }
+    reverse_proxy unix//run/vein/app.sock {
+        flush_interval -1
+        header_up X-Request-Id {http.request.header.X-Request-Id}
+        header_up traceparent {http.request.header.traceparent}
+        header_up tracestate {http.request.header.tracestate}
+        header_up baggage {http.request.header.baggage}
+        # header_up X-Vein-Proxy-Secret {env.VEIN_PROXY_SECRET}
+        health_uri /readyz
+        health_interval 5s
+    }
+}
+```
 
-## Automated Verification
+## 5. Automated Security & Sanitizer Checks
 
 ```sh
 vein doctor --strict --json
 ./scripts/security-check.sh   # ASan, UBSan, and VM fuzz on pkg/vein/http and pkg/vein/log
 ```
+
+## Banned Unaudited Crypto & TLS
+
+Prohibited: `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, and cryptographic `std.crypto.*`. Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.

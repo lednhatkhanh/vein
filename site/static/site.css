@@ -5,6 +5,7 @@
 
 :root,
 [data-theme="dark"] {
+    color-scheme: dark;
     --ground: #0a0a0a;
     --surface: #0a0a0a;
     --surface-elevated: #111111;
@@ -31,6 +32,7 @@
 }
 
 [data-theme="light"] {
+    color-scheme: light;
     --ground: #f5f3ee;
     --surface: #f5f3ee;
     --surface-elevated: #ece9e2;
@@ -82,6 +84,29 @@
         --grain: rgba(0, 0, 0, 0.03);
         --focus: #c81932;
     }
+}
+
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--hairline-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+    background: var(--hairline-strong);
+    border-radius: 2px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background: var(--ink-muted);
 }
 
 *,
@@ -136,7 +161,7 @@ a {
     padding-right: 40px;
 }
 
-/* Dual-theme illustration switching */
+/* Dual-theme 2-layer Stitch illustration switching */
 .only-light {
     display: none;
 }
@@ -149,6 +174,23 @@ a {
     display: block;
 }
 
+.fig-block {
+    margin: 16px 0 0;
+    width: 100%;
+    max-width: 300px;
+}
+
+.fig-stage {
+    position: relative;
+    width: 100%;
+}
+
+.fig-stage-lanes { aspect-ratio: 400 / 320; }
+.fig-stage-query { aspect-ratio: 420 / 220; }
+.fig-stage-traces { aspect-ratio: 360 / 390; max-width: 260px; }
+.fig-stage-core { aspect-ratio: 380 / 385; }
+.fig-stage-cli { aspect-ratio: 420 / 250; }
+
 .dither-art {
     width: 100%;
     height: auto;
@@ -156,8 +198,78 @@ a {
     image-rendering: crisp-edges;
     user-select: none;
     -webkit-user-drag: none;
+}
+
+.fig-img {
+    position: absolute;
+    height: auto;
+    display: block;
+}
+
+.fig-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+}
+
+.fig-caption {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--hairline);
+}
+
+.fig-duplex-box {
     border: 1px solid var(--hairline);
-    background: var(--surface-elevated);
+    background: var(--ground);
+    padding: 14px;
+}
+
+@keyframes vein-dash-flow {
+    to { stroke-dashoffset: -24; }
+}
+
+@keyframes vein-pulse-ring {
+    0%, 100% { opacity: 0.45; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.1); }
+}
+
+@keyframes vein-spin-slow {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes vein-hand-sweep {
+    0% { transform: rotate(-18deg); }
+    50% { transform: rotate(16deg); }
+    100% { transform: rotate(-18deg); }
+}
+
+.anim-flow {
+    animation: vein-dash-flow 1.8s linear infinite;
+}
+
+.anim-pulse {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: vein-pulse-ring 2.6s ease-in-out infinite;
+}
+
+.anim-spin {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: vein-spin-slow 24s linear infinite;
+}
+
+.anim-sweep {
+    transform-origin: 180px 224px;
+    animation: vein-hand-sweep 4.2s ease-in-out infinite;
 }
 
 /* Ink stamps */
@@ -677,6 +789,41 @@ a {
     overflow-x: auto;
     white-space: pre;
     font-variant-numeric: tabular-nums;
+}
+
+.code-block-wrap {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.prose-code-wrap {
+    margin: 16px 0 22px;
+    border: 1px solid var(--hairline);
+    background: var(--surface-code);
+}
+
+.prose-code-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--ground);
+}
+
+.prose-code-lang {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+}
+
+.prose-code-wrap pre {
+    margin: 0 !important;
+    border: none !important;
+    background: transparent !important;
 }
 
 .syn-kw { color: var(--syn-keyword); }
@@ -1664,7 +1811,12 @@ a {
         scroll-behavior: auto !important;
     }
     .ink-stamp,
-    .ink-stamp-alt {
+    .ink-stamp-alt,
+    .anim-flow,
+    .anim-pulse,
+    .anim-spin,
+    .anim-sweep {
         transform: none;
+        animation: none !important;
     }
 }

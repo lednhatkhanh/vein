@@ -1,24 +1,66 @@
-Vein builds structured CRI-safe logging and W3C/OTLP distributed tracing directly into `ServiceRuntime` with zero payload logging by default.
+Vein builds CRI-safe structured logging (`vein.log`) and W3C/OTLP tracing (`vein.trace`) directly into `ServiceRuntime`, with **zero payload logging by default**.
 
-## CRI-Safe Structured Logging (`vein.log`)
+## 1. Child Spans with `in_span` & `in_span_result`
 
-- **Flat JSONL (`<= 14 KiB`):** Guaranteed single-line Kubernetes CRI compliance via `std.json.Writer` and RFC 7493 reserved-key guarding.
-- **`PrettyDev`:** Human-friendly local console formatter toggled via `VEIN_LOG` / `BLOOD_LOG`.
-- **Priority-drop `AsyncSink` / `AsyncDrain`:** Bounded async buffer actively pumped by `ServiceRuntime`, shedding lower-priority records under backpressure rather than stalling request workers.
-- **`Redactor`:** Strips ECMA-48 CSI/OSC escape sequences (without swallowing trailing UTF-8), C0/C1 controls, and `U+2028`/`U+2029`; redacts sensitive keys; omits `QUERY`, SSE, and WebSocket payload bodies by default.
-- **`AccessRecord`:** Automatically demotes `2xx` probe traffic (`/healthz`, `/readyz`).
+From `examples/tasks-api/app.blood` and `examples/notes-api/app.blood`:
 
-Example redacted access record:
+```blood
+let items = vein.trace.in_span_result(mut ctx, "tasks.store.list", .Internal) { mut _child =>
+    try TaskStore.list(p.subject, done_filter, trace_id)
+}?
+```
+
+```blood
+let created = vein.trace.in_span(mut ctx, "notes.store.create", .Internal) { mut _child =>
+    NotesStore.create(input.title, input.body)
+}
+```
+
+## 2. Outbound Trace & Baggage Propagation (`ClientPropagator`)
+
+From `examples/notes-api/app.blood` — always percent-encode query components with `std.url.push_with_query`:
+
+```blood
+pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace.Tracer } {
+    fn enrich(ctx: vein.core.Context, query: str) -> str {
+        let url: str = ""
+        std.url.push_with_query(mut url, endpoint, "q", query, .Percent)
+        let req = http.ClientRequest.get(url)
+        let res = provide { vein.trace.ClientPropagator(ctx.clone(), ["tenant"]) } {
+            try http.Client.execute(req)
+        }
+        match res {
+            .Ok(r) => match try r.text() {
+                .Ok(txt) => txt,
+                .Err(_) => "invalid_utf8",
+            },
+            .Err(_) => "",
+        }
+    }
+}
+```
+
+## 3. Structured Logging (`std.Log` + CRI-Safe `Redactor`)
+
+```blood
+std.Log.debug("notes.guard.enter", [
+    std.log.Field.Str("request_id", ctx.request_id),
+    std.log.Field.Str("method", http.method_name(req.method())),
+    std.log.Field.Str("path", path),
+])
+```
+
+Sample redacted flat JSONL `AccessRecord` (`<= 14 KiB`, ECMA-48 CSI/OSC/C1/`U+2028` stripped, RFC 7493 reserved-key guarded):
 
 ```json
 {"lvl":"INFO","method":"QUERY","route":"/search","status":200,"duration_ms":18.4,"lane":"worker","request_id":"req_01j8f9c2","trace_id":"4bf92f3577b34da6","authorization":"[REDACTED]","query_cache":"hit"}
 ```
 
-## W3C Tracing & OTLP Export (`vein.trace`)
+## 4. Production CSPRNG Tracer (`Tracer.BatchWithProbes`)
 
-- **`RequestIdPolicy`:** Validates inbound `X-Request-Id` (printable ASCII, `<= 128` bytes), minting fresh CSPRNG IDs on reject.
-- **W3C Context:** Parses and propagates `traceparent`, `tracestate`, and allowlisted `otel.Baggage`.
-- **Production CSPRNG IDs:** Use `vein.trace.new_prod_tracer_state()` (`Tracer.seeded` is test-only and flagged by `vein doctor --strict`).
-- **`Tracer.BatchWithProbes`:** Unsamples probe spans while keeping bounded batching for application spans.
-- **Outbound propagation:** Always use `ClientPropagator` / `send_traced` so downstream HTTP calls preserve `X-Request-Id` and `traceparent`.
-- **Ordered shutdown flush:** `flush_traces_and_logs` drains OTLP spans first, then `AsyncDrain` logs.
+```blood
+// Always use CSPRNG IDs in production (Tracer.seeded is test-only; flagged by vein doctor --strict).
+let tracer_state = vein.trace.new_prod_tracer_state(export_cfg)?
+```
+
+`ServiceRuntime` pumps `AsyncDrain` continuously and calls `flush_traces_and_logs` on shutdown so OTLP spans flush first and async logs flush second.

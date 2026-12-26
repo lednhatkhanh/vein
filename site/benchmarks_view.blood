@@ -140,7 +140,7 @@ priv fn render_bar_cards(cards: [BarCard]) -> html.Html {
             buf.open("div", [("class", "bar-row")])
             buf.element("span", [], b.label)
             buf.open("div", [("class", "bar-track")])
-            buf.element("span", [("class", "bar-fill ${b.cls}"), ("style", "width:${b.width_pct};")], "")
+            buf.raw_trusted("<span class=\"bar-fill ${b.cls}\" style=\"width:${b.width_pct};\"></span>")
             buf.close("div")
             buf.element("span", [("class", "bar-val")], b.value)
             buf.close("div")

@@ -1,25 +1,57 @@
-Vein emits **OpenAPI `3.2.0` / JSON Schema `2020-12` exclusively** (`3.1` was removed in `M1.6` per `ADR-001`). One pure library function — `vein.core.openapi_json(reg)` — powers both runtime `--export-openapi` and `vein openapi --check --json`.
+Vein emits **OpenAPI `3.2.0` / JSON Schema `2020-12` exclusively** (`3.1` was removed in `M1.6` per `ADR-001`). One pure library function — `vein.core.openapi_json(reg)` — drives `--export-openapi` and `vein openapi --check --json`.
 
-## Single-Source Contract
+## Auto-Extracted `{id}` Path & `query_params`
 
-1. Define types and operations once in `schema.blood` using `vein.core.{Registry, TypeDef, FieldDef}` (`@derive(std.Json)`).
-2. Bind HTTP handlers directly with `RouteSpec.from_op(id, op)`.
-3. Verify zero drift at startup via `vein.http.verify_registry_routes(reg, routes)`.
-4. Drift-check committed specs in CI via `vein openapi --check --json`.
+From `examples/tasks-api/schema.blood`:
 
-## What `openapi_json` Generates
+```blood
+reg.add_op(vein.core.OpDef {
+    name: "list_tasks",
+    kind: .Query,
+    doc: "List tasks belonging to the authenticated principal",
+    output_type: "TaskListOutput",
+    idempotent: true,
+    http: .Some(vein.core.HttpBinding {
+        method: "GET",
+        path: "/tasks",
+        lane: .Worker,
+        query_params: [
+            vein.core.QueryParamDef { name: "done", kind: .Bool, required: false, doc: "Filter by completion status" },
+        ],
+    }),
+})
+reg.add_op(vein.core.OpDef {
+    name: "get_task",
+    kind: .Query,
+    doc: "Fetch a single task by ID",
+    output_type: "Task",
+    idempotent: true,
+    http: .Some(vein.core.HttpBinding { method: "GET", path: "/tasks/{id}", lane: .Worker }),
+})
+```
 
-- Native OpenAPI `3.2.0` `query` HTTP method items.
-- Auto-extracted `{param}` **path parameters** (`in: "path"`, `required: true`) from route paths.
-- Explicit **`query_params`** declared on `HttpBinding`.
-- SSE (`OpKind.Stream`) `text/event-stream` responses with **`itemSchema`**.
-- WebSocket (`OpKind.BidiStream`) **`101 Switching Protocols`** upgrade responses.
-- Nullable unions via `anyOf`, `{}` for `ScalarKind.Json`, `FieldViolation`, and `"default"` RFC 9457 `application/problem+json` response.
-- `${op.name}_post_compat` `operationId` when `compat_post_fallback` is enabled.
+## Assert Generated OpenAPI in Tests
 
-## Regenerate & Drift Check
+From `examples/realtime-chat/realtime_tests.blood` and `examples/tasks-api/tasks_tests.blood`:
+
+```blood
+let reg = chat_registry()
+reg.validate()?
+vein.http.verify_registry_routes(reg, chat_routes().view_of())?
+
+let oa = vein.core.openapi_json(reg)
+assert oa.contains("\"openapi\": \"3.2.0\"")
+assert oa.contains("\"text/event-stream\":")
+assert oa.contains("\"itemSchema\":")
+assert oa.contains("\"query\":")
+assert oa.contains("\"101\":")
+assert oa.contains("\"Sec-WebSocket-Accept\"")
+```
+
+## Regenerate & Drift Check in CI
 
 ```sh
 ./scripts/regen.sh
 (cd examples/tasks-api && vein openapi --check --json)
+/tmp/tasks-api --export-openapi | diff -u examples/tasks-api/openapi.json -
 ```

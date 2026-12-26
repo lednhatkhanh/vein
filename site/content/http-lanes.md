@@ -1,34 +1,85 @@
-`vein.http` separates pure/low-latency work from blocking or CPU-heavy work using two explicit execution lanes backed by `CompiledRoutes` (`http.MethodSet`).
+`vein.http` separates low-latency reactor work (`Inline`) from blocking/CPU work (`Worker`) with bounded `OffloadGate` backpressure (`503 + Retry-After`) and built-in 5-stage graceful shutdown (`ADR-006`, `ADR-017`).
 
-## Dual-Lane Execution Model
+## Declaring `Inline` vs `Worker` Routes
 
-- **`Inline` lane (`http.Exchange`):** Runs directly on the HTTP reactor for probes (`/healthz`, `/readyz`), static responses, SSE streams, and RFC 6455 WebSocket upgrades. Zero worker-pool hop.
-- **`Worker` lane (`shareable http.WorkerHandler`):** Dispatched onto `http.WorkerPool` guarded by `http.OffloadGate`. When saturated, Vein fails fast with **`503 Service Unavailable`** and `Retry-After` rather than queuing unbounded memory.
+```blood
+pub const ROUTE_HEALTH: u32 = vein.http.PROBE_HEALTH_ID
+pub const ROUTE_READY: u32 = vein.http.PROBE_READY_ID
+pub const ROUTE_LIST_TASKS: u32 = 10u32
+pub const ROUTE_CREATE_TASK: u32 = 11u32
+pub const ROUTE_GET_TASK: u32 = 12u32
 
-## Zero-Closure `ServiceRuntime`
+pub fn routes() -> Vec<vein.http.RouteSpec> {
+    let r = vein.http.probe_routes()
+    r.push(vein.http.RouteSpec { id: ROUTE_LIST_TASKS, method: .Get, path: "/tasks", lane: .Worker, body_plan: .Discard })
+    r.push(vein.http.RouteSpec { id: ROUTE_CREATE_TASK, method: .Post, path: "/tasks", lane: .Worker, body_plan: .Worker {} })
+    r.push(vein.http.RouteSpec { id: ROUTE_GET_TASK, method: .Get, path: "/tasks/{id}", lane: .Worker, body_plan: .Discard })
+    r
+}
+```
 
-`vein.http.ServiceRuntime.{init, Runtime, serve, serve_with_port_notify, release}` wires:
+## Dispatching with Typed Extractors & Probes
 
-1. Built-in `--export-registry` and `--export-openapi` CLI modes.
-2. `ServeConfig.from_runtime` forwarding every `.env` / `VEIN_HOST` / CORS / propagation knob.
-3. TCP or `BoundServer.bind_unix` binding.
-4. Actively pumped `AsyncDrain` background log task.
-5. Optional OTLP trace export loop when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured.
-6. Deterministic handle teardown and ordered shutdown flush.
+```blood
+pub layer TasksDispatcher(
+    query_cache: vein.http.QueryCache,
+): vein.http.Dispatcher needs { TaskStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.sys.Clock } {
+    fn routes() -> Vec<vein.http.RouteSpec> { tasks_routes() }
 
-## Built-In 5-Stage Graceful Shutdown (`ADR-006`, `ADR-017`)
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match vein.http.dispatch_probe(route_id) {
+            .Some(res) => return res,
+            .None => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
 
-Owned by `shareable service ServerLifecycle` (with signal masking before worker spawn):
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        let (eff_id, is_post_fallback) = match vein.http.classify_route_id(route_id) {
+            .Primary(id) => (id, false),
+            .PostFallback(id) => (id, true),
+        }
+        match eff_id {
+            ROUTE_LIST_TASKS => {
+                let p = vein.http.require_scope(ctx, "tasks:read")?
+                let done_filter = vein.http.query_bool(req, "done")?
+                let items = TaskStore.list(p.subject, done_filter, ctx.request_id)?
+                http.Response.json<TaskListOutput>(200u16, TaskListOutput { tasks: items })
+            },
+            ROUTE_GET_TASK => {
+                let p = vein.http.require_scope(ctx, "tasks:read")?
+                let id = vein.http.path_u64(req, 0u64, "id")?
+                let task = TaskStore.get(p.subject, id.to_i64(), ctx.request_id)?
+                http.Response.json<Task>(200u16, task)
+            },
+            ROUTE_CREATE_TASK => {
+                let p = vein.http.require_scope(ctx, "tasks:write")?
+                let input = vein.http.decode_json<CreateTaskInput>(req)?
+                validate_title(input.title)?
+                let created = TaskStore.create(p.subject, input.title, ctx.request_id)?
+                http.Response.json<Task>(201u16, created)
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}
+```
 
-1. **Flip readiness:** `/readyz` immediately transitions to `503`.
-2. **Pre-stop delay:** Optional `pre_stop_ms` for load-balancer propagation.
-3. **HTTP & SSE drain:** `BoundServer` stops accepting and drains in-flight requests up to `drain_ms`.
-4. **WebSocket drain:** Sends RFC 6455 `1001 Going Away` close frames and releases `WsSender`/`WsHub` handles.
-5. **Cleanup & flush:** Removes Unix `.sock` cleanly, then runs ordered `on_shutdown` flush (OTLP spans first, then `AsyncDrain` logs).
+## Readiness Probe & 5-Stage Shutdown
 
-## Typed Request Helpers & Probes
+`ServiceRuntime` installs `shareable service ServerLifecycle` with signal masking before spawning worker pools:
 
-- `probe_routes()` and `dispatch_probe(route_id)` provide opt-in `/healthz` and `/readyz`.
-- `decode_json<T>(req)` enforces `Content-Type` on `POST`/`PUT`/`PATCH`.
-- `path_str` / `path_u64` and `query_str` / `query_u64` / `query_bool` decode typed params with `400`/`422` errors.
-- `classify_route_id` distinguishes `Primary` from `PostFallback` routes.
+1. `/readyz` flips immediately to **`503 draining`**.
+2. Optional `pre_stop_ms` waits for load-balancer propagation.
+3. `BoundServer` drains in-flight HTTP and SSE requests up to `drain_ms`.
+4. WebSockets receive RFC 6455 **`1001 Going Away`** close frames.
+5. Unix `.sock` is removed cleanly, then `on_shutdown` flushes OTLP spans followed by `AsyncDrain` logs.
+
+```blood
+ROUTE_READY => {
+    if vein.http.ServerLifecycle.is_ready() {
+        http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ready" })
+    } else {
+        http.Response.json<HealthOutput>(503u16, HealthOutput { status: "draining" })
+    }
+}
+```
