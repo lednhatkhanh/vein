@@ -45,6 +45,36 @@ pub struct HttpBinding {
 }
 
 @derive(Eq, Show, std.Json)
+pub enum SecuritySchemeKind {
+    HttpBearer { bearer_format: str = "JWT" }
+    ApiKeyHeader { header_name: str }
+    ApiKeyCookie { cookie_name: str }
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SecuritySchemeDef {
+    pub name: str
+    pub kind: SecuritySchemeKind
+    pub description: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SecurityRequirement {
+    pub scheme: str
+    pub scopes: Vec<str> = []
+}
+
+/// Declarative per-operation security policy (OpenAPI 3.2.0 semantics).
+/// `alternatives` are combined with OR; `scopes` inside one `SecurityRequirement` are combined
+/// with AND; `.Require` replaces (does not merge with) `Registry.default_security`.
+@derive(Eq, Show, std.Json)
+pub enum OpSecurity {
+    Inherit
+    Public
+    Require { alternatives: Vec<SecurityRequirement> }
+}
+
+@derive(Eq, Show, std.Json)
 pub struct OpDef {
     pub name: str
     pub kind: OpKind
@@ -54,6 +84,7 @@ pub struct OpDef {
     pub output_type: str
     pub idempotent: bool = false
     pub http: Option<HttpBinding> = .None
+    pub security: OpSecurity = .Inherit
 }
 
 @derive(Eq, Show, std.Json)
@@ -62,6 +93,8 @@ pub struct Registry {
     pub version: str
     pub types: Vec<TypeDef> = []
     pub ops: Vec<OpDef> = []
+    pub security_schemes: Vec<SecuritySchemeDef> = []
+    pub default_security: Vec<SecurityRequirement> = []
 }
 
 pub fn Registry.new(service_name: str, version: str) -> Registry {
@@ -74,6 +107,19 @@ pub fn Registry.add_type(mut reg: Registry, move def: TypeDef) {
 
 pub fn Registry.add_op(mut reg: Registry, move op: OpDef) {
     reg.ops.push(move op)
+}
+
+pub fn Registry.add_security_scheme(mut reg: Registry, move def: SecuritySchemeDef) {
+    reg.security_schemes.push(move def)
+}
+
+pub fn Registry.find_security_scheme(reg: Registry, name: str) -> Option<SecuritySchemeDef> {
+    for i in 0..reg.security_schemes.len() {
+        if reg.security_schemes[i].name == name {
+            return .Some(reg.security_schemes[i].clone())
+        }
+    }
+    .None
 }
 
 pub fn Registry.find_type(reg: Registry, name: str) -> Option<TypeDef> {
@@ -98,6 +144,40 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
         }
     }
 
+    for i in 0..reg.security_schemes.len() {
+        let s = reg.security_schemes[i]
+        if s.name.trim().is_empty() {
+            fail invalid_input("empty_security_scheme_name", "security scheme name must not be empty")
+        }
+        for j in (i + 1u64)..reg.security_schemes.len() {
+            if reg.security_schemes[j].name == s.name {
+                fail conflict("duplicate_security_scheme", "duplicate security scheme '${s.name}'")
+            }
+        }
+        match s.kind {
+            .HttpBearer { .. } => (),
+            .ApiKeyHeader { header_name } => {
+                let h = header_name.trim()
+                if h.is_empty() || h.contains("\r") || h.contains("\n") || h.contains("\"") {
+                    fail invalid_input("empty_security_header", "security scheme '${s.name}' header_name must be non-empty and free of CR/LF/quotes")
+                }
+            },
+            .ApiKeyCookie { cookie_name } => {
+                let c = cookie_name.trim()
+                if c.is_empty() || c == "__Host-" || c.contains("\r") || c.contains("\n") || c.contains("\"") {
+                    fail invalid_input("empty_security_cookie", "security scheme '${s.name}' cookie_name must be non-empty (not bare '__Host-') and free of CR/LF/quotes")
+                }
+            },
+        }
+    }
+
+    for i in 0..reg.default_security.len() {
+        let req = reg.default_security[i]
+        if reg.find_security_scheme(req.scheme).is_none() {
+            fail invalid_input("unknown_security_scheme", "default_security references unknown security scheme '${req.scheme}'")
+        }
+    }
+
     for i in 0..reg.ops.len() {
         let op = reg.ops[i]
         if op.name.is_empty() {
@@ -107,6 +187,21 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
             if reg.ops[j].name == op.name {
                 fail conflict("duplicate_op", "duplicate operation '${op.name}'")
             }
+        }
+        match op.security {
+            .Inherit => (),
+            .Public => (),
+            .Require { alternatives } => {
+                if alternatives.len() == 0u64 {
+                    fail invalid_input("empty_security_alternatives", "operation '${op.name}' Require security must specify at least one alternative")
+                }
+                for ai in 0..alternatives.len() {
+                    let alt = alternatives[ai]
+                    if reg.find_security_scheme(alt.scheme).is_none() {
+                        fail invalid_input("unknown_security_scheme", "operation '${op.name}' references unknown security scheme '${alt.scheme}'")
+                    }
+                }
+            },
         }
         match op.input_type {
             .Some(in_name) => {
@@ -135,6 +230,9 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
         }
         match op.http {
             .Some(hb) => {
+                if hb.is_probe && op.security != .Public {
+                    fail invalid_input("probe_not_public", "probe operation '${op.name}' must explicitly declare security: .Public")
+                }
                 if hb.compat_post_fallback && hb.method != "QUERY" {
                     fail invalid_input("invalid_post_fallback", "operation '${op.name}' sets compat_post_fallback on non-QUERY method '${hb.method}'")
                 }

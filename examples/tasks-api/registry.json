@@ -234,7 +234,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Public"
     },
     {
       "name": "ready",
@@ -258,7 +259,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Public"
     },
     {
       "name": "list_tasks",
@@ -289,6 +291,18 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "proxy",
+              "scopes": [
+                "tasks:read"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -313,6 +327,18 @@
         "sunset": "",
         "success_status": 201,
         "deprecation_at": null
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "proxy",
+              "scopes": [
+                "tasks:write"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -337,6 +363,18 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "proxy",
+              "scopes": [
+                "tasks:read"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -361,6 +399,18 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "proxy",
+              "scopes": [
+                "tasks:write"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -385,6 +435,18 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "proxy",
+              "scopes": [
+                "tasks:write"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -409,7 +471,36 @@
         "sunset": "Wed, 01 Dec 2027 00:00:00 GMT",
         "success_status": 200,
         "deprecation_at": 1767225600
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "proxy",
+              "scopes": [
+                "tasks:read"
+              ]
+            }
+          ]
+        }
       }
+    }
+  ],
+  "security_schemes": [
+    {
+      "name": "proxy",
+      "kind": {
+        "ApiKeyHeader": {
+          "header_name": "x-auth-subject"
+        }
+      },
+      "description": "Trusted reverse-proxy identity header verified by AuthLayer + ProxyAuth"
+    }
+  ],
+  "default_security": [
+    {
+      "scheme": "proxy",
+      "scopes": []
     }
   ]
 }

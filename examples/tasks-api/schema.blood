@@ -6,6 +6,12 @@ namespace tasks_api
 /// and RFC 10008 `QUERY` with `QueryCache` tenant isolation.
 pub fn tasks_registry() -> vein.core.Registry {
     let reg = vein.core.Registry.new("tasks-api", "0.1.0")
+    reg.add_security_scheme(vein.core.SecuritySchemeDef {
+        name: "proxy",
+        kind: .ApiKeyHeader { header_name: "x-auth-subject" },
+        description: "Trusted reverse-proxy identity header verified by AuthLayer + ProxyAuth",
+    })
+    reg.default_security = [vein.core.SecurityRequirement { scheme: "proxy" }]
     reg.add_type(vein.core.TypeDef.output("HealthOutput", [vein.core.FieldDef.str("status")]))
     reg.add_type(vein.core.TypeDef.output("Task", [
         vein.core.FieldDef.int64("id"),
@@ -38,6 +44,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         output_type: "HealthOutput",
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+        security: .Public,
     })
     reg.add_op(vein.core.OpDef {
         name: "ready",
@@ -46,6 +53,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         output_type: "HealthOutput",
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
+        security: .Public,
     })
     reg.add_op(vein.core.OpDef {
         name: "list_tasks",
@@ -61,6 +69,7 @@ pub fn tasks_registry() -> vein.core.Registry {
                 vein.core.QueryParamDef { name: "done", kind: .Bool, required: false, doc: "Filter by completion status" },
             ],
         }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:read"] }] },
     })
     reg.add_op(vein.core.OpDef {
         name: "create_task",
@@ -69,6 +78,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         input_type: .Some("CreateTaskInput"),
         output_type: "Task",
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/tasks", lane: .Worker, success_status: 201u16 }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:write"] }] },
     })
     reg.add_op(vein.core.OpDef {
         name: "get_task",
@@ -77,6 +87,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         output_type: "Task",
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/tasks/{id}", lane: .Worker }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:read"] }] },
     })
     reg.add_op(vein.core.OpDef {
         name: "update_task",
@@ -85,6 +96,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         input_type: .Some("UpdateTaskInput"),
         output_type: "Task",
         http: .Some(vein.core.HttpBinding { method: "PATCH", path: "/tasks/{id}", lane: .Worker }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:write"] }] },
     })
     reg.add_op(vein.core.OpDef {
         name: "delete_task",
@@ -92,6 +104,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         doc: "Delete a task owned by the authenticated principal",
         output_type: "DeleteTaskOutput",
         http: .Some(vein.core.HttpBinding { method: "DELETE", path: "/tasks/{id}", lane: .Worker }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:write"] }] },
     })
     reg.add_op(vein.core.OpDef {
         name: "search_tasks",
@@ -108,6 +121,7 @@ pub fn tasks_registry() -> vein.core.Registry {
             sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
             deprecation_at: .Some(1_767_225_600i64),
         }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:read"] }] },
     })
     reg
 }

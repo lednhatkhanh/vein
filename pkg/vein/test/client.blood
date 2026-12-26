@@ -11,11 +11,11 @@ pub fn query(target: str) -> http.TestReq {
 /// production `check_head`, `RequestIdPolicy`, `OPTIONS` discovery, and telemetry behavior verbatim.
 pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        let compiled = vein.http.CompiledRoutes.compile(vein.http.Dispatcher.routes(), config.cors_origins, config.cors_allow_headers)?
+        let compiled = vein.http.CompiledRoutes.compile(vein.http.Dispatcher.routes(), config.cors_origins, config.cors_allow_headers, config.cors_allow_credentials)?
         vein.http.register_compiled_routes(mut b, compiled)?
     }
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
-        match try vein.http.CompiledRoutes.compile(vein.http.Dispatcher.routes(), config.cors_origins, config.cors_allow_headers) {
+        match try vein.http.CompiledRoutes.compile(vein.http.Dispatcher.routes(), config.cors_origins, config.cors_allow_headers, config.cors_allow_credentials) {
             .Ok(compiled) => vein.http.check_request_head(meta, req, config, compiled),
             .Err(_) => .Proceed,
         }
@@ -26,7 +26,7 @@ pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { v
             .Some(r) => r.lane == .Worker,
             .None => false,
         }
-        match try vein.http.CompiledRoutes.compile(all_routes, config.cors_origins, config.cors_allow_headers) {
+        match try vein.http.CompiledRoutes.compile(all_routes, config.cors_origins, config.cors_allow_headers, config.cors_allow_credentials) {
             .Ok(compiled) => {
                 let no_rt: Option<vein.http.RealtimeHandle> = .None
                 defer vein.http.RealtimeHandle.release_opt(move no_rt)

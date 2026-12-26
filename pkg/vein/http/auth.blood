@@ -1,21 +1,365 @@
 namespace vein.http
 
-/// Configuration for the crypto-free trusted-proxy authentication layer (`ProxyAuth`).
-///
-/// Terminating TLS and verifying JWTs/sessions at Caddy (`forward_auth`) or Envoy (`jwt_authn`)
-/// keeps unaudited `pkg/jwt` banned (`ADR-009`, `ADR-018`, `ADR-019`).
-/// On TCP hops, configure `proxy_secret_header` + `proxy_secret` so spoofed direct requests
-/// cannot forge identity headers.
-pub struct ProxyAuthConfig {
-    pub subject_header: str = "x-auth-subject"
-    pub scopes_header: str = "x-auth-scopes"
-    pub proxy_secret_header: str = ""
-    pub proxy_secret: Option<vein.config.NonEmptySecret> = .None
-    pub require_auth_by_default: bool = false
-    pub public_paths: Vec<str> = ["/healthz", "/readyz"]
+/// Closed, low-cardinality authentication/authorization failure reasons for server-side logs only.
+/// Never exposed on the wire inside RFC 9457 `ProblemDetails`.
+@derive(Copy, Eq, Show)
+pub enum AuthFailureReason {
+    MissingCredentials
+    InvalidCredentials
+    Expired
+    SchemeNotAllowed
+    MissingScope
+    TenantMismatch
+    CsrfRejected
+    UntrustedProxy
+    BackendUnavailable
 }
 
-priv fn is_safe_subject(raw: str) -> bool {
+pub fn AuthFailureReason.as_str(reason: AuthFailureReason) -> str {
+    match reason {
+        .MissingCredentials => "missing_credentials",
+        .InvalidCredentials => "invalid_credentials",
+        .Expired => "expired",
+        .SchemeNotAllowed => "scheme_not_allowed",
+        .MissingScope => "missing_scope",
+        .TenantMismatch => "tenant_mismatch",
+        .CsrfRejected => "csrf_rejected",
+        .UntrustedProxy => "untrusted_proxy",
+        .BackendUnavailable => "backend_unavailable",
+    }
+}
+
+/// Tri-state outcome returned by `Authenticator.authenticate`.
+/// `.Abstain` delegates inward along wrapping layers; `.Rejected` fails closed immediately.
+pub enum AuthOutcome {
+    Authenticated(vein.core.Principal)
+    Abstain
+    Rejected { error: vein.core.Error, reason: AuthFailureReason, scheme_name: str }
+}
+
+/// Route-scoped hint passed into `Authenticator.authenticate` so schemes skip disallowed
+/// routes in O(1) and refuse blocking I/O on inline/WebSocket hooks before parsing or DB calls.
+pub struct AuthHint {
+    pub allowed_schemes: Vec<str>
+    pub is_inline: bool
+}
+
+pub fn AuthHint.allows(h: AuthHint, scheme_name: str) -> bool {
+    for i in 0..h.allowed_schemes.len() {
+        if h.allowed_schemes[i] == scheme_name {
+            return true
+        }
+    }
+    false
+}
+
+/// Pluggable shareable authentication service composed via wrapping layers over `Authenticator.None`.
+pub shareable service Authenticator {
+    fn authenticate(req: http.Request, hint: AuthHint) -> AuthOutcome
+}
+
+/// Terminal base `Authenticator` layer returning `.Abstain` for every request.
+pub layer Authenticator.None: Authenticator {
+    fn authenticate(_req: http.Request, _hint: AuthHint) -> AuthOutcome {
+        .Abstain
+    }
+}
+
+/// Precompiled per-route authorization rule derived from `vein.core.Registry`.
+pub struct CompiledRouteAuth {
+    pub route_id: u32
+    pub is_public: bool
+    pub is_inline: bool = false
+    pub alternatives: Vec<vein.core.SecurityRequirement>
+    pub allowed_schemes: Vec<str>
+    pub www_authenticate: str
+}
+
+/// Immutable startup-compiled route security table used by `AuthLayer`.
+pub struct AuthPolicy {
+    pub routes: Vec<CompiledRouteAuth>
+    pub registered_schemes: Vec<str>
+}
+
+priv fn push_unique_name(mut out: Vec<str>, name: str) {
+    for i in 0..out.len() {
+        if out[i] == name {
+            return
+        }
+    }
+    out.push(name.clone())
+}
+
+priv fn challenge_for_scheme(def: vein.core.SecuritySchemeDef) -> str {
+    match def.kind {
+        .HttpBearer { .. } => "Bearer",
+        .ApiKeyHeader { header_name } => "Header realm=\"$header_name\"",
+        .ApiKeyCookie { .. } => "Cookie",
+    }
+}
+
+priv fn build_www_authenticate(reg: vein.core.Registry, alts: [vein.core.SecurityRequirement]) -> str {
+    let seen: Vec<str> = []
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..alts.len() {
+        match reg.find_security_scheme(alts[i].scheme) {
+            .Some(def) => {
+                let chal = challenge_for_scheme(def)
+                if !seen.contains(chal) {
+                    if seen.len() > 0u64 {
+                        out.push_str(", ")
+                    }
+                    out.push_str(chal)
+                    seen.push(chal)
+                }
+            },
+            .None => (),
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Compiles `AuthPolicy` directly from `vein.core.Registry` and `RouteSpec[]`.
+/// Validates the registry and 1-to-1 route parity, rejects non-probe `.Inherit` against empty
+/// `default_security`, and rejects blocking schemes attached to `.Inline` or WebSocket routes.
+pub fn AuthPolicy.from_registry(
+    reg: vein.core.Registry,
+    routes: [RouteSpec],
+    blocking_schemes: Vec<str> = [],
+) -> AuthPolicy fails { vein.core.Error } {
+    reg.validate()?
+    verify_registry_routes(reg, routes)?
+
+    let registered_schemes: Vec<str> = []
+    for i in 0..reg.security_schemes.len() {
+        push_unique_name(mut registered_schemes, reg.security_schemes[i].name)
+    }
+
+    let compiled: Vec<CompiledRouteAuth> = []
+    for i in 0..reg.ops.len() {
+        let op = reg.ops[i]
+        let hb = match op.http {
+            .Some(b) => b,
+            .None => continue,
+        }
+        let want_method = parse_http_method(hb.method)?
+        let matched_route: Option<RouteSpec> = for j in 0..routes.len() {
+            let r = routes[j]
+            if r.method == want_method && r.path == hb.path {
+                break .Some(r.clone())
+            }
+        } else {
+            .None
+        }
+        let route = match matched_route {
+            .Some(r) => r,
+            .None => fail vein.core.conflict("route_missing", "registry op '${op.name}' is missing from Dispatcher.routes()"),
+        }
+        if hb.is_probe || op.security == .Public {
+            compiled.push(CompiledRouteAuth {
+                route_id: route.id,
+                is_public: true,
+                alternatives: [],
+                allowed_schemes: [],
+                www_authenticate: "",
+            })
+            continue
+        }
+        let effective_alts: Vec<vein.core.SecurityRequirement> = match op.security {
+            .Inherit => {
+                if reg.default_security.len() == 0u64 {
+                    fail vein.core.invalid_input(
+                        "ambiguous_inherit_security",
+                        "operation '${op.name}' uses .Inherit with empty Registry.default_security; declare explicit .Public or .Require",
+                    )
+                }
+                reg.default_security.clone()
+            },
+            .Public => [],
+            .Require { alternatives } => alternatives.clone(),
+        }
+        let allowed_schemes: Vec<str> = []
+        let is_inline_or_ws = route.lane == .Inline || route.ws.is_some()
+        for ai in 0..effective_alts.len() {
+            let sname = effective_alts[ai].scheme
+            if is_inline_or_ws && blocking_schemes.contains(sname) {
+                fail vein.core.invalid_input(
+                    "blocking_auth_on_inline_route",
+                    "operation '${op.name}' attaches blocking auth scheme '$sname' to an inline/WebSocket route",
+                )
+            }
+            push_unique_name(mut allowed_schemes, sname)
+        }
+        let www_authenticate = build_www_authenticate(reg, effective_alts.view_of())
+        compiled.push(CompiledRouteAuth {
+            route_id: route.id,
+            is_public: false,
+            is_inline: is_inline_or_ws,
+            alternatives: effective_alts,
+            allowed_schemes,
+            www_authenticate,
+        })
+    }
+
+    AuthPolicy { routes: compiled, registered_schemes }
+}
+
+priv fn find_route_auth(policy: AuthPolicy, route_id: u32) -> Option<CompiledRouteAuth> {
+    for i in 0..policy.routes.len() {
+        if policy.routes[i].route_id == route_id {
+            return .Some(policy.routes[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn normalize_telemetry_scheme(policy: AuthPolicy, raw_scheme: str) -> str {
+    if raw_scheme == "none" {
+        return "none"
+    }
+    if policy.registered_schemes.contains(raw_scheme) {
+        return raw_scheme.clone()
+    }
+    "unknown"
+}
+
+priv fn log_auth_failure(
+    ctx: vein.core.Context,
+    policy: AuthPolicy,
+    raw_scheme: str,
+    reason: AuthFailureReason,
+) needs { std.Log } {
+    let scheme = normalize_telemetry_scheme(policy, raw_scheme)
+    let trace_id = ctx.trace_id_hex() ?? ""
+    let span_id = ctx.span_id_hex() ?? ""
+    let fields: [std.log.Field] = [
+        .Str("vein.auth.scheme", scheme),
+        .Str("vein.auth.reason", reason.as_str()),
+        .Str("request_id", ctx.request_id),
+        .Str("trace_id", trace_id),
+        .Str("span_id", span_id),
+    ]
+    std.Log.log(.Warn, "vein.auth", "auth.rejected", fields, ctx.trace)
+}
+
+priv fn has_all_scopes(have: [str], want: [str]) -> bool {
+    for i in 0..want.len() {
+        let found = for j in 0..have.len() {
+            if have[j] == want[i] {
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+priv fn enforce_auth(
+    policy: AuthPolicy,
+    route_id: u32,
+    is_inline: bool,
+    mut ctx: vein.core.Context,
+    req: http.Request,
+) needs { Authenticator, std.Log } fails { vein.core.Error } {
+    // Always clear any pre-existing principal on EVERY route (including .Public and probes).
+    ctx.principal = .None
+
+    let eff_id = match classify_route_id(route_id) {
+        .Primary(id) => id,
+        .PostFallback(id) => id,
+    }
+    let rule = match find_route_auth(policy, eff_id) {
+        .Some(r) => r,
+        .None => {
+            log_auth_failure(ctx, policy, "none", .MissingCredentials)
+            fail vein.core.unauthenticated("authentication required")
+        },
+    }
+    if rule.is_public {
+        return
+    }
+
+    let hint = AuthHint {
+        allowed_schemes: rule.allowed_schemes.clone(),
+        is_inline: rule.is_inline || is_inline,
+    }
+    match Authenticator.authenticate(req, hint) {
+        .Abstain => {
+            log_auth_failure(ctx, policy, "none", .MissingCredentials)
+            fail vein.core.unauthenticated("authentication required", rule.www_authenticate)
+        },
+        .Rejected { error, reason, scheme_name } => {
+            log_auth_failure(ctx, policy, scheme_name, reason)
+            match error {
+                .Unauthenticated { message, www_authenticate } if www_authenticate.is_empty() => {
+                    fail vein.core.unauthenticated(message, rule.www_authenticate)
+                },
+                other => fail other,
+            }
+        },
+        .Authenticated(principal) => {
+            let scheme_matched = false
+            for i in 0..rule.alternatives.len() {
+                let alt = rule.alternatives[i]
+                if principal.scheme == alt.scheme {
+                    scheme_matched = true
+                    if has_all_scopes(principal.scopes.view_of(), alt.scopes.view_of()) {
+                        ctx.principal = .Some(principal)
+                        return
+                    }
+                }
+            }
+            if !scheme_matched {
+                log_auth_failure(ctx, policy, principal.scheme, .SchemeNotAllowed)
+                fail vein.core.unauthenticated("authentication scheme not allowed", rule.www_authenticate)
+            }
+            log_auth_failure(ctx, policy, principal.scheme, .MissingScope)
+            fail vein.core.forbidden("insufficient scope")
+        },
+    }
+}
+
+/// Single 4-hook `Dispatcher` layer enforcing `AuthPolicy` compiled from `vein.core.Registry`.
+/// Covers `dispatch_inline`, `dispatch_worker`, `dispatch_sse`, and `on_ws_upgrade`.
+pub layer AuthLayer(policy: AuthPolicy): Dispatcher needs { Dispatcher, Authenticator, std.Log } {
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        enforce_auth(policy, route_id, true, mut ctx, req)?
+        Dispatcher.dispatch_inline(route_id, mut ctx, mut req)?
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        enforce_auth(policy, route_id, false, mut ctx, req)?
+        Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
+    }
+    fn dispatch_sse(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request, sse: SseRequest) -> SseStart fails { vein.core.Error } {
+        enforce_auth(policy, route_id, false, mut ctx, req)?
+        Dispatcher.dispatch_sse(route_id, mut ctx, mut req, sse)?
+    }
+    fn on_ws_upgrade(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request, info: WsUpgradeInfo) -> WsAccept fails { vein.core.Error } {
+        enforce_auth(policy, route_id, true, mut ctx, req)?
+        Dispatcher.on_ws_upgrade(route_id, mut ctx, mut req, info)?
+    }
+    ..
+}
+
+/// Configuration for the crypto-free trusted-proxy `Authenticator` layer (`ProxyAuth`).
+///
+/// Edge reverse proxies (Caddy `forward_auth`, Envoy `jwt_authn`) MUST strip incoming
+/// `x-auth-*` headers before setting trusted values. On TCP hops, configure
+/// `proxy_secret_header` + `proxy_secret` so direct callers cannot forge identity headers.
+pub struct ProxyAuthConfig {
+    pub scheme_name: str = "proxy"
+    pub subject_header: str = "x-auth-subject"
+    pub scopes_header: str = "x-auth-scopes"
+    pub tenant_header: str = ""
+    pub proxy_secret_header: str = ""
+    pub proxy_secret: Option<vein.config.NonEmptySecret> = .None
+}
+
+priv fn is_safe_header_value(raw: str) -> bool {
     let n = raw.len()
     if n == 0u64 || n > 256u64 {
         return false
@@ -54,92 +398,119 @@ priv fn parse_scopes(raw: str) -> Vec<str> {
     out
 }
 
-priv fn is_public_path(req: http.Request, public_paths: [str]) -> bool {
-    let route_s: str = match req.route_pattern() {
-        .Some(p) => p.to_owned(),
-        .None => std.text.from_utf8_slice(req.path()) ?? "",
+priv fn has_any_proxy_identity_header(req: http.Request, config: ProxyAuthConfig) -> bool {
+    if req.header(config.subject_header).is_some() {
+        return true
     }
-    for i in 0..public_paths.len() {
-        if route_s == public_paths[i] {
-            return true
-        }
+    if !config.scopes_header.trim().is_empty() && req.header(config.scopes_header).is_some() {
+        return true
+    }
+    if !config.tenant_header.trim().is_empty() && req.header(config.tenant_header).is_some() {
+        return true
     }
     false
 }
 
-priv fn apply_proxy_auth(mut ctx: vein.core.Context, req: http.Request, config: ProxyAuthConfig) fails { vein.core.Error } {
-    // Always clear any pre-existing principal before inspecting incoming headers.
-    ctx.principal = .None
-    let is_pub = is_public_path(req, config.public_paths.view_of())
-    let raw_subject = req.header(config.subject_header)
-
-    let trusted_hop = match config.proxy_secret {
-        .Some(secret) => {
-            if config.proxy_secret_header.trim().is_empty() {
-                false
-            } else {
-                match req.header(config.proxy_secret_header) {
-                    .Some(cand) => secret.eq_str(cand),
-                    .None => false,
-                }
-            }
-        },
-        .None => true,
-    }
-
-    if !trusted_hop {
-        if !is_pub && (raw_subject.is_some() || config.require_auth_by_default) {
-            fail vein.core.unauthenticated("untrusted proxy request")
+/// Wrapping `Authenticator` layer extracting trusted reverse-proxy identity headers.
+/// Tri-state matrix when `proxy_secret` is configured:
+/// - wrong secret -> `.Rejected(401, UntrustedProxy)`
+/// - missing secret + any `x-auth-*` identity header present -> `.Rejected(401, UntrustedProxy)`
+/// - missing secret + no identity headers -> delegate inward (`.Abstain` if terminal)
+/// - valid secret (or secret unset) + absent/empty subject -> delegate inward
+/// - valid secret (or secret unset) + invalid subject/tenant -> `.Rejected(401, InvalidCredentials)`
+/// - valid secret (or secret unset) + valid subject -> `.Authenticated(Principal)`
+pub layer ProxyAuth(config: ProxyAuthConfig): Authenticator needs { Authenticator } {
+    fn authenticate(req: http.Request, hint: AuthHint) -> AuthOutcome {
+        if !hint.allows(config.scheme_name) {
+            return Authenticator.authenticate(req, hint)
         }
-        return
-    }
+        let trusted_hop = match config.proxy_secret {
+            .Some(secret) => {
+                if config.proxy_secret_header.trim().is_empty() {
+                    return .Rejected {
+                        error: vein.core.unauthenticated("untrusted proxy request"),
+                        reason: .UntrustedProxy,
+                        scheme_name: config.scheme_name.clone(),
+                    }
+                }
+                match req.header(config.proxy_secret_header) {
+                    .Some(cand) => {
+                        if !secret.eq_str(cand) {
+                            return .Rejected {
+                                error: vein.core.unauthenticated("untrusted proxy request"),
+                                reason: .UntrustedProxy,
+                                scheme_name: config.scheme_name.clone(),
+                            }
+                        }
+                        true
+                    },
+                    .None => {
+                        if has_any_proxy_identity_header(req, config) {
+                            return .Rejected {
+                                error: vein.core.unauthenticated("untrusted proxy request"),
+                                reason: .UntrustedProxy,
+                                scheme_name: config.scheme_name.clone(),
+                            }
+                        }
+                        false
+                    },
+                }
+            },
+            .None => true,
+        }
+        if !trusted_hop {
+            return Authenticator.authenticate(req, hint)
+        }
 
-    match raw_subject {
-        .Some(sub) => {
-            let trimmed = sub.trim()
-            if !trimmed.is_empty() {
-                if !is_safe_subject(trimmed) {
-                    fail vein.core.unauthenticated("invalid proxy identity header")
+        let raw_subject = req.header(config.subject_header)
+        match raw_subject {
+            .Some(sub) => {
+                let trimmed = sub.trim()
+                if trimmed.is_empty() {
+                    return Authenticator.authenticate(req, hint)
+                }
+                if !is_safe_header_value(trimmed) {
+                    return .Rejected {
+                        error: vein.core.unauthenticated("invalid proxy identity header"),
+                        reason: .InvalidCredentials,
+                        scheme_name: config.scheme_name.clone(),
+                    }
                 }
                 let scopes: Vec<str> = match req.header(config.scopes_header) {
                     .Some(raw_scopes) => parse_scopes(raw_scopes),
                     .None => [],
                 }
-                ctx.principal = .Some(vein.core.Principal {
+                let tenant_id: Option<str> = if config.tenant_header.trim().is_empty() {
+                    .None
+                } else {
+                    match req.header(config.tenant_header) {
+                        .Some(raw_t) => {
+                            let tt = raw_t.trim()
+                            if tt.is_empty() {
+                                .None
+                            } else if !is_safe_header_value(tt) {
+                                return .Rejected {
+                                    error: vein.core.unauthenticated("invalid proxy tenant header"),
+                                    reason: .InvalidCredentials,
+                                    scheme_name: config.scheme_name.clone(),
+                                }
+                            } else {
+                                .Some(tt)
+                            }
+                        },
+                        .None => .None,
+                    }
+                }
+                .Authenticated(vein.core.Principal {
                     subject: trimmed,
                     scopes,
+                    scheme: config.scheme_name.clone(),
+                    tenant_id,
                 })
-                return
-            }
-        },
-        .None => (),
+            },
+            .None => Authenticator.authenticate(req, hint),
+        }
     }
-
-    if config.require_auth_by_default && !is_pub {
-        fail vein.core.unauthenticated()
-    }
-}
-
-/// Wrapping `Dispatcher` layer extracting trusted reverse-proxy identity headers across
-/// ALL FOUR ingress hooks: `dispatch_inline`, `dispatch_worker`, `dispatch_sse`, AND `on_ws_upgrade`.
-pub layer ProxyAuth(config: ProxyAuthConfig): Dispatcher needs { Dispatcher } {
-    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
-        apply_proxy_auth(mut ctx, req, config)?
-        Dispatcher.dispatch_inline(route_id, mut ctx, mut req)?
-    }
-    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
-        apply_proxy_auth(mut ctx, req, config)?
-        Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
-    }
-    fn dispatch_sse(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request, sse: SseRequest) -> SseStart fails { vein.core.Error } {
-        apply_proxy_auth(mut ctx, req, config)?
-        Dispatcher.dispatch_sse(route_id, mut ctx, mut req, sse)?
-    }
-    fn on_ws_upgrade(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request, info: WsUpgradeInfo) -> WsAccept fails { vein.core.Error } {
-        apply_proxy_auth(mut ctx, req, config)?
-        Dispatcher.on_ws_upgrade(route_id, mut ctx, mut req, info)?
-    }
-    ..
 }
 
 /// Requires an authenticated `vein.core.Principal` on `ctx` (otherwise `401 Unauthenticated`).
@@ -168,4 +539,13 @@ pub fn require_any_scope(ctx: vein.core.Context, scopes: [str]) -> vein.core.Pri
         }
     }
     fail vein.core.forbidden("insufficient scope")
+}
+
+/// Requires an authenticated principal carrying a non-empty `tenant_id` (`401` / `403`).
+pub fn require_tenant(ctx: vein.core.Context) -> str fails { vein.core.Error } {
+    let p = require_principal(ctx)?
+    match p.tenant_id {
+        .Some(tid) if !tid.is_empty() => tid,
+        _ => fail vein.core.forbidden("tenant context required"),
+    }
 }

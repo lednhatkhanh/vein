@@ -111,16 +111,26 @@ priv fn write_header_schema(mut w: std.json.Writer, name: str, fmt: str = "") {
     }
 }
 
-priv fn write_problem_response(mut w: std.json.Writer, status: str, description: str, include_accept_query: bool = false, include_ws_version: bool = false) {
+priv fn write_problem_response(
+    mut w: std.json.Writer,
+    status: str,
+    description: str,
+    include_accept_query: bool = false,
+    include_ws_version: bool = false,
+    include_www_authenticate: bool = false,
+) {
     w.field_object(status) { mut rw =>
         rw.field_str("description", description)
-        if include_accept_query || include_ws_version {
+        if include_accept_query || include_ws_version || include_www_authenticate {
             rw.field_object("headers") { mut hw =>
                 if include_accept_query {
                     write_header_schema(mut hw, "Accept-Query")
                 }
                 if include_ws_version {
                     write_header_schema(mut hw, "Sec-WebSocket-Version")
+                }
+                if include_www_authenticate {
+                    write_header_schema(mut hw, "WWW-Authenticate")
                 }
             }
         }
@@ -169,7 +179,65 @@ pub fn extract_path_params(path: str) -> Vec<str> {
     params
 }
 
-priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_post_compat: bool) {
+priv fn write_security_requirements(mut w: std.json.Writer, reqs: [SecurityRequirement]) {
+    w.array() { mut aw =>
+        for i in 0..reqs.len() {
+            let r = reqs[i]
+            aw.object() { mut ow =>
+                ow.field_array(r.scheme) { mut sw =>
+                    for j in 0..r.scopes.len() {
+                        sw.str(r.scopes[j])
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn write_security_schemes(mut w: std.json.Writer, schemes: [SecuritySchemeDef]) {
+    w.field_object("securitySchemes") { mut ssw =>
+        for i in 0..schemes.len() {
+            let s = schemes[i]
+            ssw.field_object(s.name) { mut ow =>
+                match s.kind {
+                    .HttpBearer { bearer_format } => {
+                        ow.field_str("type", "http")
+                        ow.field_str("scheme", "bearer")
+                        if !bearer_format.is_empty() {
+                            ow.field_str("bearerFormat", bearer_format)
+                        }
+                    },
+                    .ApiKeyHeader { header_name } => {
+                        ow.field_str("type", "apiKey")
+                        ow.field_str("in", "header")
+                        ow.field_str("name", header_name)
+                    },
+                    .ApiKeyCookie { cookie_name } => {
+                        let canonical = if cookie_name.starts_with("__Host-") {
+                            cookie_name.clone()
+                        } else {
+                            "__Host-$cookie_name"
+                        }
+                        ow.field_str("type", "apiKey")
+                        ow.field_str("in", "cookie")
+                        ow.field_str("name", canonical)
+                    },
+                }
+                if !s.description.is_empty() {
+                    ow.field_str("description", s.description)
+                }
+            }
+        }
+    }
+}
+
+priv fn write_operation(
+    mut w: std.json.Writer,
+    op: OpDef,
+    hb: HttpBinding,
+    is_post_compat: bool,
+    default_security: [SecurityRequirement],
+) {
     w.object() { mut ow =>
         let op_id = if is_post_compat { "${op.name}_post_compat" } else { op.name.clone() }
         ow.field_str("operationId", op_id)
@@ -179,6 +247,20 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_p
         let is_deprecated = is_post_compat || op.deprecated.is_some() || hb.deprecation_at.is_some()
         if is_deprecated {
             ow.field_bool("deprecated", true)
+        }
+        let has_auth = match op.security {
+            .Public => {
+                if default_security.len() > 0u64 {
+                    ow.field_array("security") { mut _sw => () }
+                }
+                false
+            },
+            .Inherit => default_security.len() > 0u64,
+            .Require { alternatives } => {
+                ow.key("security")
+                write_security_requirements(mut ow, alternatives.view_of())
+                true
+            },
         }
         let path_params = extract_path_params(hb.path)
         if path_params.len() > 0u64 || hb.query_params.len() > 0u64 || op.kind == .Stream {
@@ -259,6 +341,9 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_p
                     }
                 }
                 write_problem_response(mut resw, "400", "Bad Request")
+                if has_auth {
+                    write_problem_response(mut resw, "401", "Unauthorized", false, false, true)
+                }
                 write_problem_response(mut resw, "403", "Forbidden")
                 write_problem_response(mut resw, "426", "Upgrade Required", false, true)
                 write_problem_response(mut resw, "500", "Internal Server Error")
@@ -313,6 +398,10 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_p
                 }
             }
             write_problem_response(mut resw, "400", "Bad Request")
+            if has_auth {
+                write_problem_response(mut resw, "401", "Unauthorized", false, false, true)
+                write_problem_response(mut resw, "403", "Forbidden")
+            }
             if op.kind == .Stream {
                 write_problem_response(mut resw, "406", "Not Acceptable")
             }
@@ -379,6 +468,10 @@ pub fn openapi_json(reg: Registry) -> str {
             info.field_str("title", reg.service_name)
             info.field_str("version", reg.version)
         }
+        if reg.default_security.len() > 0u64 {
+            root.key("security")
+            write_security_requirements(mut root, reg.default_security.view_of())
+        }
         root.field_object("paths") { mut paths =>
             let unique_paths: Vec<str> = []
             for i in 0..reg.ops.len() {
@@ -409,14 +502,14 @@ pub fn openapi_json(reg: Registry) -> str {
                                 if hb.path == path {
                                     if hb.method == "QUERY" {
                                         path_obj.key("query")
-                                        write_operation(mut path_obj, op, hb, false)
+                                        write_operation(mut path_obj, op, hb, false, reg.default_security.view_of())
                                         if hb.compat_post_fallback {
                                             path_obj.key("post")
-                                            write_operation(mut path_obj, op, hb, true)
+                                            write_operation(mut path_obj, op, hb, true, reg.default_security.view_of())
                                         }
                                     } else {
                                         path_obj.key(hb.method.lower())
-                                        write_operation(mut path_obj, op, hb, false)
+                                        write_operation(mut path_obj, op, hb, false, reg.default_security.view_of())
                                     }
                                 }
                             },
@@ -426,6 +519,9 @@ pub fn openapi_json(reg: Registry) -> str {
             }
         }
         root.field_object("components") { mut comp =>
+            if reg.security_schemes.len() > 0u64 {
+                write_security_schemes(mut comp, reg.security_schemes.view_of())
+            }
             comp.field_object("schemas") { mut schemas =>
                 write_problem_details_schema(mut schemas)
                 for i in 0..reg.types.len() {

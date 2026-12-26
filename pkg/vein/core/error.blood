@@ -13,7 +13,7 @@ pub enum Error {
     UnsupportedMediaType { message: str, accepted: Vec<str> }
     Unprocessable { code: str, message: str, fields: Vec<FieldViolation> }
     NotAcceptable { message: str }
-    Unauthenticated { message: str }
+    Unauthenticated { message: str, www_authenticate: str = "" }
     Forbidden { message: str }
     NotFound { resource: str, id: str }
     Conflict { code: str, message: str }
@@ -40,8 +40,8 @@ pub fn not_acceptable(message: str) -> Error {
     .NotAcceptable { message: message.clone() }
 }
 
-pub fn unauthenticated(message: str = "authentication required") -> Error {
-    .Unauthenticated { message: message.clone() }
+pub fn unauthenticated(message: str = "authentication required", www_authenticate: str = "") -> Error {
+    .Unauthenticated { message: message.clone(), www_authenticate: www_authenticate.clone() }
 }
 
 pub fn forbidden(message: str = "forbidden") -> Error {

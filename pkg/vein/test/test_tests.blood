@@ -426,3 +426,69 @@ test "vein.test loopback TCP and Unix SSE/WS helpers via with_live_tcp and with_
         }
     }
 }
+
+priv layer SecuredSampleDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        let out = vein.http.probe_routes()
+        out.push(vein.http.RouteSpec { id: 10u32, method: .Get, path: "/secret", lane: .Inline, body_plan: .Discard })
+        out
+    }
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match vein.http.dispatch_probe(route_id) {
+            .Some(res) => return res,
+            .None => (),
+        }
+        if route_id == 10u32 {
+            let p = vein.http.require_principal(ctx)?
+            return http.Response.ok("${p.scheme}:${p.subject}")
+        }
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+}
+
+test "StaticAuth exercises real AuthLayer and OpDef.security rules" {
+    let reg = vein.core.Registry.new("st", "0.1.0")
+    reg.add_type(vein.core.TypeDef.output("Out", [vein.core.FieldDef.str("ok")]))
+    reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "bearer", kind: .HttpBearer {} })
+    reg.add_op(vein.core.OpDef { name: "health", kind: .Query, output_type: "Out", http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }), security: .Public })
+    reg.add_op(vein.core.OpDef { name: "ready", kind: .Query, output_type: "Out", http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }), security: .Public })
+    reg.add_op(vein.core.OpDef {
+        name: "secret", kind: .Query, output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/secret", lane: .Inline }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["read"] }] },
+    })
+    let routes = vein.http.probe_routes()
+    routes.push(vein.http.RouteSpec { id: 10u32, method: .Get, path: "/secret", lane: .Inline, body_plan: .Discard })
+    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of())?
+
+    let h = Harness.new(HarnessConfig { ready: true })
+    defer h.close()
+
+    // Matching scheme + scope succeeds.
+    provide { std.sys.Clock.Test, Harness.Runtime(h), StaticAuth(vein.core.Principal { subject: "alice", scopes: ["read"] }, "bearer"), SecuredSampleDispatcher, vein.http.AuthLayer(policy) } {
+        with_app(h) { app =>
+            let ok = app.get("/secret")
+            expect_status(ok, 200u16)?
+            assert ok.body_text()? == "bearer:alice"
+        }?
+    }
+
+    // Wrong scheme abstains -> 401 with Bearer WWW-Authenticate.
+    provide { std.sys.Clock.Test, Harness.Runtime(h), StaticAuth(vein.core.Principal { subject: "alice", scopes: ["read"] }, "cookie"), SecuredSampleDispatcher, vein.http.AuthLayer(policy) } {
+        with_app(h) { app =>
+            let unauth = app.get("/secret")
+            expect_problem(unauth, 401u16, "unauthenticated")?
+            expect_header(unauth, "www-authenticate", "Bearer")?
+        }?
+    }
+
+    // Matching scheme missing scope -> 403.
+    provide { std.sys.Clock.Test, Harness.Runtime(h), StaticAuth(vein.core.Principal { subject: "alice", scopes: [] }, "bearer"), SecuredSampleDispatcher, vein.http.AuthLayer(policy) } {
+        with_app(h) { app =>
+            expect_problem(app.get("/secret"), 403u16, "forbidden")?
+        }?
+    }
+}

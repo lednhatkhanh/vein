@@ -171,3 +171,24 @@ test "runtime validation rejects invalid bounds and production wildcard CORS" {
         }
     }
 }
+
+test "cors_allow_credentials rejects empty and wildcard origins in all profiles" {
+    let profiles: [str] = ["development", "test", "production"]
+    for i in 0..profiles.len() {
+        provide { std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Env.Test.set("VEIN_ENV", profiles[i])
+            std.sys.Env.Test.set("VEIN_CORS_ALLOW_CREDENTIALS", "true")
+            std.sys.Env.Test.set("VEIN_CORS_ORIGINS", "")
+            let empty_res = try load_runtime_config(LoadOptions { base_dir: "/missing" })
+            assert empty_res.is_err()
+
+            std.sys.Env.Test.set("VEIN_CORS_ORIGINS", "*")
+            let wild_res = try load_runtime_config(LoadOptions { base_dir: "/missing" })
+            assert wild_res.is_err()
+
+            std.sys.Env.Test.set("VEIN_CORS_ORIGINS", "https://app.example.com")
+            let ok_cfg = load_runtime_config(LoadOptions { base_dir: "/missing" })?
+            assert ok_cfg.server.cors_allow_credentials
+        }
+    }
+}

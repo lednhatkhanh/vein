@@ -4,11 +4,17 @@
     "title": "tasks-api",
     "version": "0.1.0"
   },
+  "security": [
+    {
+      "proxy": []
+    }
+  ],
   "paths": {
     "/healthz": {
       "get": {
         "operationId": "health",
         "summary": "Liveness probe",
+        "security": [],
         "responses": {
           "200": {
             "description": "OK",
@@ -74,6 +80,7 @@
       "get": {
         "operationId": "ready",
         "summary": "Readiness probe wired to ServerLifecycle",
+        "security": [],
         "responses": {
           "200": {
             "description": "OK",
@@ -139,6 +146,13 @@
       "get": {
         "operationId": "list_tasks",
         "summary": "List tasks belonging to the authenticated principal",
+        "security": [
+          {
+            "proxy": [
+              "tasks:read"
+            ]
+          }
+        ],
         "parameters": [
           {
             "name": "done",
@@ -170,6 +184,33 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -213,6 +254,13 @@
       "post": {
         "operationId": "create_task",
         "summary": "Create a new task for the authenticated principal",
+        "security": [
+          {
+            "proxy": [
+              "tasks:write"
+            ]
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -243,6 +291,33 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -288,6 +363,13 @@
       "get": {
         "operationId": "get_task",
         "summary": "Fetch a single task by ID",
+        "security": [
+          {
+            "proxy": [
+              "tasks:read"
+            ]
+          }
+        ],
         "parameters": [
           {
             "name": "id",
@@ -318,6 +400,33 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -361,6 +470,13 @@
       "patch": {
         "operationId": "update_task",
         "summary": "Update a task title or completion status",
+        "security": [
+          {
+            "proxy": [
+              "tasks:write"
+            ]
+          }
+        ],
         "parameters": [
           {
             "name": "id",
@@ -409,6 +525,33 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Unprocessable Content",
             "content": {
@@ -444,6 +587,13 @@
       "delete": {
         "operationId": "delete_task",
         "summary": "Delete a task owned by the authenticated principal",
+        "security": [
+          {
+            "proxy": [
+              "tasks:write"
+            ]
+          }
+        ],
         "parameters": [
           {
             "name": "id",
@@ -474,6 +624,33 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -520,6 +697,13 @@
         "operationId": "search_tasks",
         "summary": "Search tasks belonging to the authenticated principal via RFC 10008 QUERY",
         "deprecated": true,
+        "security": [
+          {
+            "proxy": [
+              "tasks:read"
+            ]
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -565,6 +749,33 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -626,6 +837,13 @@
         "operationId": "search_tasks_post_compat",
         "summary": "Search tasks belonging to the authenticated principal via RFC 10008 QUERY",
         "deprecated": true,
+        "security": [
+          {
+            "proxy": [
+              "tasks:read"
+            ]
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -671,6 +889,33 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -731,6 +976,14 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "proxy": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-auth-subject",
+        "description": "Trusted reverse-proxy identity header verified by AuthLayer + ProxyAuth"
+      }
+    },
     "schemas": {
       "FieldViolation": {
         "type": "object",

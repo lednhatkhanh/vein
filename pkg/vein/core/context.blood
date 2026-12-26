@@ -16,7 +16,21 @@ pub fn ProtocolTag.as_str(tag: ProtocolTag) -> str {
 @derive(Eq, Show)
 pub struct Principal {
     pub subject: str
-    pub scopes: Vec<str>
+    pub scopes: Vec<str> = []
+    pub scheme: str = ""
+    pub tenant_id: Option<str> = .None
+}
+
+/// Returns an injective length-prefixed cache scope key for `QueryCache.get_or_compute`.
+/// Format: `"t<len>:<tenant>;s<len>:<subject>"` when `tenant_id` is `.Some(t)` and non-empty,
+/// or `"n;s<len>:<subject>"` otherwise (preventing `:` delimiter collisions across tenants).
+/// Scope-filtered query projections must also append canonicalized scopes to `scope_key`.
+pub fn Principal.cache_scope_key(p: Principal) -> str {
+    let sub_len = p.subject.len()
+    match p.tenant_id {
+        .Some(tid) if !tid.is_empty() => "t${tid.len()}:${tid};s${sub_len}:${p.subject}",
+        _ => "n;s${sub_len}:${p.subject}",
+    }
 }
 
 /// Per-request execution context passed explicitly as `mut ctx: vein.core.Context`.

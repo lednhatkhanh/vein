@@ -27,6 +27,7 @@ pub fn notes_registry() -> vein.core.Registry {
         output_type: "HealthOutput",
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+        security: .Public,
     })
     reg.add_op(vein.core.OpDef {
         name: "ready",
@@ -35,6 +36,7 @@ pub fn notes_registry() -> vein.core.Registry {
         output_type: "HealthOutput",
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
+        security: .Public,
     })
     reg.add_op(vein.core.OpDef {
         name: "list_notes",

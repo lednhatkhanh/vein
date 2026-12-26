@@ -147,6 +147,19 @@ test "vein single-source openapi 3.2, map, and --check drift detection (exit 2)"
         assert rc_map == EXIT_OK
         let map_out = std.sys.Stdio.Capture.stdout_text()?
         assert map_out.contains("QUERY /search (worker) -> search")
+
+        // Verify vein map appends [public] and [auth: ...] after `-> op.name`.
+        let sec_reg = vein.core.Registry.new("sec-cli", "0.1.0")
+        sec_reg.add_type(vein.core.TypeDef.output("Ok", [vein.core.FieldDef.str("ok")]))
+        sec_reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "bearer", kind: .HttpBearer {} })
+        sec_reg.add_op(vein.core.OpDef { name: "health", kind: .Query, output_type: "Ok", http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }), security: .Public })
+        sec_reg.add_op(vein.core.OpDef { name: "search", kind: .Query, output_type: "Ok", http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/search", lane: .Worker }), security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer" }] } })
+        std.sys.write_text("/ws/sec-registry.json", vein.core.describe_json(sec_reg))?
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["map", "--registry-json", "/ws/sec-registry.json"]) == EXIT_OK
+        let sec_map = std.sys.Stdio.Capture.stdout_text()?
+        assert sec_map.contains("GET /healthz (inline) -> health [public]")
+        assert sec_map.contains("QUERY /search (worker) -> search [auth: bearer]")
     }
 }
 

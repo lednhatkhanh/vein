@@ -521,3 +521,51 @@ test "fuzz: sanitize_str and format_jsonl_line produce valid single-line CRI JSO
     let cur = std.json.Cursor.new(std.bytes.of_str(line).view_of())
     assert cur.field("level")?.as_str()? == "info"
 }
+
+test "Redactor scrubs all auth secret keys while preserving session_ref, auth_scheme, and tenant_id" {
+    let new_keys: [str] = [
+        "jwt",
+        "session_token",
+        "password_hash",
+        "signing_key",
+        "hmac_key",
+        "cookie_key",
+        "session_key",
+        "csrf_token",
+        "pepper",
+        "x-vein-proxy-secret",
+        "session_id",
+    ]
+    for i in 0..new_keys.len() {
+        assert is_sensitive_key(new_keys[i], [])
+    }
+    assert !is_sensitive_key("session_ref", [])
+    assert !is_sensitive_key("auth_scheme", [])
+    assert !is_sensitive_key("tenant_id", [])
+
+    let ring = log.Ring.Buffer.new(8u64)
+    provide { std.sys.Clock.Fixed, std.Log.Null, log.Ring(ring), Redactor(RedactConfig {}) } {
+        emit_access(vein.core.Context.new("req_auth", .Http), AccessRecord {
+            protocol: .Http,
+            method: "GET",
+            route: "/me",
+            status: 200u16,
+            duration_ms: 2u64,
+            lane: "worker",
+            principal: "alice",
+            auth_scheme: "bearer",
+            tenant_id: "acme",
+        })
+        std.Log.log(.Info, "vein.auth", "check", [
+            .Str("jwt", "eyJ.secret"),
+            .Str("session_ref", "ref_public_1"),
+        ], .None)
+    }
+    let recs = ring.drain()
+    assert recs.len() == 2u64
+    assert find_field_str(recs[0], "auth_scheme") == .Some("bearer")
+    assert find_field_str(recs[0], "tenant_id") == .Some("acme")
+    assert find_field_str(recs[1], "jwt") == .Some("[REDACTED]")
+    assert find_field_str(recs[1], "session_ref") == .Some("ref_public_1")
+    ring.close()
+}

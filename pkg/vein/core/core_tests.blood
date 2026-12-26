@@ -512,3 +512,132 @@ test "Violations accumulates field errors into a single 422 Unprocessable" {
         _ => assert false,
     }
 }
+
+test "Principal defaults and injective length-prefixed cache_scope_key" {
+    let p_plain = Principal { subject: "alice" }
+    assert p_plain.scopes.len() == 0u64
+    assert p_plain.scheme == ""
+    assert p_plain.tenant_id == .None
+    assert p_plain.cache_scope_key() == "n;s5:alice"
+
+    // Must not collide on ':' inside tenant_id or subject.
+    let p1 = Principal { subject: "a:bob", tenant_id: .Some("org") }
+    let p2 = Principal { subject: "bob", tenant_id: .Some("org:a") }
+    let p3 = Principal { subject: "org:a:bob", tenant_id: .None }
+    let k1 = p1.cache_scope_key()
+    let k2 = p2.cache_scope_key()
+    let k3 = p3.cache_scope_key()
+    assert k1 != k2
+    assert k1 != k3
+    assert k2 != k3
+    assert k1 == "t3:org;s5:a:bob"
+    assert k2 == "t5:org:a;s3:bob"
+    assert k3 == "n;s9:org:a:bob"
+
+    let e_def = unauthenticated()
+    match e_def {
+        .Unauthenticated { www_authenticate, .. } => assert www_authenticate == "",
+        _ => assert false,
+    }
+    let e_chal = unauthenticated("expired", "Bearer error=\"invalid_token\"")
+    match e_chal {
+        .Unauthenticated { message, www_authenticate } => {
+            assert message == "expired"
+            assert www_authenticate == "Bearer error=\"invalid_token\""
+        },
+        _ => assert false,
+    }
+}
+
+test "Registry validates security schemes, probes, empty Require, and decodes pre-security JSON" {
+    let reg = Registry.new("sec-api", "0.1.0")
+    reg.add_type(TypeDef.output("OkOut", [FieldDef.str("ok")]))
+    reg.add_security_scheme(SecuritySchemeDef { name: "bearer", kind: .HttpBearer {}, description: "JWT bearer" })
+    reg.add_security_scheme(SecuritySchemeDef { name: "cookie", kind: .ApiKeyCookie { cookie_name: "sid" } })
+    reg.default_security = [SecurityRequirement { scheme: "bearer" }]
+    reg.add_op(OpDef {
+        name: "health",
+        kind: .Query,
+        output_type: "OkOut",
+        http: .Some(HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+        security: .Public,
+    })
+    reg.add_op(OpDef {
+        name: "ws",
+        kind: .BidiStream,
+        output_type: "OkOut",
+        http: .Some(HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
+        security: .Require { alternatives: [SecurityRequirement { scheme: "bearer", scopes: ["ws:join"] }] },
+    })
+    reg.add_op(OpDef {
+        name: "search",
+        kind: .Query,
+        output_type: "OkOut",
+        http: .Some(HttpBinding { method: "QUERY", path: "/search", lane: .Worker, compat_post_fallback: true }),
+        security: .Inherit,
+    })
+    reg.validate()?
+
+    let oa = openapi_json(reg)
+    assert oa.contains("\"securitySchemes\"")
+    assert oa.contains("\"scheme\": \"bearer\"")
+    assert oa.contains("\"bearerFormat\": \"JWT\"")
+    assert oa.contains("\"name\": \"__Host-sid\"")
+    assert oa.contains("\"WWW-Authenticate\"")
+    // BidiStream must emit exactly one "403" key in its response object (no duplicate key).
+    let ws_pos = oa.find("\"/ws\"")?
+    let search_pos = oa.find("\"/search\"")?
+    let ws_slice = oa[ws_pos..search_pos]
+    assert ws_slice.contains("\"401\"")
+    let first_403 = ws_slice.find("\"403\"")?
+    assert (try ws_slice.find_from("\"403\"", first_403 + 1u64)).is_err()
+    assert oa.contains("\"security\": []")
+
+    // Legacy JSON lacking security_schemes / default_security / security decodes cleanly.
+    let legacy = "{\"service_name\":\"old\",\"version\":\"0.1.0\",\"types\":[],\"ops\":[{\"name\":\"ping\",\"kind\":\"Query\",\"output_type\":\"OkOut\"}]}"
+    let decoded = Registry.from_json(legacy)?
+    assert decoded.security_schemes.len() == 0u64
+    assert decoded.default_security.len() == 0u64
+    assert decoded.ops[0].security == .Inherit
+
+    // Duplicate scheme name.
+    let dup = Registry.new("dup", "0.1.0")
+    dup.add_security_scheme(SecuritySchemeDef { name: "a", kind: .HttpBearer {} })
+    dup.add_security_scheme(SecuritySchemeDef { name: "a", kind: .ApiKeyHeader { header_name: "x-a" } })
+    assert_validate_code(dup, "duplicate_security_scheme")
+
+    // Empty header_name / cookie_name / bare __Host- / quotes or CRLF.
+    let bad_hdr = Registry.new("bh", "0.1.0")
+    bad_hdr.add_security_scheme(SecuritySchemeDef { name: "h", kind: .ApiKeyHeader { header_name: "  " } })
+    assert_validate_code(bad_hdr, "empty_security_header")
+
+    let bad_hdr_q = Registry.new("bhq", "0.1.0")
+    bad_hdr_q.add_security_scheme(SecuritySchemeDef { name: "h", kind: .ApiKeyHeader { header_name: "x-\"bad" } })
+    assert_validate_code(bad_hdr_q, "empty_security_header")
+
+    let bad_cookie = Registry.new("bc", "0.1.0")
+    bad_cookie.add_security_scheme(SecuritySchemeDef { name: "c", kind: .ApiKeyCookie { cookie_name: "__Host-" } })
+    assert_validate_code(bad_cookie, "empty_security_cookie")
+
+    // Unknown scheme ref in default_security.
+    let unk_def = Registry.new("ud", "0.1.0")
+    unk_def.default_security = [SecurityRequirement { scheme: "missing" }]
+    assert_validate_code(unk_def, "unknown_security_scheme")
+
+    // Empty Require alternatives.
+    let empty_req = Registry.new("er", "0.1.0")
+    empty_req.add_type(TypeDef.output("OkOut", [FieldDef.str("ok")]))
+    empty_req.add_op(OpDef { name: "op", kind: .Query, output_type: "OkOut", security: .Require { alternatives: [] } })
+    assert_validate_code(empty_req, "empty_security_alternatives")
+
+    // Probe without explicit .Public.
+    let bad_probe = Registry.new("bp", "0.1.0")
+    bad_probe.add_type(TypeDef.output("OkOut", [FieldDef.str("ok")]))
+    bad_probe.add_op(OpDef {
+        name: "health",
+        kind: .Query,
+        output_type: "OkOut",
+        http: .Some(HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+    })
+    assert_validate_code(bad_probe, "probe_not_public")
+}

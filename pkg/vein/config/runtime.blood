@@ -14,6 +14,7 @@ pub fn server_env_keys() -> Vec<str> {
         "VEIN_PRE_STOP_MS",
         "VEIN_MAX_BODY_BYTES",
         "VEIN_CORS_ORIGINS",
+        "VEIN_CORS_ALLOW_CREDENTIALS",
     ]
 }
 
@@ -90,6 +91,8 @@ pub struct ServerConfig {
     pub max_body_bytes: ByteSize = ByteSize { bytes: 1_048_576u64 }
     @config.Config(key: "server.cors_origins", env: "VEIN_CORS_ORIGINS")
     pub cors_origins: CommaList = CommaList {}
+    @config.Config(key: "server.cors_allow_credentials", env: "VEIN_CORS_ALLOW_CREDENTIALS")
+    pub cors_allow_credentials: bool = false
 }
 
 @derive(config.Config)
@@ -191,6 +194,19 @@ pub fn validate_runtime_config(runtime_config: RuntimeConfig) fails { config.Err
     }
     if runtime_config.query_cache.max_entries == 0u64 {
         push_validation_issue(mut err, "query_cache.max_entries", "must be >= 1")
+    }
+    if runtime_config.server.cors_allow_credentials {
+        if runtime_config.server.cors_origins.items.len() == 0u64 {
+            push_validation_issue(mut err, "server.cors_allow_credentials", "cors_allow_credentials requires explicit non-empty server.cors_origins")
+        } else {
+            for i in 0..runtime_config.server.cors_origins.items.len() {
+                let orig = runtime_config.server.cors_origins.items[i].trim()
+                if orig.is_empty() || orig == "*" {
+                    push_validation_issue(mut err, "server.cors_origins", "wildcard '*' or empty origin is forbidden when cors_allow_credentials is true")
+                    break
+                }
+            }
+        }
     }
     if runtime_config.profile.is_production() {
         for i in 0..runtime_config.server.cors_origins.items.len() {
