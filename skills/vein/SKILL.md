@@ -57,7 +57,7 @@ description: Build, test, inspect, and ship Vein backend services on Blood v0.0.
 | `sender.share()` into `WsHub.join` + `hub.leave_all(info.conn_id)` in `on_ws_close` | leaking linear `WsSender` / `WsHub` / `HttpStream` / `WsConn` handles |
 | `vein.trace.new_prod_tracer_state` / `new_tracer_state` (CSPRNG) | `otel.Tracer.seeded` in production (flagged by `vein doctor`) |
 | `std.SecureMap.with_key(sip_key)` / `std.SipHash.sip_hash` pre-hash | unseeded `std.Map` / raw untrusted keys in `cache.Loading` |
-| `vein.trace.ClientPropagator` / `send_traced` | bare `http.Client` losing `X-Request-Id`/`traceparent` |
+| `vein.trace.ClientPropagator` | bare `http.Client` losing `X-Request-Id`/`traceparent` |
 | `TempDir.new_in("/tmp", "vs")` for Unix socket tests on macOS | long `TMPDIR` paths (> 104-byte `sun_path` limit) |
 
 ## RFC 10008 `QUERY` & Realtime HTTP Defaults

@@ -60,7 +60,7 @@ Sample redacted flat JSONL `AccessRecord` (`<= 14 KiB`, ECMA-48 CSI/OSC/C1/`U+20
 
 ```blood
 // Always use CSPRNG IDs in production (Tracer.seeded is test-only; flagged by vein doctor --strict).
-let tracer_state = vein.trace.new_prod_tracer_state()?
+let tracer_state = vein.trace.new_prod_tracer_state(export_cfg)?
 ```
 
 OTLP export is **explicitly opt-in** (`ADR-024`):

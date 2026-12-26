@@ -214,9 +214,9 @@ Uses pure-Blood **`site/`** (`vein-docs`) built on `md`/`html`/`syntax`/`mermaid
 
 ---
 
-## Phase 4 (Post-`v0.1.0` / `v0.2.0`) — Peer Protocols (`vein.grpc` & Code-First `vein.gql`)
+## Backlog — Future Tracks (`vein.grpc` & Code-First `vein.gql`)
 
-Live execution tracking lives in the [`v0.2.0 — Peer Protocols` Milestone](https://github.com/lednhatkhanh/vein/milestones):
+Live execution tracking lives in the [`Backlog — Future Tracks` Milestone](https://github.com/lednhatkhanh/vein/milestones) (`#2`–`#10`):
 
 ### M4.1 — `vein.grpc` (`pkg/vein/grpc/`)
 

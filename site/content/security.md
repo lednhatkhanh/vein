@@ -7,9 +7,8 @@ Vein terminates **TLS, HTTP/2, HTTP/3, and edge JWT/OIDC/`forward_auth`** extern
 ```blood
 let auth_cfg = vein.http.ProxyAuthConfig.init(vein.http.ProxyAuthConfig {
     tenant_header: "x-auth-tenant",
-    proxy_secret_header: if proxy_secret.is_some() { "x-vein-proxy-secret" } else { "" },
     proxy_secret,
-}, svc.profile, svc.config.bind_exposure())?
+}, svc.bind_exposure())?
 let policy = vein.http.AuthPolicy.from_registry(
     tasks_registry(),
     tasks_routes()?.view_of(),

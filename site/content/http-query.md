@@ -70,7 +70,7 @@ match eff_id {
 On local mutations, bump the pod-local epoch so subsequent queries recompute:
 
 ```blood
-let _ = query_cache.invalidate_route(ROUTE_SEARCH_NOTES)
+query_cache.invalidate_route(ROUTE_SEARCH_NOTES)?
 ```
 
 ## Header & Status Matrix

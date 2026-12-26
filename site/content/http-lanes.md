@@ -54,7 +54,7 @@ pub layer TasksDispatcher(
         match eff_id {
             ROUTE_LIST_TASKS => {
                 let p = vein.http.require_scope(ctx, "tasks:read")?
-                let done_filter = vein.http.query_bool(req, "done")?
+                let done_filter = vein.http.decode_query<ListTasksQuery>(req)?.done
                 let items = TaskStore.list(p.subject, done_filter, ctx.request_id)?
                 http.Response.json<TaskListOutput>(200u16, TaskListOutput { tasks: items })
             },

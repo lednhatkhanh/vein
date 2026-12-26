@@ -109,7 +109,7 @@ http.BoundServer
   2. Optional `pre_stop_ms` propagation wait (2nd signal interrupts).
   3. `BoundServer` drains in-flight HTTP & SSE streams up to `drain_ms`.
   4. Cancel `ServerLifecycle.shutdown_source()`, wake active WebSockets to send RFC 6455 `1001 Going Away` and join `run_ws_supervisor`, close/join `WorkerPool`, and safely unlink Unix `.sock` (`stat.kind == .Other`).
-  5. Run ordered `on_shutdown` flush (`flush_traces_and_logs`: OTLP spans -> `AsyncDrain` logs) and log `shutdown.complete`.
+  5. Run ordered `on_shutdown` flush (Stage 5a bounded `flush_traces_bounded` -> Stage 5b `AsyncDrain` stop/join) and log `shutdown.complete`.
 - **RFC 10008 `QUERY` & single-source OpenAPI `3.2.0` (`ADR-007`, `ADR-008`, `ADR-019`):**
   - Strict no-sniff `Content-Type` (`400`/`415` + RFC 9651 `Accept-Query`), `Accept` (`406`), `Vary: Accept`, weak/list `If-None-Match` (`304`), `Cache-Control: private` default, `scope_key`-isolated SipHash `QueryCache` (`canonicalize_json` depth/trailing-byte/duplicate-key checks), and opt-in `compat_post_fallback` (RFC 9745 `Deprecation: @<epoch>` + `Sunset`). Stateful `QueryHandleStore` (`handles.blood`) was deferred to `v0.2+` in `P3-6` (`ADR-019`) so `v0.1.0` ships zero single-replica-only stateful traps.
   - `vein.core.openapi_json` is the single canonical OpenAPI `3.2.0` exporter (native `paths.<p>.query`, SSE `text/event-stream` `itemSchema`, WS `101`, typed scalar `path_params`/`query_params`, and `routes_from_registry` 1-to-1 parity verification).
@@ -118,7 +118,7 @@ http.BoundServer
 
 ## 5. Observability, Testing & Agent-First CLI
 
-- **Observability (`vein.log`, `vein.trace`):** atomic CRI-safe `<= 14 KiB` JSONL (`std.json.Writer`, RFC 7493 guard) + `PrettyDev`, priority-drop `AsyncSink`/`AsyncDrain`, ECMA-48 CSI/C1/`U+2028`/secret `Redactor` (never logging `QUERY`/SSE/WS bodies), `RequestIdPolicy`, W3C `traceparent`/`tracestate`/allowlisted `baggage`, `ClientPropagator` / `send_traced`, CSPRNG `new_prod_tracer_state()`, `Tracer.Batch`, opt-in `enable_otlp` / `serve_with_otlp()`, and bounded `flush_traces_bounded` (Stage 5a before Stage 5b `AsyncDrain`).
+- **Observability (`vein.log`, `vein.trace`):** atomic CRI-safe `<= 14 KiB` JSONL (`std.json.Writer`, RFC 7493 guard) + `PrettyDev`, priority-drop `AsyncSink`/`AsyncDrain`, ECMA-48 CSI/C1/`U+2028`/secret `Redactor` (never logging `QUERY`/SSE/WS bodies), `RequestIdPolicy`, W3C `traceparent`/`tracestate`/allowlisted `baggage`, `ClientPropagator`, CSPRNG `new_prod_tracer_state()`, `Tracer.Batch`, opt-in `enable_otlp` / `serve_with_otlp()`, and bounded `flush_traces_bounded` (Stage 5a before Stage 5b `AsyncDrain`).
 - **Testing (`vein.test`):** socket-free `Harness` + `Harness.Runtime` + `with_app` (driving both `Inline` and `Worker` lanes via `TestExchange`) + loopback TCP/`/tmp` Unix SSE & WS clients (`open_sse_*`, `connect_ws_*`, `expect_sse_event`, `expect_ws_*`, plus `M3.4` `with_live_tcp`/`with_live_unix` and typed `expect_json<T>`).
 - **Agent-first CLI (`vein-cli`, `ADR-012`, `ADR-019`):** non-interactive `cli.Spec` + `checked_opt` fail-closed parsing + `std.json.Writer` envelopes (`schema_version: 1`, exit codes `0`/`1`/`2`/`3`). `M3.4` removed the dead `vein db` stub, single-sourced `vein new` templates with `schema.blood` + `ServiceRuntime`, and tuned `vein doctor --strict` for zero heuristic false positives.
 

@@ -11,4 +11,4 @@ Included reference configs:
 
 ### Local Development Note
 
-Vein reads configuration directly from environment variables (`std.sys.Env`) and does not load `.env` files implicitly. For local development, export variables from your shell or use a tool like `direnv` (e.g., `set -a; source .env; set +a`).
+`vein.config.load_runtime_config()` loads `.env`, `.env.<profile>`, `.env.local`, and `.env.<profile>.local` by default (`load_dotenv: true`; `.local` skipped in `Profile.Test`). `vein.config.env_secret(name)` reads `std.sys.Env` directly and bypasses `.env`/TOML — export secrets via your shell, secret manager, or `direnv` (e.g., `export JWT_SIGNING_KEY=...`).

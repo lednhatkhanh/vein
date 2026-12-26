@@ -1,4 +1,4 @@
-`vein.config` (`pkg/vein/config/`, `caps: [Env, Fs]`) layers profile TOML and environment variables directly over Blood's `pkg/config`. Vein does not load `.env` files implicitly — export vars in your shell or via `direnv` for local development.
+`vein.config` (`pkg/vein/config/`, `caps: [Env, Fs]`) layers profile TOML, `.env` files (`load_dotenv: true` by default; `.local` skipped in `Profile.Test`), and environment variables directly over Blood's `pkg/config`. For secrets, `vein.config.env_secret(name)` reads `std.sys.Env` directly (bypassing `.env`/TOML) — export secrets from your shell, secret manager, or `direnv`.
 
 ## Environment Variable Example
 
