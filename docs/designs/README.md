@@ -28,3 +28,4 @@ Name files `docs/designs/<slug>.md` (lowercase kebab-case, e.g. `vein-grpc.md`).
 |---|---|---|---|
 | [site-docs-polish.md](./site-docs-polish.md) | `Accepted` | `v0.1.1 — Docs Polish & Post-Launch` | `#1` |
 | [sql-baseline.md](./sql-baseline.md) | `Implemented` | `Backlog — Future Tracks` | `#10` |
+| [vein-auth.md](./vein-auth.md) | `Accepted` | `v0.1.1 — Docs Polish & Post-Launch` | `#17`, `#18`, `#19` |
