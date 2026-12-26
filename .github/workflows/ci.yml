@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    name: Check & Test (linux-x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Blood toolchain
+        uses: ./.github/actions/setup-blood
+
+      - name: Run full finish gate
+        run: ./scripts/check.sh
+
+  security:
+    name: Security (ASan / UBSan / Fuzz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Blood toolchain
+        uses: ./.github/actions/setup-blood
+
+      - name: Run security suite
+        run: ./scripts/security-check.sh

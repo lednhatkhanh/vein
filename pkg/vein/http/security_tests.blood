@@ -146,6 +146,17 @@ priv fn sec_ws_upgrade_req(path: str, headers: str) -> str {
     "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n$headers\r\n"
 }
 
+priv fn sec_wait_ws_eof(fd: std.os.Fd) needs { std.sys.Net } {
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        scratch.clear()
+        match try std.sys.Net.recv_upto(fd, mut scratch, 1024u64) {
+            .Ok(0u64) | .Err(_) => return,
+            .Ok(_) => (),
+        }
+    }
+}
+
 priv fn sec_recv_ws_close_code(fd: std.os.Fd) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
     let total: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
@@ -477,6 +488,7 @@ test "security: live TCP ProxyAuth spoofing on SSE/WS, CSWSH origins, frame abus
             assert r_unmask.starts_with("HTTP/1.1 101")
             std.sys.Net.send(fd_unmask, [0x81u8, 0x02u8, 'h', 'i'])?
             assert sec_recv_ws_close_code(fd_unmask)? == http.WS_CLOSE_PROTOCOL_ERROR
+            sec_wait_ws_eof(fd_unmask)
 
             // 5. Oversized frame (> 64 bytes) -> 1009.
             let (fd_big, r_big) = sec_open_ws_raw(p, "/priv/ws", ok_hdrs)?
@@ -488,6 +500,7 @@ test "security: live TCP ProxyAuth spoofing on SSE/WS, CSWSH origins, frame abus
             let big_frame = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, big_payload.view_of(), .Some(mask))
             std.sys.Net.send(fd_big, big_frame.view_of())?
             assert sec_recv_ws_close_code(fd_big)? == http.WS_CLOSE_MESSAGE_TOO_BIG
+            sec_wait_ws_eof(fd_big)
 
             // 6. Invalid UTF-8 text frame -> 1007.
             let (fd_utf8, r_utf8) = sec_open_ws_raw(p, "/priv/ws", ok_hdrs)?
@@ -496,6 +509,7 @@ test "security: live TCP ProxyAuth spoofing on SSE/WS, CSWSH origins, frame abus
             let bad_utf8 = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, [0xffu8, 0xfeu8], .Some(mask))
             std.sys.Net.send(fd_utf8, bad_utf8.view_of())?
             assert sec_recv_ws_close_code(fd_utf8)? == http.WS_CLOSE_INVALID_PAYLOAD
+            sec_wait_ws_eof(fd_utf8)
 
             // 7. Connection cap (max_ws_connections: 1): 2nd concurrent gets 503 + Retry-After;
             //    after 1st closes, 3rd succeeds.

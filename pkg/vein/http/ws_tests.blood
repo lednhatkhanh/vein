@@ -159,6 +159,17 @@ priv fn recv_one_ws_frame(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> http.WsFram
     }
 }
 
+priv fn wait_ws_eof(fd: std.os.Fd) needs { std.sys.Net } {
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        scratch.clear()
+        match try std.sys.Net.recv_upto(fd, mut scratch, 1024u64) {
+            .Ok(0u64) | .Err(_) => return,
+            .Ok(_) => (),
+        }
+    }
+}
+
 priv fn frame_close_code(frame: http.WsFrame) -> u16 {
     if frame.opcode == http.WS_OPCODE_CLOSE && frame.payload.len() >= 2u64 {
         (frame.payload[0].to_u16() << 8) | frame.payload[1].to_u16()
@@ -248,7 +259,7 @@ test "WebSocket route compile guards and worker-lane 501 rejection" {
     }
 }
 
-priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Signals.TestControl } fails { std.sys.IoError } {
+priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Poll, std.sys.Signals.TestControl } fails { std.sys.IoError } {
     let mask: [u8; 4] = [0x37u8, 0xfau8, 0x21u8, 0x3du8]
 
     // 1. Handshake rejections: missing Origin (403), bad Origin (403), wrong version (426), bad key (400).
@@ -308,6 +319,15 @@ priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Sig
     assert r_503.contains("Retry-After:")
 
     // 5. Broadcast (text & binary) reaches both clients.
+    //    Wait deterministically (via Poll, zero sleep) for fd2's spawned session
+    //    task to enter on_ws_open and join room1 before asserting and broadcasting.
+    let join_poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut join_poller) }
+    let join_evs: Vec<std.sys.PollEvent> = []
+    for _ in 0..100 {
+        if hub.member_count("room1") == 2u64 { break }
+        let _ = try std.sys.Poll.wait(mut join_poller, mut join_evs, .Some(5_000_000u64))
+    }
     assert hub.member_count("room1") == 2u64
     let bcast = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("bcast:hi").view_of(), .Some(mask))
     std.sys.Net.send(fd1, bcast.view_of())?
@@ -329,6 +349,7 @@ priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Sig
     std.sys.Net.send(fd2, unmasked.view_of())?
     let c_1002 = recv_one_ws_frame(fd2, mut tail2)?
     assert frame_close_code(c_1002) == http.WS_CLOSE_PROTOCOL_ERROR
+    wait_ws_eof(fd2)
 
     // 7. Reconnect after permit release: test unfragmented & fragmented invalid UTF-8 -> 1007.
     let (fd3, tail3, head3) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
@@ -339,27 +360,33 @@ priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Sig
     std.sys.Net.send(fd3, f_bad_u8.view_of())?
     let c_1007 = recv_one_ws_frame(fd3, mut tail3)?
     assert frame_close_code(c_1007) == http.WS_CLOSE_INVALID_PAYLOAD
+    wait_ws_eof(fd3)
 
-    let (fd3b, tail3b, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    let (fd3b, tail3b, head3b) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
     defer std.sys.Net.close_quiet(move fd3b)
+    assert head3b.starts_with("HTTP/1.1 101")
     let fb1 = http.ws_encode_frame(false, http.WS_OPCODE_TEXT, [0xc3u8], .Some(mask))
     let fb2 = http.ws_encode_frame(true, http.WS_OPCODE_CONTINUATION, [0x28u8], .Some(mask))
     std.sys.Net.send(fd3b, fb1.view_of())?
     std.sys.Net.send(fd3b, fb2.view_of())?
     let c_1007b = recv_one_ws_frame(fd3b, mut tail3b)?
     assert frame_close_code(c_1007b) == http.WS_CLOSE_INVALID_PAYLOAD
+    wait_ws_eof(fd3b)
 
     // 8. Reconnect: test oversized single frame (> 128) and oversized fragmented message (> 160) -> 1009.
-    let (fd4, tail4, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    let (fd4, tail4, head4) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
     defer std.sys.Net.close_quiet(move fd4)
+    assert head4.starts_with("HTTP/1.1 101")
     let big_bytes: Vec<u8> = Vec.filled<u8>(200u64, 0x61u8)
     let f_big = http.ws_encode_frame(true, http.WS_OPCODE_BINARY, big_bytes.view_of(), .Some(mask))
     std.sys.Net.send(fd4, f_big.view_of())?
     let c_1009 = recv_one_ws_frame(fd4, mut tail4)?
     assert frame_close_code(c_1009) == http.WS_CLOSE_MESSAGE_TOO_BIG
+    wait_ws_eof(fd4)
 
-    let (fd4b, tail4b, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    let (fd4b, tail4b, head4b) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
     defer std.sys.Net.close_quiet(move fd4b)
+    assert head4b.starts_with("HTTP/1.1 101")
     let chunk90: Vec<u8> = Vec.filled<u8>(90u64, 0x62u8)
     let fo1 = http.ws_encode_frame(false, http.WS_OPCODE_BINARY, chunk90.view_of(), .Some(mask))
     let fo2 = http.ws_encode_frame(true, http.WS_OPCODE_CONTINUATION, chunk90.view_of(), .Some(mask))
@@ -367,18 +394,22 @@ priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Sig
     std.sys.Net.send(fd4b, fo2.view_of())?
     let c_1009b = recv_one_ws_frame(fd4b, mut tail4b)?
     assert frame_close_code(c_1009b) == http.WS_CLOSE_MESSAGE_TOO_BIG
+    wait_ws_eof(fd4b)
 
     // 8b. Server-initiated close via WsSender.close.
-    let (fd4c, tail4c, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    let (fd4c, tail4c, head4c) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
     defer std.sys.Net.close_quiet(move fd4c)
+    assert head4c.starts_with("HTTP/1.1 101")
     let f_bye = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("bye").view_of(), .Some(mask))
     std.sys.Net.send(fd4c, f_bye.view_of())?
     let c_bye = recv_one_ws_frame(fd4c, mut tail4c)?
     assert frame_close_code(c_bye) == http.WS_CLOSE_NORMAL
+    wait_ws_eof(fd4c)
 
     // 9. Idle timeout route closes cleanly with 1001.
-    let (fd5, tail5, _) = ws_upgrade_raw(p, "/ws/idle", "https://app.example", [])?
+    let (fd5, tail5, head5) = ws_upgrade_raw(p, "/ws/idle", "https://app.example", [])?
     defer std.sys.Net.close_quiet(move fd5)
+    assert head5.starts_with("HTTP/1.1 101")
     let c_idle = recv_one_ws_frame(fd5, mut tail5)?
     assert frame_close_code(c_idle) == http.WS_CLOSE_GOING_AWAY
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Benchmarks
+    url: https://lednhatkhanh.github.io/vein/
+    about: Browse the Vein docs site, quick start, and cross-framework benchmarks.
+  - name: Security Policy
+    url: https://github.com/lednhatkhanh/vein/blob/main/SECURITY.md
+    about: Report security vulnerabilities responsibly instead of opening a public issue.

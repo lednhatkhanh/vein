@@ -16,12 +16,15 @@ Vein is an **agent-first, human-ergonomic** backend framework on Blood `v0.0.23`
 
 Consult these sources before designing or changing APIs, architecture, or behavior:
 
-- [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) — **Official roadmap & execution tracker** (check `## Current Status` first; never create shadow `TODO.md` files).
-- [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
-- [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-020`).
-- [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) & [README.md](file:///Users/klausle/workspace/vein/README.md) — Architecture reference, package `caps` table, and CLI index.
-- [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](file:///Users/klausle/workspace/vein/.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
-- [docs/spike-notes.md](file:///Users/klausle/workspace/vein/docs/spike-notes.md) — Empirical Blood `v0.0.23` mechanics & pitfalls.
+- **GitHub Issues & Milestones (`lednhatkhanh/vein`)** — **Live post-`v0.1.0` task tracker** (`gh issue list`, `gh issue view <n>`, PRs with `Closes #<n>`).
+- [ROADMAP.md](./ROADMAP.md) — **Strategic roadmap & milestone index** linking to GitHub Milestones & Issues (never create shadow `TODO.md` files).
+- [docs/designs/README.md](./docs/designs/README.md) — EGM-reviewed design specs (`docs/designs/<slug>.md`).
+- [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
+- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-020`).
+- [PLAN.md](./PLAN.md) & [README.md](./README.md) — Architecture reference, package `caps` table, and CLI index.
+- [.agents/workflow.md](./.agents/workflow.md), [.agents/skills/vein-workflow/SKILL.md](./.agents/skills/vein-workflow/SKILL.md) & [.agents/agents/vein-reviewer.md](./.agents/agents/vein-reviewer.md) — Repo workflow config, EGM + GitHub PR runbook & fresh-context Goldfish diff reviewer.
+- [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
+- [docs/spike-notes.md](./docs/spike-notes.md) — Empirical Blood `v0.0.23` mechanics & pitfalls.
 
 ## Security Boundary
 
@@ -39,9 +42,13 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, E
    - `./scripts/fmt-check.sh [--fix]` (enforces LF, 4-space indent, no trailing whitespace, single EOF newline, no `/* */` comments, and duplicate-key-free JSON)
 4. **Regenerate artifacts** — after editing `examples/*/schema.blood` or `cmd/vein-cli/`:
    - `./scripts/regen.sh`
-5. **Finish gate (mandatory before completing any task)**:
+5. **Finish gate (mandatory before completing any task or opening a PR)**:
    - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api`, `realtime-chat`, `tasks-api` & `vein-docs` + `--export-static` smoke check, runs `vein doctor --strict`, and verifies zero OpenAPI/registry/Caddyfile drift)
    - `./scripts/security-check.sh` (runs `--asan`, `--ubsan`, and VM `--fuzz` on `pkg/vein/http` and `pkg/vein/log`)
+6. **PR-only delivery & review (`main` is protected)**:
+   - Always work on a branch (`feat/`, `fix/`, `refactor/`, `docs/`, `chore/`, `release/`) and open a PR with `Closes #<n>`. Never push directly to `main` or run `gh pr merge --admin` (blocked by `.agents/hooks/guard-git-main.py` and GitHub Rulesets).
+   - Run the read-only `vein-reviewer` subagent (`.agents/agents/vein-reviewer.md`) on `git diff main...HEAD` before requesting `@lednhatkhanh` review & merge.
+   - Releases are cut by merging a release-prep PR (`cmd/vein-cli/main.blood`, `cli_tests.blood`, `CHANGELOG.md`) and pushing annotated tag `vX.Y.Z` (triggers `.github/workflows/release.yml`).
 
 ## Code & Style Rules
 
@@ -51,7 +58,7 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, E
 - **Linear teardown**: release every linear/shared handle (`Harness`, `QueryCache`, `MemoryCollector`, `RealtimeHandle`, `LifecycleHandle`, `WsSender`, `WsHub`, `AsyncWriter`/`AsyncDrain`, `Shared<Mutex<T>>`, `SharedBatchProcessor`, `log.Ring.Buffer`, `WorkerPool`, `BoundServer`, `HttpStream`, `WsConn`, `TempDir`) via `defer` or `errdefer` (`Shared.release_mutex_with` when mutex-wrapped).
 - **Untrusted keys**: use `std.SecureMap.with_key` or `std.SipHash.sip_hash` pre-hash (never unseeded `std.Map`).
 - **Workspace grants**: list each transitive dependency package once in `workspace.blood` `grants`.
-- **Blood `v0.0.23` pitfalls**: see [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) and `blood guide traps`.
+- **Blood `v0.0.23` pitfalls**: see [skills/vein/SKILL.md](./skills/vein/SKILL.md) and `blood guide traps`.
 
 ## Generated Files (Do Not Hand-Edit)
 
@@ -74,6 +81,6 @@ A `PreToolUse` hook denies direct edits to these files. Change their sources and
 ## Docs Sync
 
 When changing public APIs, CLI flags, architecture, or roadmap items:
-- Update [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) (`## Current Status`, Milestone Summary, and checkboxes — mark `[x]` **only** after `./scripts/check.sh` passes).
-- Update [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) for any new/superseded architectural decision (`docs/PHILOSOPHY.md` if principles change).
-- Update [README.md](file:///Users/klausle/workspace/vein/README.md) (packages/CLI), [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) (architecture/risks), and [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) (`<= 250` lines).
+- Update the linked GitHub Issue/PR (`Closes #<n>`); keep [ROADMAP.md](./ROADMAP.md) aligned at the milestone level (no duplicate live checkboxes).
+- Update [docs/DECISIONS.md](./docs/DECISIONS.md) for any new/superseded architectural decision (`docs/PHILOSOPHY.md` if principles change).
+- Update [README.md](./README.md) (packages/CLI), [PLAN.md](./PLAN.md) (architecture/risks), and [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines).

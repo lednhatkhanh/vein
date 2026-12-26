@@ -1,20 +1,20 @@
 # Vein Official Roadmap & Execution Tracker
 
-> **Single Official Tracker:** Authoritative roadmap, status dashboard, and task checklist for Vein. Do not create shadow `TODO.md` files.
+> **Strategic Roadmap & Milestone Index:** Authoritative high-level roadmap and completed `v0.1.0` archive. **Post-`v0.1.0` live task tracking lives in [GitHub Issues](https://github.com/lednhatkhanh/vein/issues) and [Milestones](https://github.com/lednhatkhanh/vein/milestones)** (see [.agents/workflow.md](./.agents/workflow.md)). Do not create shadow `TODO.md` files.
 >
-> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-020`), [AGENTS.md](./AGENTS.md) (rules & work-loop).
+> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-020`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
 
 ## Current Status
 
 | Field | Value |
 |---|---|
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
-| **Target Release** | **`v0.1.0`** — agent-first HTTP + `QUERY` + SSE/WS + Official Docs Site release at end of Phase 3 (`M3.1`–`M3.6`, `ADR-018`–`ADR-020`); Phase 4 & `marrow.*` / Redis are post-`v0.1.0` (`v0.2+`) |
-| **Last Completed Milestone** | **`M3.5` + `M3.6` `P3-14`–`P3-15`** (`v0.1.0` Released — live docs & benchmarks site at https://lednhatkhanh.github.io/vein/) |
-| **Next Milestone** | **Post-`v0.1.0` `M3.6` `P3-16`** (`pkg/syntax`, `pkg/mermaid`, `pkg/fuzzy`, interactive playground) -> **Phase 4 (`vein.grpc` / `vein.gql`)** |
-| **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — passing (`0` lint findings, `0` dead defs, `79/79` tests, `--asan` `76/76`, `--ubsan` `76/76`, `--fuzz 100` `3/3`, `doctor --strict` ok, `0` drift) |
+| **Latest Release** | **`v0.1.0`** — published ([GitHub Release](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
+| **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `Backlog — Future Tracks`) |
+| **Next Milestone** | **`v0.1.1 — Docs Polish & Post-Launch`** ([`#1`](https://github.com/lednhatkhanh/vein/issues/1)), then **`v0.2.0 — Peer Protocols`** ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)) |
+| **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — enforced in GitHub Actions CI on every PR to `main` |
 
-**Tracker Rules:** `[ ]` pending · `[~]` in progress · `[x]` done (**only** after `./scripts/check.sh` passes). Every item uses a stable `P<phase>-<n>` ID. Update `## Current Status`, the `Milestone Summary` table, and the task checkbox whenever starting, adding, scoping, or finishing work. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
+**Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
 
 ---
 
@@ -56,10 +56,10 @@ flowchart LR
 | **Phase 3** | **M3.3** | **Done** | `1/1` | `vein.test` loopback SSE/WS helpers, proxy blueprints & `examples/realtime-chat` slice | M3.2 | Loopback TCP + Unix SSE/WS tests, proxy configs & `doctor --strict` pass (`63/63` tests) |
 | **Phase 3** | **M3.4** | **Done** | `4/4` | **Agent-first ergonomics & simplification (`ADR-018`, `ADR-019`):** pruned `v0.2+` dead seams/duplicates, OpenAPI `{param}` & `RouteSpec.from_op`, zero-closure `ServiceRuntime` (`.env`/`AsyncDrain`/OTLP), all-4-hook `ProxyAuth`, typed handler/test helpers & standalone `.Git` packaging | M3.3 | `67/67` tests, `0` dead, `.env`/`AsyncDrain`/OTLP e2e, all-hook auth/helper tests, zero-FP `doctor` & out-of-repo `vein new` pass |
 | **Phase 3** | **M3.5** | **Done** | `4/4` | **`v0.1.0` Release Gate (`ADR-018`, `ADR-019`):** adversarial security suite, right-sized 2×3 benchmarks (Go `net/http` + Rust Axum), authenticated `pkg/sql` CRUD example (`tasks-api`) & release hygiene | M3.4 | Security/ASan/UBSan/fuzz suite, reproducible 2×3 benchmarks (`docs/benchmarks.md`), all 3 examples, `LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`--version`, out-of-repo `vein new` & `./scripts/check.sh` pass |
-| **Phase 3** | **M3.6** | **In Progress** | `2/3` | Official Vein + htmx docs & benchmarks site (`site/`), `--export-static --base-path`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-020`) | M3.5 | `P3-14`–`P3-15` live on GitHub Pages (`P3-16` syntax/mermaid/fuzzy/playground next) |
-| **Phase 4** | **M4.1** | Post-`v0.1.0` | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | M3.6 | `vein gen proto --check` + dual HTTP/gRPC trace-chain pass |
-| **Phase 4** | **M4.2** | Post-`v0.1.0` | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws` (over Phase 3 SSE/WS), `std.meta` | M3.6 | `vein gen sdl --check` + N+1/span/subscription tests pass |
-| **Later** | **SQL / Redis** | Post-`v0.1.0` | — | Separate `marrow.*` SQL plan (`schema`, `query`, `migrate`, `test`) + optional Redis store | M3.6 | Separate roadmap & plan (`pkg/sql` bridge & example in `v0.1.0`) |
+| **Phase 3** | **M3.6** | **Shipped (`v0.1.0`); Polish in `v0.1.1`** | `2/3` | Official Vein + htmx docs & benchmarks site (`site/`), `--export-static --base-path`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` polish tracked in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
+| **Phase 4** | **M4.1** | Tracked (`v0.2.0`) | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | M3.6 | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`needs-spec`) |
+| **Phase 4** | **M4.2** | Tracked (`v0.2.0`) | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws` (over Phase 3 SSE/WS), `std.meta` | M3.6 | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`needs-spec` / `blocked`) |
+| **Later** | **SQL / Redis** | Backlog | — | Separate `marrow.*` SQL plan (`schema`, `query`, `migrate`, `test`) + optional Redis store | M3.6 | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (separate roadmap & plan) |
 
 ---
 
@@ -197,43 +197,44 @@ flowchart LR
   - **Scope:** Add `LICENSE` and `CHANGELOG.md`, verify `vein --version` (`cli.with_version`) in `cli_tests.blood`, and finalize `README.md` (`v0.1.0` scope, Blood `0.0.23` pin, security boundary, benchmark summary linking `docs/benchmarks.md`, examples index, and `v0.2+` roadmap).
   - **Done when:** `vein --version` tests pass, docs are synced, and the full `v0.1.0` release exit gate passes cleanly.
 
-**M3.6 — Official Vein + htmx Documentation Site & Agent Reference (`ADR-020`, `In Progress` — gates `v0.1.0` tag)**
+**M3.6 — Official Vein + htmx Documentation Site & Agent Reference (`ADR-020`, `v0.1.0` shipped; polish in `v0.1.1`)**
 
-Holding the `v0.1.0` tag and push until full documentation (`P3-15`–`P3-16`) completes. Uses pure-Blood **`site/`** (`vein-docs`) built on Vein + htmx + Blood `md`/`html` (zero `md`/`html` deps in `pkg/vein/*`).
+Uses pure-Blood **`site/`** (`vein-docs`) built on Vein + htmx + Blood `md`/`html` (zero `md`/`html` deps in `pkg/vein/*`).
 
 - [x] **`P3-14` — Settle `ADR-020` (Option A: Vein + htmx + `--export-static` + `/llms.txt`) & scaffold `site/` skeleton**
   - **Deps:** `P3-13` · **Targets:** `docs/DECISIONS.md`, `site/{package,pages,app,main,site_tests}.blood`, `site/content/index.md`, `site/static/site.css`, `workspace.blood`, `scripts/check.sh`
   - **Done when:** `ADR-020` recorded, `site/` builds & passes `vein-docs` HTML/htmx/`Accept: text/markdown`/`/llms.txt`/static/XSS/`--export-static` tests, and `./scripts/check.sh` passes (`0` lint, `0` dead defs).
 - [x] **`P3-15` — Full documentation content, benchmarks page, dual-theme Stitch design, README redesign, GitHub Pages & machine-readable bundle (`/llms.txt`, `/llms-full.txt`)**
   - Dual-theme Obsidian Ink & Archival Paper docs + `/benchmarks` site (17 Markdown docs, 18 exported HTML pages, 6 SVG logos, 10 dithered PNG illustrations, `⌘K` search, `--base-path`, `404.html`, `.nojekyll`, TOC anchors), `/llms.txt`, `/llms-full.txt`, raw `.md` mirrors, redesigned `README.md`, and `.github/workflows/pages.yml` deployed to GitHub Pages.
-- [ ] **`P3-16` — Docs polish, `pkg/syntax` highlighting, `pkg/mermaid` SVGs, `pkg/fuzzy` instant htmx search, playground & deployment**
-  - Add syntax highlighting, server-rendered Mermaid SVGs, instant fuzzy search fragments, interactive RFC 10008 `QUERY` / SSE playground, mobile/dark polish, and deployment pipeline.
+- **`P3-16`** — Docs polish (`pkg/syntax` highlighting, `pkg/mermaid` SVGs, `pkg/fuzzy` instant htmx search, playground & mobile polish) -> tracked in **GitHub Issue [`#1`](https://github.com/lednhatkhanh/vein/issues/1)** (`v0.1.1 — Docs Polish & Post-Launch`).
 
-**Phase 3 / `v0.1.0` Release Exit Gate:** Loopback TCP + `/tmp` Unix SSE/WS tests, adversarial security suite + sanitizer checks, reproducible 2×3 benchmarks (`docs/benchmarks.md`), all `examples/` passing with OpenAPI `3.2.0` `--check`, out-of-repo `vein new` smoke test, `LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`vein --version`, `M3.6` docs site (`vein-docs` + `--export-static` + `/llms.txt`), and `./scripts/check.sh` pass -> tag **`v0.1.0`**.
+**`v0.1.0` Release Status:** Tagged and published at [`v0.1.0`](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0).
 
 ---
 
-## Phase 4 (Post-`v0.1.0` / `v0.2+`) — Peer Protocols (`vein.grpc` & Code-First `vein.gql`)
+## Phase 4 (Post-`v0.1.0` / `v0.2.0`) — Peer Protocols (`vein.grpc` & Code-First `vein.gql`)
+
+Live execution tracking lives in the [`v0.2.0 — Peer Protocols` Milestone](https://github.com/lednhatkhanh/vein/milestones):
 
 ### M4.1 — `vein.grpc` (`pkg/vein/grpc/`)
 
-- [ ] **`P4-1`** Proto3 generator (`vein gen proto --check`) & exhaustive 13-variant `vein.core.Error` -> gRPC canonical status mapping.
-- [ ] **`P4-2`** `pkg/grpc` server adapter (`grpc.serve_reactor`/`serve_unary_reactor`, `grpc.EnvelopeLimits`) & `grpc.Metadata` W3C/`x-request-id` trace propagation.
-- [ ] **`P4-3`** Dual HTTP + gRPC example preserving one `request_id` + `trace_id` across transports.
+- **`P4-1`** Proto3 generator (`vein gen proto --check`) & 13-variant `Error` -> gRPC status mapping — [`#2`](https://github.com/lednhatkhanh/vein/issues/2)
+- **`P4-2`** `pkg/grpc` server adapter & `grpc.Metadata` W3C/`x-request-id` trace propagation — [`#3`](https://github.com/lednhatkhanh/vein/issues/3)
+- **`P4-3`** Dual HTTP + gRPC example preserving one `request_id` + `trace_id` — [`#4`](https://github.com/lednhatkhanh/vein/issues/4)
 
 ### M4.2 — Code-First `vein.gql` (`pkg/vein/gql/`)
 
-- [ ] **`P4-4`** Introduce GraphQL-specific `SchemaIR` extensions (`ArgDef`, `SelectionMask`, `Error.path`), deterministic SDL export (`vein gen sdl --check`), and `max_depth`/`max_cost` budgets.
-- [ ] **`P4-5`** Static per-type enum dispatchers (`GqlTypeId`/`GqlFieldId`, `SecureMap` field tables) & partial field error handling.
-- [ ] **`P4-6`** Closure-free, effect-clean `BatchFetcher<K: Eq + std.SipHash, V>` DataLoaders with child spans.
-- [ ] **`P4-7`** Subscriptions (`graphql-sse` first, opt-in `graphql-ws`) layered over `vein.http`'s Phase 3 SSE/WS engine.
-- [ ] **`P4-8`** Direct `std.meta` `@derive` migration once upstream Blood stabilizes (deleting manual `SchemaIR` boilerplate with zero shims).
+- **`P4-4`** GraphQL `SchemaIR` extensions, deterministic SDL export (`vein gen sdl --check`) & depth/cost budgets — [`#5`](https://github.com/lednhatkhanh/vein/issues/5)
+- **`P4-5`** Static per-type enum dispatchers & partial field errors — [`#6`](https://github.com/lednhatkhanh/vein/issues/6)
+- **`P4-6`** Closure-free `BatchFetcher` DataLoaders with child spans — [`#7`](https://github.com/lednhatkhanh/vein/issues/7)
+- **`P4-7`** Subscriptions (`graphql-sse` first, opt-in `graphql-ws`) over `vein.http` realtime engine — [`#8`](https://github.com/lednhatkhanh/vein/issues/8)
+- **`P4-8`** Direct `std.meta` `@derive` migration once upstream Blood stabilizes — [`#9`](https://github.com/lednhatkhanh/vein/issues/9)
 
 ---
 
 ## Post-`v0.1.0` Deferred Track — Standalone SQL Stack (`marrow.*`) & Redis
 
-Out of scope for `v0.1.0` until designed separately (`marrow.{schema,query,migrate,driver,sqlite,pg,test}` + `marrow-cli`, plus optional Redis backing for distributed rate limiting / multi-replica `QUERY` handles). In `v0.1.0`, SQL apps wire Blood's non-`(early)` `pkg/sql` as an ordinary `shareable service` (`P3-12`, zero SQL/Redis deps inside `vein.*`).
+Tracked in [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`). Out of scope for `v0.1.0` until designed separately (`marrow.{schema,query,migrate,driver,sqlite,pg,test}` + `marrow-cli`, plus optional Redis backing for distributed rate limiting / multi-replica `QUERY` handles). In `v0.1.0`, SQL apps wire Blood's non-`(early)` `pkg/sql` as an ordinary `shareable service` (`P3-12`, zero SQL/Redis deps inside `vein.*`).
 
 ---
 
