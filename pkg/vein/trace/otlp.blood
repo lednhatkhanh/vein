@@ -1,8 +1,8 @@
 namespace vein.trace
 
 /// Production OTLP trace export configuration (cloud-agnostic; K8s metadata flows via `OTEL_RESOURCE_ATTRIBUTES`).
+@derive(Copy)
 pub struct ExportConfig {
-    pub service_name: str = "vein-service"
     pub sample_ratio: f64 = 1.0
 }
 
@@ -38,10 +38,26 @@ pub fn build_resource_from_env(fallback_service_name: str) -> otel.Resource need
     res
 }
 
+priv fn is_grpc_protocol_env(val: Option<str>) -> bool {
+    match val {
+        .Some(raw) => std.text.eq_ignore_ascii_case(raw.trim(), "grpc"),
+        .None => false,
+    }
+}
+
 /// Reads `OTEL_EXPORTER_OTLP_*` settings via `otel.OtlpHttpConfig.from_env()`,
-/// defaulting compression to `.Gzip` when neither compression env var is explicitly set.
+/// rejecting `grpc` protocol/endpoints and defaulting compression to `.Gzip`
+/// when neither compression env var is explicitly set.
 pub fn build_otlp_config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error } {
+    if is_grpc_protocol_env(std.sys.Env.var("OTEL_EXPORTER_OTLP_PROTOCOL"))
+        || is_grpc_protocol_env(std.sys.Env.var("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")) {
+        fail otel.Error.InvalidConfig { detail: "OTLP gRPC protocol is not supported; use http/protobuf or http/json" }
+    }
     let cfg = otel.OtlpHttpConfig.from_env()?
+    if (cfg.endpoint.len() >= 7u64 && std.text.eq_ignore_ascii_case(cfg.endpoint[0..7u64], "grpc://"))
+        || (cfg.endpoint.len() >= 8u64 && std.text.eq_ignore_ascii_case(cfg.endpoint[0..8u64], "grpcs://")) {
+        fail otel.Error.InvalidConfig { detail: "OTLP grpc:// and grpcs:// endpoints are not supported; use http:// or https://" }
+    }
     let has_trace_comp = match std.sys.Env.var("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION") {
         .Some(v) => !v.trim().is_empty(),
         .None => false,
@@ -69,13 +85,18 @@ pub fn dropped_spans_total(processor: otel.SharedBatchProcessor) -> u64 {
     processor.stats().dropped
 }
 
-/// Production `Tracer` layer backed by `otel.SharedBatchProcessor` that drops healthy
-/// `SpanKind.Server` probe spans (`/healthz`, `/readyz`, `/metrics`) while retaining error spans.
-pub layer Tracer.BatchWithProbes(
+/// Options for unified `vein.trace.Tracer.Batch`.
+pub struct BatchOptions {
+    pub probe_paths: Vec<str> = []
+    pub unsample_probes: bool = false
+}
+
+/// Production `Tracer` layer backed by `otel.SharedBatchProcessor`, optionally dropping
+/// healthy `SpanKind.Server` probe spans while retaining error spans.
+pub layer Tracer.Batch(
     processor: otel.SharedBatchProcessor,
     tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>,
-    probe_paths: Vec<str>,
-    unsample_probes: bool,
+    options: BatchOptions,
 ): Tracer needs { std.sys.Clock, std.sys.Random } {
     fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
         let now_ns = std.sys.Clock.now()
@@ -87,9 +108,9 @@ pub layer Tracer.BatchWithProbes(
         let now_ns = std.sys.Clock.now()
         match span.finish(now_ns) {
             .Some(data) => {
-                if unsample_probes
+                if options.unsample_probes
                     && data.kind == .Server
-                    && is_probe_span_name(data.name, probe_paths.view_of())
+                    && is_probe_span_name(data.name, options.probe_paths.view_of())
                     && data.status.code != .Error {
                     return
                 }
@@ -105,25 +126,47 @@ pub layer Tracer.BatchWithProbes(
     }
 }
 
-/// Summary returned by `flush_traces_and_logs` during graceful shutdown stage 5.
-@derive(Eq, Show)
-pub struct ShutdownFlushReport {
-    pub trace_stats: otel.BatchStats
-    pub trace_export_ok: bool
-    pub log_stats: vein.log.AsyncStats
+/// Summary returned by `flush_traces_bounded` during graceful shutdown Stage 5a.
+@derive(Copy, Eq, Show)
+pub struct FlushReport {
+    pub stats: otel.BatchStats
+    pub export_ok: bool
+    pub dropped_on_timeout: u64
 }
 
-/// Ordered shutdown flush: exports pending OTLP trace batches FIRST, shuts down the batch
-/// processor, and THEN drains and flushes the async log writer so export errors remain logged.
-pub fn flush_traces_and_logs(
+/// Bounded Stage 5a OTLP flush (pure `needs { http.Client, std.sys.Clock }`; no `Stdio`).
+/// Exports pending batches until the queue empties, `deadline_ns` expires, or an export fails,
+/// then shuts down `processor` and reports any remaining dropped spans.
+pub fn flush_traces_bounded(
     mut exporter: otel.OtlpHttpExporter,
     processor: otel.SharedBatchProcessor,
-    log_drain: vein.log.AsyncDrain,
-) -> ShutdownFlushReport needs { http.Client, std.sys.Clock, std.sys.Stdio } {
-    let export_res = try exporter.flush_shared_all(processor)
-    let trace_export_ok = export_res.is_ok()
-    let _ = processor.shutdown()
-    let trace_stats = processor.stats()
-    let log_stats = log_drain.shutdown_and_flush()
-    ShutdownFlushReport { trace_stats, trace_export_ok, log_stats }
+    deadline_ns: u64,
+) -> FlushReport needs { http.Client, std.sys.Clock } {
+    let default_timeout_ms = exporter.config.timeout_ms
+    exporter.config.max_retries = 0u32
+    let export_ok = true
+    while !processor.is_empty() {
+        let now_ns = std.sys.Clock.now()
+        let remaining_ns = deadline_ns.saturating_sub(now_ns)
+        if remaining_ns < 1_000_000u64 {
+            export_ok = false
+            break
+        }
+        let remaining_ms = remaining_ns / 1_000_000u64
+        exporter.config.timeout_ms = if remaining_ms < default_timeout_ms || default_timeout_ms == 0u64 {
+            remaining_ms
+        } else {
+            default_timeout_ms
+        }
+        match try exporter.flush_shared_batch(processor) {
+            .Ok(_) => (),
+            .Err(_) => {
+                export_ok = false
+                break
+            },
+        }
+    }
+    let dropped_on_timeout = processor.shutdown().len()
+    let stats = processor.stats()
+    FlushReport { stats, export_ok, dropped_on_timeout }
 }

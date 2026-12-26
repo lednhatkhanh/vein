@@ -59,6 +59,8 @@ pub struct ServiceOptions {
     pub redact: vein.log.RedactConfig = vein.log.RedactConfig {}
     pub probe_paths: Vec<str> = ["/healthz", "/readyz", "/metrics"]
     pub unsample_probes: bool = true
+    /// Opt-in OTLP trace processor allocation and export (default `false`; requires `serve_with_otlp()`).
+    pub enable_otlp: bool = false
     pub otlp_export_interval_ms: u64 = 5_000u64
     pub max_ws_connections: u64 = 1_024u64
     pub ws_handover_queue: u64 = 64u64
@@ -78,8 +80,11 @@ pub enum ServiceInit {
 /// 1. `--export-registry` / `--export-openapi` CLI flags from `options.registry`.
 /// 2. `vein.config.load_runtime_config` + `ServeConfig.from_runtime` (`.env`, `VEIN_HOST`, CORS, propagation).
 /// 3. Active background `AsyncDrain` pump (`vein.log.AsyncSink` + `vein.log.Redactor` + `log.Filter.By`).
-/// 4. CSPRNG `vein.trace.Tracer.BatchWithProbes` + optional background `OtlpHttpExporter` loop.
-/// 5. `LifecycleHandle` / `ServerLifecycle.Live` + ordered OTLP -> async log shutdown flush & handle release.
+/// 4. CSPRNG `tracer_state` + opt-in `SharedBatchProcessor` / background `OtlpHttpExporter` loop (`enable_otlp: true`).
+/// 5. `LifecycleHandle` / `ServerLifecycle.Live` + Stage 5a bounded OTLP flush -> Stage 5b `AsyncDrain` stop/join (`ADR-016`).
+///
+/// K8s shutdown budget guideline (`terminationGracePeriodSeconds: 30`):
+/// keep `pre_stop_ms + drain_ms (estimated) + otlp_shutdown_timeout_ms + 1_000 <= 30_000`.
 ///
 /// Release every `ServiceRuntime` via `defer rt.release()`.
 pub struct ServiceRuntime {
@@ -87,16 +92,30 @@ pub struct ServiceRuntime {
     pub config: ServeConfig
     pub unix_socket: Option<str>
     pub lifecycle: LifecycleHandle
+    priv raw_host: str
+    priv query_cache_cfg: vein.config.QueryCacheConfig
+    priv otlp_env_present: bool
+    priv otlp_shutdown_timeout_ms: u64
     priv log_writer: vein.log.AsyncWriter
     priv log_drain_slot: std.sync.Shared<std.sync.Mutex<Option<vein.log.AsyncDrain>>>
     priv redact: vein.log.RedactConfig
     priv filter_spec: log.Filter.Spec
-    priv processor: otel.SharedBatchProcessor
+    priv processor: Option<otel.SharedBatchProcessor>
     priv tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>
     priv otlp_config: Option<otel.OtlpHttpConfig>
     priv otlp_export_interval_ms: u64
     priv probe_paths: Vec<str>
     priv unsample_probes: bool
+}
+
+/// Returns the validated `QueryCacheConfig` loaded by `ServiceRuntime.init`.
+pub fn ServiceRuntime.query_cache_config(rt: ServiceRuntime) -> vein.config.QueryCacheConfig {
+    rt.query_cache_cfg
+}
+
+/// Returns the canonical `BindExposure` honoring CLI `--unix` overrides.
+pub fn ServiceRuntime.bind_exposure(rt: ServiceRuntime) -> vein.config.BindExposure {
+    vein.config.bind_exposure_for(rt.profile, rt.raw_host, rt.unix_socket)
 }
 
 priv fn find_cli_flag_value(args: [str], flag: str) -> Option<str> {
@@ -143,23 +162,25 @@ priv fn to_vein_log_output(raw: str) -> vein.log.Output {
     }
 }
 
-priv fn resolve_otlp_config(endpoint_opt: Option<str>) -> Option<otel.OtlpHttpConfig> needs { std.sys.Env } {
-    let raw_ep = match endpoint_opt {
-        .Some(ep) if !ep.trim().is_empty() => ep.trim(),
-        _ => return .None,
+priv fn has_env_non_empty(name: str) -> bool needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => !v.trim().is_empty(),
+        .None => false,
     }
-    match try vein.trace.build_otlp_config_from_env() {
-        .Ok(cfg) if !cfg.endpoint.trim().is_empty() => .Some(cfg),
-        _ => {
-            let trimmed = if raw_ep.ends_with("/") { raw_ep[0..(raw_ep.len() - 1u64)].clone() } else { raw_ep.clone() }
-            let full_ep = if trimmed.ends_with("/v1/traces") { trimmed } else { "$trimmed/v1/traces" }
-            .Some(otel.OtlpHttpConfig {
-                endpoint: full_ep,
-                protocol: .Protobuf,
-                compression: .Gzip,
-            })
-        },
+}
+
+priv fn has_otlp_endpoint_env() -> bool needs { std.sys.Env } {
+    has_env_non_empty("OTEL_EXPORTER_OTLP_ENDPOINT")
+        || has_env_non_empty("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+}
+
+priv fn clamp_otlp_exporter_config(cfg: otel.OtlpHttpConfig, timeout_ms: u64) -> otel.OtlpHttpConfig {
+    let out = cfg.clone()
+    if out.timeout_ms == 0u64 || out.timeout_ms > timeout_ms {
+        out.timeout_ms = timeout_ms
     }
+    out.max_retries = 0u32
+    out
 }
 
 priv fn run_log_drain_loop(drain_ch: std.sync.Channel<vein.log.AsyncDrain>) needs { std.sys.Stdio } {
@@ -177,16 +198,29 @@ priv fn run_otlp_export_loop(
     processor: otel.SharedBatchProcessor,
     stop: std.tasks.CancelSource,
     interval_ns: u64,
-) needs { http.Client, std.sys.Clock, std.tasks.Tasks } {
+) needs { http.Client, std.Log, std.sys.Clock, std.tasks.Tasks } {
     let exporter = otel.OtlpHttpExporter.new(cfg.clone())
     let tok = stop.token()
+    let has_warned = false
+    let last_warn_ns: u64 = 0u64
+    let warn_interval_ns: u64 = 30_000_000_000u64
     loop {
         if tok.wait_timeout(interval_ns) {
             break
         }
+        if processor.is_empty() {
+            continue
+        }
         match try exporter.flush_shared_batch(processor) {
             .Ok(_) => (),
-            .Err(_) => (),
+            .Err(_) => {
+                let now_ns = std.sys.Clock.now()
+                if !has_warned || now_ns.saturating_sub(last_warn_ns) >= warn_interval_ns {
+                    std.Log.warn("vein.trace.otlp_export_failed", [])
+                    has_warned = true
+                    last_warn_ns = now_ns
+                }
+            },
         }
     }
 }
@@ -272,10 +306,20 @@ pub fn ServiceRuntime.init(
         .Some(p) => .Some(p),
         .None => runtime_cfg.server.unix_socket.clone(),
     }
-    let svc_name = if !runtime_cfg.trace.service_name.is_empty() && runtime_cfg.trace.service_name != "vein-service" {
-        runtime_cfg.trace.service_name.clone()
+    let otlp_env_present = has_otlp_endpoint_env()
+    let otlp_config: Option<otel.OtlpHttpConfig> = if options.enable_otlp && otlp_env_present {
+        match try vein.trace.build_otlp_config_from_env() {
+            .Ok(cfg) if !cfg.endpoint.trim().is_empty() => {
+                .Some(clamp_otlp_exporter_config(cfg, runtime_cfg.trace.otlp_shutdown_timeout_ms))
+            },
+            .Ok(_) => .None,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("${options.name}: invalid OTLP configuration: $e")
+                return .Exit(1u8)
+            },
+        }
     } else {
-        options.name.clone()
+        .None
     }
 
     let filter_spec = log.Filter.Spec.parse(runtime_cfg.log.level)
@@ -290,7 +334,6 @@ pub fn ServiceRuntime.init(
         vein.log.AsyncConfig { capacity: runtime_cfg.log.async_capacity },
     )
     let tracer_state = match try vein.trace.new_prod_tracer_state(vein.trace.ExportConfig {
-        service_name: svc_name.clone(),
         sample_ratio: runtime_cfg.trace.sample_ratio.ratio,
     }) {
         .Ok(ts) => ts,
@@ -301,9 +344,12 @@ pub fn ServiceRuntime.init(
             return .Exit(1u8)
         },
     }
-    let processor = otel.SharedBatchProcessor.new(vein.trace.build_resource_from_env(svc_name))
+    let processor: Option<otel.SharedBatchProcessor> = if options.enable_otlp {
+        .Some(otel.SharedBatchProcessor.new(vein.trace.build_resource_from_env(options.name)))
+    } else {
+        .None
+    }
     let lc = LifecycleHandle.new()
-    let otlp_config = resolve_otlp_config(runtime_cfg.trace.otlp_endpoint)
     let log_drain_slot = std.sync.Shared.new_mutex<Option<vein.log.AsyncDrain>>(.Some(move log_drain))
 
     .Run(ServiceRuntime {
@@ -311,6 +357,10 @@ pub fn ServiceRuntime.init(
         config: serve_cfg,
         unix_socket: unix_opt,
         lifecycle: lc,
+        raw_host: runtime_cfg.server.host.clone(),
+        query_cache_cfg: runtime_cfg.query_cache,
+        otlp_env_present,
+        otlp_shutdown_timeout_ms: runtime_cfg.trace.otlp_shutdown_timeout_ms,
         log_writer,
         log_drain_slot,
         redact: options.redact.clone(),
@@ -341,13 +391,18 @@ pub fn ServiceRuntime.release(move rt: ServiceRuntime) {
     }
     lifecycle.release()
     log_writer.release()
-    processor.release()
+    match move processor {
+        .Some(p) => p.release(),
+        .None => (),
+    }
     std.sync.Shared.release_mutex(move tracer_state)
 }
 
 /// Combined production observability & lifecycle layer mirroring `vein.test.Harness.Runtime`.
-/// Provides filtered, redacted `AsyncSink` logging, CSPRNG `Tracer.BatchWithProbes`, and `ServerLifecycle.Live`.
-pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer, ServerLifecycle needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+/// Provides filtered, redacted `AsyncSink` logging (without per-call `std.sys.Stdio`),
+/// CSPRNG tracing (inlining probe unsampling over `Option<SharedBatchProcessor>` when `enable_otlp: true`),
+/// and `ServerLifecycle.Live`.
+pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer, ServerLifecycle needs { std.sys.Clock, std.sys.Random } {
     fn enabled(level: std.log.Level, target: str) -> bool {
         provide {
             vein.log.AsyncSink(rt.log_writer),
@@ -392,17 +447,22 @@ pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer
     }
     fn finish_span(move span: otel.Span) {
         let now_ns = std.sys.Clock.now()
-        match span.finish(now_ns) {
-            .Some(data) => {
-                if rt.unsample_probes
-                    && data.kind == .Server
-                    && vein.trace.is_probe_span_name(data.name, rt.probe_paths.view_of())
-                    && data.status.code != .Error {
-                    return
-                }
-                let _ = rt.processor.on_end(move data)
+        match rt.processor {
+            .Some(proc) => match span.finish(now_ns) {
+                .Some(data) => {
+                    if rt.unsample_probes
+                        && data.kind == .Server
+                        && vein.trace.is_probe_span_name(data.name, rt.probe_paths.view_of())
+                        && data.status.code != .Error {
+                        return
+                    }
+                    let _ = proc.on_end(move data)
+                },
+                .None => (),
             },
-            .None => (),
+            .None => {
+                let _ = span.finish(now_ns)
+            },
         }
     }
     fn next_request_id() -> str {
@@ -427,39 +487,97 @@ pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer
     }
 }
 
-/// Runs the server with active background `AsyncDrain` pumping, optional background OTLP export,
-/// 5-stage graceful shutdown, and ordered Stage 5 flush (`flush_shared_all` -> `processor.shutdown()`
-/// -> close/join `AsyncDrain`).
-priv fn serve_core(
-    rt: ServiceRuntime,
-    move notify_port: Option<std.sync.Sink<u16>>,
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+priv fn take_drain_channel(rt: ServiceRuntime) -> (std.sync.Channel<vein.log.AsyncDrain>, bool) {
     let drain_opt = std.sync.Shared.with_mutex(rt.log_drain_slot) { mut slot =>
         std.mem.take(mut slot)
     }
     let drain_ch = std.sync.Channel.new<vein.log.AsyncDrain>(1u64)
     let has_drain = match move drain_opt {
-        .Some(d) => {
-            match drain_ch.try_send(move d) {
-                .Ok(()) => true,
-                .Err(.Full { item }) => { item.close(); false },
-                .Err(.Closed { item }) => { item.close(); false },
-            }
+        .Some(d) => match drain_ch.try_send(move d) {
+            .Ok(()) => true,
+            .Err(.Full { item }) => { item.close(); false },
+            .Err(.Closed { item }) => { item.close(); false },
         },
         .None => false,
     }
     std.sync.Channel.close(drain_ch)
+    (drain_ch, has_drain)
+}
 
-    let proc_bg = rt.processor.share()
-    let proc_flush = rt.processor.share()
+priv fn log_drain_drops_if_any(rt: ServiceRuntime, stage: str) needs { std.Log } {
+    let st = rt.log_writer.stats()
+    if st.dropped_total > 0u64 || st.write_errors > 0u64 {
+        std.Log.warn("vein.log.async_drops", [
+            std.log.Field.Str("stage", stage),
+            std.log.Field.Uint("dropped_total", st.dropped_total),
+            std.log.Field.Uint("write_errors", st.write_errors),
+        ])
+    }
+}
+
+priv fn report_post_drain_drops(pre: vein.log.AsyncStats, post: vein.log.AsyncStats) needs { std.sys.Stdio } {
+    if post.write_errors > pre.write_errors || post.dropped_total > pre.dropped_total {
+        std.sys.Stdio.eprintln("vein.log: async drain finished with drops=${post.dropped_total} write_errors=${post.write_errors}")
+    }
+}
+
+/// Runs a non-OTLP service without requiring `http.Client`.
+priv fn serve_plain_core(
+    rt: ServiceRuntime,
+    move notify_port: Option<std.sync.Sink<u16>>,
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let (drain_ch, has_drain) = take_drain_channel(rt)
+    let sock_path = match rt.unix_socket {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+    let srv_cfg = rt.config.clone()
+    let lc_srv = rt.lifecycle.share()
+
+    let rc: u8 = scope {
+        let drain_task_opt: Option<std.tasks.Task<(), std.tasks.NoError>> = if has_drain {
+            .Some(fork { run_log_drain_loop(drain_ch) })
+        } else {
+            .None
+        }
+        if rt.otlp_env_present {
+            std.Log.warn("vein.trace.otlp_env_ignored", [])
+        }
+        let srv_rc = run_service_transport(sock_path, srv_cfg, lc_srv, move notify_port)
+        // Stage 5b: inspect async stats before and after join.
+        log_drain_drops_if_any(rt, "pre_drain_join")
+        let pre_stats = rt.log_writer.stats()
+        rt.log_writer.close_channel()
+        match move drain_task_opt {
+            .Some(t) => std.tasks.Task.join_ok(move t),
+            .None => (),
+        }
+        report_post_drain_drops(pre_stats, rt.log_writer.stats())
+        srv_rc
+    }
+    lc_srv.release()
+    std.sync.Channel.close_drain(move drain_ch) { move d => d.close() }
+    rc
+}
+
+/// Runs an OTLP-enabled service with active `AsyncDrain`, background OTLP export,
+/// and ADR-016 Stage 5 order: 5a bounded `flush_traces_bounded` -> 5b `AsyncDrain` stop/join.
+priv fn serve_otlp_core(
+    rt: ServiceRuntime,
+    processor: otel.SharedBatchProcessor,
+    move notify_port: Option<std.sync.Sink<u16>>,
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let (drain_ch, has_drain) = take_drain_channel(rt)
+    let proc_bg = processor.share()
+    let proc_flush = processor.share()
     let otlp_stop = std.tasks.CancelSource.new()
     let otlp_stop_bg = otlp_stop.share()
-    let interval_ns = rt.otlp_export_interval_ms * 1_000_000u64
+    let interval_ns = rt.otlp_export_interval_ms.saturating_mul(1_000_000u64)
 
     let otlp_cfg_ch = std.sync.Channel.new<otel.OtlpHttpConfig>(1u64)
     let has_otlp = match rt.otlp_config {
         .Some(cfg) => {
-            let _ = otlp_cfg_ch.try_send(cfg.clone())
+            let _ = otlp_cfg_ch.try_send(clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms))
             true
         },
         .None => false,
@@ -492,29 +610,41 @@ priv fn serve_core(
 
         let srv_rc = run_service_transport(sock_path, srv_cfg, lc_srv, move notify_port)
 
+        // Stage 5a (ADR-016 order): bounded OTLP flush while AsyncDrain is still live.
+        // Note: `Task.join_ok` has no timeout parameter; bounding relies on clamping
+        // `http.Client` timeout (`<= otlp_shutdown_timeout_ms`, `max_retries = 0`) on both
+        // background and flush exporters and re-clamping remaining `deadline_ns` after join.
+        let deadline_ns = std.sys.Clock.now() + rt.otlp_shutdown_timeout_ms * 1_000_000u64
         otlp_stop.cancel()
         match move otlp_task_opt {
             .Some(t) => std.tasks.Task.join_ok(move t),
             .None => (),
         }
-        // Ordered Stage 5 flush: export pending OTLP traces FIRST while AsyncDrain is still live.
         match rt.otlp_config {
             .Some(cfg) => {
-                let exporter = otel.OtlpHttpExporter.new(cfg.clone())
-                let flush_res = try exporter.flush_shared_all(proc_flush)
-                if flush_res.is_err() {
-                    std.Log.warn("vein.trace.otlp_flush_failed", [])
+                let exporter = otel.OtlpHttpExporter.new(clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms))
+                let report = vein.trace.flush_traces_bounded(mut exporter, proc_flush, deadline_ns)
+                if !report.export_ok || report.dropped_on_timeout > 0u64 {
+                    std.Log.warn("vein.trace.otlp_flush_failed", [
+                        std.log.Field.Bool("export_ok", report.export_ok),
+                        std.log.Field.Uint("dropped_on_timeout", report.dropped_on_timeout),
+                    ])
                 }
             },
-            .None => (),
+            .None => {
+                let _ = proc_flush.shutdown()
+            },
         }
-        let _ = rt.processor.shutdown()
 
+        // Stage 5b: inspect async stats before and after join.
+        log_drain_drops_if_any(rt, "pre_drain_join")
+        let pre_stats = rt.log_writer.stats()
         rt.log_writer.close_channel()
         match move drain_task_opt {
             .Some(t) => std.tasks.Task.join_ok(move t),
             .None => (),
         }
+        report_post_drain_drops(pre_stats, rt.log_writer.stats())
         srv_rc
     }
 
@@ -528,18 +658,38 @@ priv fn serve_core(
     rc
 }
 
-/// Runs the server on the configured TCP or Unix socket transport, sending the bound port
-/// on `port_sink` as soon as the listener is ready.
-pub fn ServiceRuntime.serve_with_port_notify(
-    rt: ServiceRuntime,
-    move port_sink: std.sync.Sink<u16>,
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    serve_core(rt, .Some(move port_sink))
-}
-
-/// Runs the server on the configured TCP or Unix socket transport.
+/// Runs a non-OTLP service on the configured TCP or Unix socket transport (no `http.Client`).
+/// Fails fast if `ServiceOptions.enable_otlp` was set to `true` (use `serve_with_otlp()`).
 pub fn ServiceRuntime.serve(
     rt: ServiceRuntime,
+    move port_notify: Option<std.sync.Sink<u16>> = .None,
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    if rt.processor.is_some() {
+        match move port_notify {
+            .Some(s) => s.release(),
+            .None => (),
+        }
+        std.sys.Stdio.eprintln("vein.http: ServiceRuntime.serve() called with enable_otlp: true; use serve_with_otlp()")
+        return 1u8
+    }
+    serve_plain_core(rt, move port_notify)
+}
+
+/// Runs an OTLP-enabled service on the configured TCP or Unix socket transport.
+/// Fails fast if `ServiceOptions.enable_otlp` was `false` (use `serve()`).
+pub fn ServiceRuntime.serve_with_otlp(
+    rt: ServiceRuntime,
+    move port_notify: Option<std.sync.Sink<u16>> = .None,
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    serve_core(rt, .None)
+    match rt.processor {
+        .Some(p) => serve_otlp_core(rt, p, move port_notify),
+        .None => {
+            match move port_notify {
+                .Some(s) => s.release(),
+                .None => (),
+            }
+            std.sys.Stdio.eprintln("vein.http: ServiceRuntime.serve_with_otlp() called with enable_otlp: false; set enable_otlp: true or use serve()")
+            1u8
+        },
+    }
 }

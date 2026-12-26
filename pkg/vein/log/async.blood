@@ -27,6 +27,7 @@ pub struct AsyncWriter {
     priv queued: std.sync.Shared<std.sync.Atomic<u64>>
     priv stats: std.sync.Shared<std.sync.Mutex<AsyncStats>>
     priv sink_state: std.sync.Shared<std.sync.Mutex<SinkState>>
+    priv is_tty: bool
     pub config: Config
     pub async_config: AsyncConfig
 }
@@ -40,10 +41,11 @@ pub linear struct AsyncDrain {
 }
 
 /// Creates a bounded non-blocking async log writer and its matching drain handle.
+/// Resolves `is_tty` once at initialization so `AsyncSink` drops per-call `std.sys.Stdio`.
 pub fn new_async_sink(
     config: Config = Config {},
     async_config: AsyncConfig = AsyncConfig {},
-) -> (AsyncWriter, AsyncDrain) {
+) -> (AsyncWriter, AsyncDrain) needs { std.sys.Stdio } {
     let cap = if async_config.capacity == 0u64 { 1u64 } else { async_config.capacity }
     let reserve = if async_config.high_priority_reserve >= cap {
         cap / 2u64
@@ -51,6 +53,10 @@ pub fn new_async_sink(
         async_config.high_priority_reserve
     }
     let normalized = AsyncConfig { capacity: cap, high_priority_reserve: reserve }
+    let is_tty = match config.format {
+        .Auto => resolve_is_tty(config.output),
+        _ => false,
+    }
     let ch = std.sync.Channel.new<str>(cap)
     let raw_sink = ch.sink()
     let sink = std.sync.Shared.new_mutex<std.sync.Sink<str>>(move raw_sink)
@@ -62,6 +68,7 @@ pub fn new_async_sink(
         queued: queued.share(),
         stats: stats.share(),
         sink_state,
+        is_tty,
         config,
         async_config: normalized,
     }
@@ -80,6 +87,7 @@ pub fn AsyncWriter.share(w: AsyncWriter) -> AsyncWriter {
         queued: w.queued.share(),
         stats: w.stats.share(),
         sink_state: w.sink_state.share(),
+        is_tty: w.is_tty,
         config: w.config,
         async_config: w.async_config,
     }
@@ -257,8 +265,9 @@ pub fn AsyncDrain.close(move d: AsyncDrain) {
 }
 
 /// Non-blocking `std.Log` layer backed by `AsyncWriter`.
-/// Formats CRI-safe JSONL or PrettyDev lines and enqueues without blocking worker threads.
-pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+/// Formats CRI-safe JSONL or PrettyDev lines using the init-time `is_tty` snapshot
+/// and enqueues without blocking worker threads or requiring per-call `std.sys.Stdio`.
+pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Clock } {
     fn enabled(level: std.log.Level, _target: str) -> bool {
         log.level_at_least(level, writer.config.min_level)
     }
@@ -276,7 +285,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys
             duration_ns: 0u64,
             status: .Unset,
         }
-        let line = format_record_for_config(writer.config, rec)
+        let line = format_record_line(rec, writer.config.format, writer.is_tty, writer.config.max_line_bytes)
         let _ = writer.enqueue(level, move line)
     }
     fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
@@ -298,7 +307,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys
             duration_ns: 0u64,
             status: .Unset,
         }
-        let line = format_record_for_config(writer.config, rec)
+        let line = format_record_line(rec, writer.config.format, writer.is_tty, writer.config.max_line_bytes)
         let _ = writer.enqueue(level, move line)
         .Some(std.log.SpanOpen.new(child_sc, parent_id, now_ns))
     }
@@ -308,7 +317,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys
         let dur = if now_ns >= start_ns { now_ns - start_ns } else { 0u64 }
         let rec = log.OwnedRecord {
             kind: .SpanEnd,
-            level: writer.config.min_level,
+            level: .Info,
             target: "vein.span",
             ts_ns: now_ns.to_i64(),
             ctx: .Some(sc),
@@ -318,7 +327,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys
             duration_ns: dur,
             status,
         }
-        let line = format_record_for_config(writer.config, rec)
-        let _ = writer.enqueue(writer.config.min_level, move line)
+        let line = format_record_line(rec, writer.config.format, writer.is_tty, writer.config.max_line_bytes)
+        let _ = writer.enqueue(.Info, move line)
     }
 }

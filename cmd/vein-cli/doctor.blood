@@ -282,7 +282,7 @@ priv fn scan_runtime_hygiene(path: str, content: str, severity: str, mut diags: 
                 diags.push(Diagnostic {
                     severity: "warning",
                     code: "untraced_http_client",
-                    message: "direct http.Client call on line ${i + 1u64}; use vein.trace.send_traced or ClientPropagator",
+                    message: "direct http.Client call on line ${i + 1u64}; use vein.trace.ClientPropagator",
                     path: path.clone(),
                 })
             }
