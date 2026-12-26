@@ -1,7 +1,7 @@
 # Issue #1 — Static-First Vein Docs: `pkg/mermaid` SVGs, Client-Side Fuzzy Search, and Mobile/Theme Polish
 
 * **Author:** Khanh Le (`@lednhatkhanh`)
-* **Status:** Accepted
+* **Status:** Implemented
 * **Date:** 2026-12-26
 * **Linked Issue / Milestone:** [`lednhatkhanh/vein#1`](https://github.com/lednhatkhanh/vein/issues/1) (`v0.1.1 — Docs Polish & Post-Launch`)
 
