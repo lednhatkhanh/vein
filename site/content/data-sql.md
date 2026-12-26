@@ -58,6 +58,22 @@ priv fn migrations() -> Vec<sql.Migration> {
         },
     ]
 }
+
+pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock } fails { vein.core.Error } {
+    let migs = migrations()
+    let open_res: Result<(), vein.core.Error> = try {
+        provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
+            let _ = sql.migrate(migs.view_of())?
+        }
+        .Ok(())
+    } catch {
+        e => .Err(map_sql_error(e, "database", db_path, "init_db")),
+    }
+    match open_res {
+        .Ok(()) => (),
+        .Err(err) => fail err,
+    }
+}
 ```
 
 ## 2. Tagged Queries & Atomic `sql.Update` (`TaskStore.Sqlite`)
@@ -120,7 +136,7 @@ provide {
 
 ## 5. Production Boundaries
 
-Distinguish **durable `pkg/sql` patterns** (`shareable service`, explicit `owner` predicates, dialect-neutral `sql"..."` queries, `map_sql_error`, and `sql.pg.Pool`/`sql.pg.Pooled` for PostgreSQL) from **example-only SQLite shortcuts** in `examples/tasks-api/store.blood` (per-call `sql.sqlite.Open`, non-reentrant `Shared<Mutex<bool>>` serialization, and no WAL/pooling).
+Distinguish **durable `pkg/sql` patterns** (`shareable service`, explicit `owner` predicates, dialect-neutral `sql"..."` queries, `map_sql_error`, and `sql.pg.Pool`/`sql.pg.Pooled` for PostgreSQL) from **example-only SQLite shortcuts** in `examples/tasks-api/store.blood` (per-call `sql.sqlite.Open`, non-reentrant `Shared<Mutex<bool>>` serialization, single-writer WAL with `readers == 0`, and no cross-request connection pooling).
 
 ### Service Boundary & Worker Lanes
 

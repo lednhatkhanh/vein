@@ -37,7 +37,7 @@ Four gaps remain in Vein's current SQL reference code and documentation:
 * **Upgrade `examples/tasks-api/store.blood` and `examples/tasks-api/tasks_tests.blood` onto Blood `v0.0.23` `pkg/sql`:**
   * Derive `@derive(Eq, Show, std.Json, sql.Row)` directly on `pub struct Task` with private typed `sql.Col<T>` handles (`TaskCols` via `sql.Col.new<T>("tasks", ...)`), deleting `TaskRow` and `row_to_task` and keeping tenant-unsafe PK-only `@derive(sql.Table)` helpers off `Task`.
   * Replace raw string queries with static-shape, dialect-neutral `sql"..."` tagged queries and single-statement `sql.Update` (exact method sequences in Detailed Implementation Plan).
-  * Separate `sql.sqlite.Open` errors (`503`) from inner `sql.Error` (`map_sql_error`) via a private `with_db` helper, and share a non-locking `fetch_task` helper between `get` and empty-`PATCH {}`.
+  * Separate `sql.sqlite.Open` errors (`503`) from inner `sql.Error` (`map_sql_error`) via a private `map_sql_result` helper (Blood `v0.0.23` closures cannot borrow `sql.Db` provided inside a callee), and share a non-locking `fetch_task` helper between `get` and empty-`PATCH {}`.
   * Expand `examples/tasks-api/tasks_tests.blood` with ordered assertions covering unfiltered `list`, single-field and empty `PATCH {}`, missing IDs, and cross-tenant `404` checks.
   * Preserve `examples/tasks-api/registry.json` and `examples/tasks-api/openapi.json` byte-for-byte with zero HTTP wire or OpenAPI breaking changes.
 * **Align SQL documentation, CLI guide, site pages, philosophy doc, and tracker:**
@@ -63,7 +63,7 @@ Four gaps remain in Vein's current SQL reference code and documentation:
 * **When**: They build a tenant-scoped CRUD service.
 * **Then**: They see a clear separation between:
   * **Durable `pkg/sql` patterns:** `shareable service` boundary, `@derive(sql.Row)` + `sql.Col.new<T>` for multi-tenant tables (`@derive(sql.Table)` reserved for single-tenant tables), explicit `owner` predicates, dialect-neutral `sql"..."` tagged queries (assigning cache-eligible `PrepareMode.Auto` `stmt_id`s on reused/pooled connections), `map_sql_error`, `sql.pg.Pool`/`sql.pg.Pooled` for Postgres, and [`ADR-009`](../DECISIONS.md#adr-009) external TLS termination.
-  * **Example-only SQLite shortcuts:** per-call `sql.sqlite.Open` (`0%` cross-request LRU cache hit rate), non-reentrant `Shared<Mutex<bool>>` serialization, and no WAL/pooling.
+  * **Example-only SQLite shortcuts:** per-call `sql.sqlite.Open` (`0%` cross-request LRU cache hit rate), non-reentrant `Shared<Mutex<bool>>` serialization, single-writer WAL (`readers == 0`), and no cross-request connection pooling.
 
 ### CUJ 2: Tenant-Scoped CRUD, Partial Update, and Cached `QUERY` on `tasks-api`
 
@@ -93,7 +93,7 @@ TasksDispatcher (shareable service vein.http.Dispatcher, unchanged)
 TaskStore (app-owned shareable service, unchanged signature)
         |  TaskStore.Sqlite(db_path, db_lock)
         v
-with_db / map_sql_result (locks db_lock, opens sql.sqlite.Open per call)
+map_sql_result inside provide { sql.sqlite.Open(...) } (locks db_lock per call)
         |  Open failure     -> vein.core.unavailable("database unavailable") (503)
         |  Inner sql.Error  -> map_sql_result -> map_sql_error(err, resource, id, trace_id)
         |  Note: per-call Open => 0% cross-request LRU stmt cache hit rate
@@ -125,10 +125,10 @@ Boundary Invariants (Zero Changes):
 
 #### 2. Error Separation, Deadlock Prevention & Query Composition (`examples/tasks-api/store.blood`)
 
-* Extract `priv fn with_db<T>(...)` wrapping `std.sync.Shared.with_mutex(db_lock)` and `provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) }`:
+* Extract `priv fn map_sql_result<T>(move res: Result<T, sql.Error>, resource: str, id: str, trace_id: str) -> Result<T, vein.core.Error>` (Blood `v0.0.23` closures cannot borrow `sql.Db` provided inside a callee). Inside each method's `std.sync.Shared.with_mutex(db_lock)` and `provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) }`:
   * Open failures return `vein.core.unavailable("database unavailable")` (`503`).
-  * Inner `sql.Error` failures (including `?` from `task_cols()`, `sql.Update.new`, `set_if_some`, `where_eq`, and query execution) route through `map_sql_error(e, resource, id_str, trace_id)`.
-* Extract `priv fn fetch_task(cols: TaskCols, owner: str, id: i64) -> Option<Task> needs { sql.Db } fails { sql.Error }`, shared by `get` and `update`'s `if u.is_empty()` branch inside the already-locked `with_db` block. Never call `TaskStore.get` inside `TaskStore.update` (deadlocks non-reentrant `db_lock`).
+  * Inner `sql.Error` failures (including `?` from `task_cols()`, `sql.Update.new`, `set_if_some`, `where_eq`, and query execution) are captured in `let inner: Result<T, sql.Error> = try { ... }` and routed through `map_sql_result` -> `map_sql_error(e, resource, id_str, trace_id)`.
+* Extract `priv fn fetch_task(cols: TaskCols, owner: str, id: i64) -> Option<Task> needs { sql.Db } fails { sql.Error }`, shared by `get` and `update`'s `if u.is_empty()` branch inside the already-locked `provide { sql.sqlite.Open(...) }` block. Never call `TaskStore.get` inside `TaskStore.update` (deadlocks non-reentrant `db_lock`).
 * Compose all six methods using `sql"..."` tagged queries and `sql.Update` (exact signatures and per-method sequences in Detailed Implementation Plan, Target File 1).
 * Keep `init_db` and the version-1 `sql.Migration` SQL string unchanged so existing SQLite DB files do not trigger `sql.Error.MigrationMismatch`.
 * Keep `pub shareable service TaskStore`, `TaskStore.Sqlite`'s signature/`db_lock`/`Open` wrapper, and `map_sql_error` unchanged at their external boundary. `examples/tasks-api/{package,main,app,schema}.blood`, `registry.json`, and `openapi.json` require zero edits.
@@ -206,8 +206,8 @@ Boundary Invariants (Zero Changes):
 ## Risks & Mitigations
 
 * **`db_lock` serialization & per-call `Open` (`0%` LRU cache hit rate):** Acceptable for the offline SQLite example; `site/content/data-sql.md` and `vein guide db` document this explicitly and direct production services to `sql.pg.Pool` or a long-lived `sql.sqlite.Open`.
-* **`sql.Update` `?` error masking:** Calling fallible `sql.Update` / `sql.Col.new` methods with `?` inside the old outer `catch` block would convert `sql.Error` into HTTP `503`. Mitigated by `with_db` separating `sql.sqlite.Open` errors (`503`) from inner `sql.Error` (`map_sql_error`).
-* **Non-reentrant `db_lock` deadlock on empty `PATCH {}`:** Calling `TaskStore.get` from `TaskStore.update` would re-acquire `db_lock` and deadlock. Mitigated by private non-locking `fetch_task` shared inside the already-locked `with_db` scope.
+* **`sql.Update` `?` error masking:** Calling fallible `sql.Update` / `sql.Col.new` methods with `?` inside the old outer `catch` block would convert `sql.Error` into HTTP `503`. Mitigated by wrapping inner `sql.Error` calls in `let inner: Result<T, sql.Error> = try { ... }` and routing them through `map_sql_result` -> `map_sql_error`, keeping the outer `catch` for `sql.sqlite.Open` failures (`503`).
+* **Non-reentrant `db_lock` deadlock on empty `PATCH {}`:** Calling `TaskStore.get` from `TaskStore.update` would re-acquire `db_lock` and deadlock. Mitigated by private non-locking `fetch_task` shared inside the already-locked `provide { sql.sqlite.Open(...) }` scope.
 * **`sql.pg` unaudited crypto/TLS ([`ADR-009`](../DECISIONS.md#adr-009)) & PgBouncer pooling:** Production PostgreSQL apps must terminate TLS/auth in a local sidecar (PgBouncer, Cloud SQL Auth Proxy, or Envoy) and configure `sql.StmtCache.Off` under transaction pooling.
 * **Migration checksum drift (`sql.Error.MigrationMismatch`):** Mitigated by keeping `migrations()` version-1 SQL byte-identical in `store.blood` and syncing the same SQL (including `idx_tasks_owner`) in `site/content/data-sql.md`.
 
@@ -243,16 +243,16 @@ Work on a branch (e.g., `refactor/tasks-api-pkg-sql-baseline`) touching zero fil
 * **Model & helpers:**
   * Add `sql.Row` to `@derive(Eq, Show, std.Json, sql.Row)` on `pub struct Task`. Delete `priv struct TaskRow` and `priv fn row_to_task`.
   * Add private `struct TaskCols { id: sql.Col<i64>, owner: sql.Col<str>, title: sql.Col<str>, done: sql.Col<bool> }` and `priv fn task_cols() -> TaskCols fails { sql.Error }` calling `sql.Col.new<T>("tasks", ...)?` for each column.
-  * Add `priv fn map_sql_result<T>(move res: Result<T, sql.Error>, resource: str, id: str, trace_id: str) -> Result<T, vein.core.Error>` (Blood `v0.0.23` closures cannot borrow `sql.Db` provided inside a `with_db` callee). Inside each method's `provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) }`, wrap `task_cols()`, `sql.Update`, and query execution in `let inner: Result<T, sql.Error> = try { ... }` and pass it to `map_sql_result`. Return `vein.core.unavailable("database unavailable")` only when `sql.sqlite.Open` fails.
+  * Add `priv fn map_sql_result<T>(move res: Result<T, sql.Error>, resource: str, id: str, trace_id: str) -> Result<T, vein.core.Error>` (Blood `v0.0.23` closures cannot borrow `sql.Db` provided inside a callee). Inside each method's `provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) }`, wrap `task_cols()`, `sql.Update`, and query execution in `let inner: Result<T, sql.Error> = try { ... }` and pass it to `map_sql_result`. Return `vein.core.unavailable("database unavailable")` only when `sql.sqlite.Open` fails.
   * Add `priv fn fetch_task(cols: TaskCols, owner: str, id: i64) -> Option<Task> needs { sql.Db } fails { sql.Error }` running `sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".query_opt<Task>()`. Forbid calling `TaskStore.get` inside `TaskStore.update` (deadlocks non-reentrant `db_lock`).
 * **Six method sequences (all use literal table `tasks` and static-shape `Col<T>` handles):**
   * **`list(owner, done_filter, trace_id)`:** `filter = sql.where_all([sql.eq(cols.owner, owner), sql.opt(done_filter) { d => sql.eq(cols.done, d) }])`, `ord = sql.order_by([sql.asc(cols.id)])`, execute `sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks $filter $ord".query_as<Task>()`.
   * **`get(owner, id, trace_id)`:** Call `fetch_task(cols, owner, id)?`; map `.None` to `vein.core.not_found("task", std.text.show(id))`.
   * **`create(owner, title, trace_id)`:** Execute `sql"INSERT INTO tasks (${cols.owner}, ${cols.title}, ${cols.done}) VALUES ($owner, $title, false) RETURNING ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done}".returning_one<Task>()` (SQLite `>= 3.23.0` supports the `false` literal).
   * **`update(owner, id, title, done, trace_id)`:** Build `u = sql.Update.new("tasks")?`, call `u.set_if_some(cols.title.name(), title)?` and `u.set_if_some(cols.done.name(), done)?` directly on `Option<str>` / `Option<bool>`. Choosing `sql.Update` over a single static `COALESCE` query keeps omitted fields out of `SET` (avoiding redundant writes/triggers) while auto-caching static-shape shapes via `update_stmt_id`.
-    * If `u.is_empty()` (RFC 7396 empty `PATCH {}`), call `fetch_task(cols, owner, id)?` inside the same `with_db` block (mapping `.None` to `vein.core.not_found("task", std.text.show(id))`).
+    * If `u.is_empty()` (RFC 7396 empty `PATCH {}`), call `fetch_task(cols, owner, id)?` inside the same `provide { sql.sqlite.Open(...) }` block (mapping `.None` to `vein.core.not_found("task", std.text.show(id))`).
     * Otherwise call `u.where_eq(cols.owner.name(), sql.text(owner))?`, `u.where_eq(cols.id.name(), sql.int(id))?`, and `u.returning_opt<Task>()?` (no manual `u.returning([...])`); map `.None` to `vein.core.not_found("task", std.text.show(id))`.
-  * **`delete(owner, id, trace_id)`:** Execute `n = sql"DELETE FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".exec()?`, return `n > 0i64` (errors routed through `map_sql_error` by `with_db`).
+  * **`delete(owner, id, trace_id)`:** Execute `n = sql"DELETE FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".exec()?`, return `n > 0i64` (errors routed through `map_sql_result` -> `map_sql_error`).
   * **`search(owner, q, trace_id)`:** Build `pattern = "%$q%"` (`sql.like` binds `pattern` verbatim without escaping `%`/`_`), `ord = sql.order_by([sql.asc(cols.id)])`, execute `sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${sql.like(cols.title, pattern)} $ord".query_as<Task>()`.
 * **Preserved boundaries:** Keep `migrations()`, `init_db`, `map_sql_error`, `pub shareable service TaskStore`, and `TaskStore.Sqlite`'s signature, `db_lock`, and `Open` wrapper unchanged.
 
@@ -282,9 +282,9 @@ Work on a branch (e.g., `refactor/tasks-api-pkg-sql-baseline`) touching zero fil
 
 #### 5. `site/content/data-sql.md` (Modify)
 
-* Replace the `TaskRow` (`done: i64`) code block with the refactored `@derive(Eq, Show, std.Json, sql.Row)` + `TaskCols` (`sql.Col.new<T>`) + `with_db` + `fetch_task` + `sql"..."` + `sql.Update` pattern from `examples/tasks-api/store.blood`.
+* Replace the `TaskRow` (`done: i64`) code block with the refactored `@derive(Eq, Show, std.Json, sql.Row)` + `TaskCols` (`sql.Col.new<T>`) + `map_sql_result` + `fetch_task` + `sql"..."` + `sql.Update` pattern from `examples/tasks-api/store.blood`.
 * Sync the `migrations()` snippet to include `CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);` (matching `store.blood:69`).
-* Separate durable `pkg/sql` patterns (`shareable service`, `owner` scoping, `sql"..."`, `map_sql_error`, `sql.pg.Pool`/`sql.pg.Pooled`) from example-only SQLite shortcuts (per-call `Open` `0%` hit rate, `Mutex<bool>` serialization, no WAL/pooling).
+* Separate durable `pkg/sql` patterns (`shareable service`, `owner` scoping, `sql"..."`, `map_sql_error`, `sql.pg.Pool`/`sql.pg.Pooled`) from example-only SQLite shortcuts (per-call `Open` `0%` hit rate, `Mutex<bool>` serialization, single-writer WAL with `readers == 0`, and no cross-request connection pooling).
 * Add five subsections with these exact headings:
   1. `Service Boundary & Worker Lanes` (`sql.Db` non-`shareable` under `WorkerHandler`, `ADR-003`)
   2. `Multi-Tenant Column Safety` (`@derive(sql.Table)` for single-tenant tables; `@derive(sql.Row)` + `sql.Col.new<T>` for multi-tenant tables)
@@ -349,7 +349,7 @@ Work on a branch (e.g., `refactor/tasks-api-pkg-sql-baseline`) touching zero fil
 
 #### 15. Design Doc Index & Status (`docs/designs/README.md`, `docs/designs/sql-baseline.md`)
 
-* After merge, update `docs/designs/README.md` (`:29`) and `docs/designs/sql-baseline.md` status from `Draft` to `Implemented`.
+* After merge, update `docs/designs/README.md` (`:29`) and `docs/designs/sql-baseline.md` status from `Accepted` to `Implemented`.
 
 --------------------------------------------------------------------------------
 

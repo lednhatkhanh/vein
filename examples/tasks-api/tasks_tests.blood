@@ -333,3 +333,55 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
         }
     }
 }
+
+test "tasks-api store separates sql.sqlite.Open 503 from inner sql.Error mapping" {
+    match map_sql_result<i64>(.Err(.Constraint), "task", "1", "trace-1") {
+        .Err(.Conflict { code, .. }) => assert code == "sql_constraint",
+        _ => assert false,
+    }
+    match map_sql_result<i64>(.Err(.NotFound), "task", "1", "trace-1") {
+        .Err(.NotFound { resource, id }) => {
+            assert resource == "task"
+            assert id == "1"
+        },
+        _ => assert false,
+    }
+    match map_sql_result<i64>(.Err(.Busy), "task", "1", "trace-1") {
+        .Err(.Unavailable { message }) => assert message == "database busy",
+        _ => assert false,
+    }
+    match map_sql_result<i64>(.Err(.Usage), "task", "1", "trace-1") {
+        .Err(.Internal { trace_id }) => assert trace_id == "trace-1",
+        _ => assert false,
+    }
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "ve")?
+        defer { let _ = try std.r#test.TempDir.close(move tmp) }
+        let uninit_db = tmp.join("empty.db")?
+        let dir_as_db = tmp.path()
+
+        let db_lock = std.sync.Shared.new_mutex<bool>(false)
+        defer std.sync.Shared.release_mutex(move db_lock)
+
+        // Open failure (directory path instead of SQLite file) returns unavailable ("database unavailable").
+        provide { TaskStore.Sqlite(dir_as_db, db_lock) } {
+            match try TaskStore.get("alice", 1i64, "trace-open") {
+                .Err(.Unavailable { message }) => assert message == "database unavailable",
+                _ => assert false,
+            }
+        }
+
+        // Inner sql.Error (missing table on uninitialized DB maps to sql.Error.NotFound in sql.sqlite)
+        // routes through map_sql_result -> map_sql_error (NotFound), not Open unavailable (503).
+        provide { TaskStore.Sqlite(uninit_db, db_lock) } {
+            match try TaskStore.get("alice", 1i64, "trace-inner") {
+                .Err(.NotFound { resource, id }) => {
+                    assert resource == "task"
+                    assert id == "1"
+                },
+                _ => assert false,
+            }
+        }
+    }
+}
