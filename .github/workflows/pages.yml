@@ -59,6 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           BASE_PATH="/${GITHUB_REPOSITORY#*/}"
+          blood pkg fetch
           blood build --dev site -o /tmp/vein-docs
           /tmp/vein-docs --export-static ./dist --base-path "$BASE_PATH"
           test -s ./dist/index.html
