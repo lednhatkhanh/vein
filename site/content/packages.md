@@ -25,4 +25,4 @@ Complete package inventory and explicit capability ceilings for **Vein `v0.1.0`*
 
 - `vein.grpc` (`M4.1`) — Proto3 codegen & dual HTTP/gRPC trace propagation over `pkg/grpc`
 - `vein.gql` (`M4.2`) — Code-first GraphQL, `BatchFetcher`, `graphql-sse`/`graphql-ws`, `std.meta`
-- `marrow.*` — Standalone SQL toolkit & optional multi-replica Redis backing
+- Optional multi-replica Redis — Shared `QueryHandleStore` state & distributed rate limiting (SQL apps use Blood `pkg/sql` directly)

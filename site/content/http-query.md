@@ -1,4 +1,4 @@
-> **Explicit middlebox defaults:** Vein emits `Cache-Control: private` by default unless you opt into `trust_body_keyed_shared_cache: true`. Legacy `POST` fallback is strictly opt-in via `compat_post_fallback: true` and emits RFC 9745 `Deprecation: @<epoch>` + `Sunset`. Stateful `QueryHandleStore` handles (`303 Location` / `Content-Location`) are deferred to `v0.2+` until shared multi-replica Redis/`marrow.*` backing exists.
+> **Explicit middlebox defaults:** Vein emits `Cache-Control: private` by default unless you opt into `trust_body_keyed_shared_cache: true`. Legacy `POST` fallback is strictly opt-in via `compat_post_fallback: true` and emits RFC 9745 `Deprecation: @<epoch>` + `Sunset`. Stateful `QueryHandleStore` handles (`303 Location` / `Content-Location`) are deferred to `v0.2+` until shared multi-replica Redis backing exists.
 
 ## 1. Declare a `QUERY` Operation in `schema.blood`
 

@@ -33,7 +33,7 @@ flowchart LR
     M36 --> R010(("v0.1.0 Release"))
     R010 --> M41["M4.1: vein.grpc (v0.2+)"]
     R010 --> M42["M4.2: vein.gql (v0.2+)"]
-    R010 -.-> DEFERRED["Post-v0.1.0: marrow.* SQL & Redis"]
+    R010 -.-> DEFERRED["Post-v0.1.0: Optional Redis"]
 ```
 
 ### Milestone Summary
@@ -59,7 +59,7 @@ flowchart LR
 | **Phase 3** | **M3.6** | **Shipped (`v0.1.0`); Polish in `v0.1.1`** | `2/3` | Static-first pure-Blood docs & benchmarks site (`site/`), `--export-static --base-path`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-022`, superseding `ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` polish tracked in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
 | **Phase 4** | **M4.1** | Tracked (`v0.2.0`) | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | M3.6 | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`needs-spec`) |
 | **Phase 4** | **M4.2** | Tracked (`v0.2.0`) | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws` (over Phase 3 SSE/WS), `std.meta` | M3.6 | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`needs-spec` / `blocked`) |
-| **Later** | **SQL / Redis** | Backlog | — | Separate `marrow.*` SQL plan (`schema`, `query`, `migrate`, `test`) + optional Redis store | M3.6 | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (separate roadmap & plan) |
+| **Later** | **Redis** | Backlog | — | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | M3.6 | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (separate roadmap & plan) |
 
 ---
 
@@ -232,9 +232,9 @@ Live execution tracking lives in the [`v0.2.0 — Peer Protocols` Milestone](htt
 
 ---
 
-## Post-`v0.1.0` Deferred Track — Standalone SQL Stack (`marrow.*`) & Redis
+## Post-`v0.1.0` Deferred Track — Optional Multi-Replica Redis
 
-Tracked in [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`). Out of scope for `v0.1.0` until designed separately (`marrow.{schema,query,migrate,driver,sqlite,pg,test}` + `marrow-cli`, plus optional Redis backing for distributed rate limiting / multi-replica `QUERY` handles). In `v0.1.0`, SQL apps wire Blood's non-`(early)` `pkg/sql` as an ordinary `shareable service` (`P3-12`, zero SQL/Redis deps inside `vein.*`).
+Tracked in [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`). Out of scope for `v0.1.0` until designed separately (optional Redis backing for distributed rate limiting / multi-replica `QUERY` handles). The broad `marrow.{schema,query,migrate,driver,sqlite,pg,test}` + `marrow-cli` SQL stack is retired: SQL apps wire Blood's non-`(early)` `pkg/sql` directly as an ordinary `shareable service` (see `examples/tasks-api` and `/docs/data-sql`, zero SQL/Redis deps inside `vein.*`).
 
 ---
 

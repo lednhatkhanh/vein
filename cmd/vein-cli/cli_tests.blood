@@ -68,6 +68,7 @@ test "vein guide and completion under Stdio.Capture" {
         let out_db = std.sys.Stdio.Capture.stdout_text()?
         assert out_db.contains("pkg/sql")
         assert out_db.contains("shareable service")
+        assert !out_db.contains("marrow")
         std.sys.Stdio.Capture.clear_stdout()
 
         let rc_ver = run_cli(["--version"])

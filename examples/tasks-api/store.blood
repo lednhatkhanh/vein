@@ -1,6 +1,6 @@
 namespace tasks_api
 
-@derive(Eq, Show, std.Json)
+@derive(Eq, Show, std.Json, sql.Row)
 pub struct Task {
     pub id: i64
     pub owner: str
@@ -35,20 +35,30 @@ pub struct SearchTasksInput {
     pub q: str
 }
 
-@derive(sql.Row)
-priv struct TaskRow {
-    pub id: i64
-    pub owner: str
-    pub title: str
-    pub done: i64
+priv struct TaskCols {
+    id: sql.Col<i64>
+    owner: sql.Col<str>
+    title: sql.Col<str>
+    done: sql.Col<bool>
 }
 
-priv fn row_to_task(row: TaskRow) -> Task {
-    Task {
-        id: row.id,
-        owner: row.owner.clone(),
-        title: row.title.clone(),
-        done: row.done != 0i64,
+priv fn task_cols() -> TaskCols fails { sql.Error } {
+    TaskCols {
+        id: sql.Col.new<i64>("tasks", "id")?,
+        owner: sql.Col.new<str>("tasks", "owner")?,
+        title: sql.Col.new<str>("tasks", "title")?,
+        done: sql.Col.new<bool>("tasks", "done")?,
+    }
+}
+
+priv fn fetch_task(cols: TaskCols, owner: str, id: i64) -> Option<Task> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".query_opt<Task>()?
+}
+
+priv fn map_sql_result<T>(move res: Result<T, sql.Error>, resource: str, id: str, trace_id: str) -> Result<T, vein.core.Error> {
+    match res {
+        .Ok(v) => .Ok(v),
+        .Err(e) => .Err(map_sql_error(e, resource, id, trace_id)),
     }
 }
 
@@ -107,25 +117,16 @@ pub layer TaskStore.Sqlite(
         std.sync.Shared.with_mutex(db_lock) { mut _guard =>
             let res: Result<Vec<Task>, vein.core.Error> = try {
                 provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    let rows = match done_filter {
-                        .Some(d) => {
-                            let done_int = if d { 1i64 } else { 0i64 }
-                            try sql.query_as<TaskRow>("SELECT id, owner, title, done FROM tasks WHERE owner = ? AND done = ? ORDER BY id ASC", [sql.text(owner), sql.int(done_int)])
-                        },
-                        .None => {
-                            try sql.query_as<TaskRow>("SELECT id, owner, title, done FROM tasks WHERE owner = ? ORDER BY id ASC", [sql.text(owner)])
-                        },
+                    let inner: Result<Vec<Task>, sql.Error> = try {
+                        let cols = task_cols()?
+                        let filter = sql.where_all([
+                            sql.eq(cols.owner, owner),
+                            sql.opt(done_filter) { d => sql.eq(cols.done, d) },
+                        ])
+                        let ord = sql.order_by([sql.asc(cols.id)])
+                        sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks $filter $ord".query_as<Task>()?
                     }
-                    match rows {
-                        .Ok(list) => {
-                            let out: Vec<Task> = []
-                            for i in 0..list.len() {
-                                out.push(row_to_task(list[i]))
-                            }
-                            .Ok(out)
-                        },
-                        .Err(e) => .Err(map_sql_error(e, "task", "", trace_id)),
-                    }
+                    map_sql_result(inner, "task", "", trace_id)
                 }
             } catch {
                 _ => .Err(vein.core.unavailable("database unavailable")),
@@ -137,14 +138,15 @@ pub layer TaskStore.Sqlite(
         }
     }
     fn get(owner: str, id: i64, trace_id: str) -> Task fails { vein.core.Error } {
-        std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<Task, vein.core.Error> = try {
+        let id_str = std.text.show(id)
+        let row = std.sync.Shared.with_mutex(db_lock) { mut _guard =>
+            let res: Result<Option<Task>, vein.core.Error> = try {
                 provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    match try sql.query_opt<TaskRow>("SELECT id, owner, title, done FROM tasks WHERE owner = ? AND id = ?", [sql.text(owner), sql.int(id)]) {
-                        .Ok(.Some(row)) => .Ok(row_to_task(row)),
-                        .Ok(.None) => .Err(vein.core.not_found("task", std.text.show(id))),
-                        .Err(e) => .Err(map_sql_error(e, "task", std.text.show(id), trace_id)),
+                    let inner: Result<Option<Task>, sql.Error> = try {
+                        let cols = task_cols()?
+                        fetch_task(cols, owner, id)?
                     }
+                    map_sql_result(inner, "task", id_str, trace_id)
                 }
             } catch {
                 _ => .Err(vein.core.unavailable("database unavailable")),
@@ -154,15 +156,20 @@ pub layer TaskStore.Sqlite(
                 .Err(e) => fail e,
             }
         }
+        match row {
+            .Some(task) => task,
+            .None => fail vein.core.not_found("task", id_str),
+        }
     }
     fn create(owner: str, title: str, trace_id: str) -> Task fails { vein.core.Error } {
         std.sync.Shared.with_mutex(db_lock) { mut _guard =>
             let res: Result<Task, vein.core.Error> = try {
                 provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    match try sql.query_one<TaskRow>("INSERT INTO tasks (owner, title, done) VALUES (?, ?, 0) RETURNING id, owner, title, done", [sql.text(owner), sql.text(title)]) {
-                        .Ok(row) => .Ok(row_to_task(row)),
-                        .Err(e) => .Err(map_sql_error(e, "task", "", trace_id)),
+                    let inner: Result<Task, sql.Error> = try {
+                        let cols = task_cols()?
+                        sql"INSERT INTO tasks (${cols.owner}, ${cols.title}, ${cols.done}) VALUES ($owner, $title, false) RETURNING ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done}".returning_one<Task>()?
                     }
+                    map_sql_result(inner, "task", "", trace_id)
                 }
             } catch {
                 _ => .Err(vein.core.unavailable("database unavailable")),
@@ -174,28 +181,24 @@ pub layer TaskStore.Sqlite(
         }
     }
     fn update(owner: str, id: i64, title: Option<str>, done: Option<bool>, trace_id: str) -> Task fails { vein.core.Error } {
-        std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<Task, vein.core.Error> = try {
+        let id_str = std.text.show(id)
+        let row = std.sync.Shared.with_mutex(db_lock) { mut _guard =>
+            let res: Result<Option<Task>, vein.core.Error> = try {
                 provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    match try sql.query_opt<TaskRow>("SELECT id, owner, title, done FROM tasks WHERE owner = ? AND id = ?", [sql.text(owner), sql.int(id)]) {
-                        .Ok(.Some(cur)) => {
-                            let new_title = match title {
-                                .Some(t) => t.clone(),
-                                .None => cur.title.clone(),
-                            }
-                            let new_done = match done {
-                                .Some(d) => if d { 1i64 } else { 0i64 },
-                                .None => cur.done,
-                            }
-                            match try sql.query_opt<TaskRow>("UPDATE tasks SET title = ?, done = ? WHERE owner = ? AND id = ? RETURNING id, owner, title, done", [sql.text(new_title), sql.int(new_done), sql.text(owner), sql.int(id)]) {
-                                .Ok(.Some(row)) => .Ok(row_to_task(row)),
-                                .Ok(.None) => .Err(vein.core.not_found("task", std.text.show(id))),
-                                .Err(e) => .Err(map_sql_error(e, "task", std.text.show(id), trace_id)),
-                            }
-                        },
-                        .Ok(.None) => .Err(vein.core.not_found("task", std.text.show(id))),
-                        .Err(e) => .Err(map_sql_error(e, "task", std.text.show(id), trace_id)),
+                    let inner: Result<Option<Task>, sql.Error> = try {
+                        let cols = task_cols()?
+                        let u = sql.Update.new("tasks")?
+                        u.set_if_some(cols.title.name(), title)?
+                        u.set_if_some(cols.done.name(), done)?
+                        if u.is_empty() {
+                            fetch_task(cols, owner, id)?
+                        } else {
+                            u.where_eq(cols.owner.name(), sql.text(owner))?
+                            u.where_eq(cols.id.name(), sql.int(id))?
+                            u.returning_opt<Task>()?
+                        }
                     }
+                    map_sql_result(inner, "task", id_str, trace_id)
                 }
             } catch {
                 _ => .Err(vein.core.unavailable("database unavailable")),
@@ -205,15 +208,22 @@ pub layer TaskStore.Sqlite(
                 .Err(e) => fail e,
             }
         }
+        match row {
+            .Some(task) => task,
+            .None => fail vein.core.not_found("task", id_str),
+        }
     }
     fn delete(owner: str, id: i64, trace_id: str) -> bool fails { vein.core.Error } {
+        let id_str = std.text.show(id)
         std.sync.Shared.with_mutex(db_lock) { mut _guard =>
             let res: Result<bool, vein.core.Error> = try {
                 provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    match try sql.exec("DELETE FROM tasks WHERE owner = ? AND id = ?", [sql.text(owner), sql.int(id)]) {
-                        .Ok(n) => .Ok(n > 0i64),
-                        .Err(e) => .Err(map_sql_error(e, "task", std.text.show(id), trace_id)),
+                    let inner: Result<bool, sql.Error> = try {
+                        let cols = task_cols()?
+                        let n = sql"DELETE FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".exec()?
+                        n > 0i64
                     }
+                    map_sql_result(inner, "task", id_str, trace_id)
                 }
             } catch {
                 _ => .Err(vein.core.unavailable("database unavailable")),
@@ -225,20 +235,16 @@ pub layer TaskStore.Sqlite(
         }
     }
     fn search(owner: str, q: str, trace_id: str) -> Vec<Task> fails { vein.core.Error } {
+        let pattern = "%$q%"
         std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let pattern = "%$q%"
             let res: Result<Vec<Task>, vein.core.Error> = try {
                 provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    match try sql.query_as<TaskRow>("SELECT id, owner, title, done FROM tasks WHERE owner = ? AND title LIKE ? ORDER BY id ASC", [sql.text(owner), sql.text(pattern)]) {
-                        .Ok(list) => {
-                            let out: Vec<Task> = []
-                            for i in 0..list.len() {
-                                out.push(row_to_task(list[i]))
-                            }
-                            .Ok(out)
-                        },
-                        .Err(e) => .Err(map_sql_error(e, "task", "", trace_id)),
+                    let inner: Result<Vec<Task>, sql.Error> = try {
+                        let cols = task_cols()?
+                        let ord = sql.order_by([sql.asc(cols.id)])
+                        sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${sql.like(cols.title, pattern)} $ord".query_as<Task>()?
                     }
+                    map_sql_result(inner, "task", "", trace_id)
                 }
             } catch {
                 _ => .Err(vein.core.unavailable("database unavailable")),

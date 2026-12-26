@@ -124,6 +124,89 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
                 let listed = vein.test.expect_json<TaskListOutput>(list_res, 200u16)?
                 assert listed.tasks.len() == 1u64
 
+                // Unfiltered GET /tasks verifies sql.opt(.None) elision.
+                let list_all_res = app.call(
+                    http.TestReq.get("/tasks")
+                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                        .header("X-Auth-Subject", "alice")
+                        .header("X-Auth-Scopes", "tasks:read")
+                )
+                let listed_all = vein.test.expect_json<TaskListOutput>(list_all_res, 200u16)?
+                assert listed_all.tasks.len() == 1u64
+
+                // Empty PATCH {} follows RFC 7396 no-op read fallback: 200 owner, 404 other tenant.
+                let empty_patch_res = app.call(
+                    http.TestReq.patch("/tasks/${created.id}")
+                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                        .header("X-Auth-Subject", "alice")
+                        .header("X-Auth-Scopes", "tasks:read tasks:write")
+                        .header("Content-Type", "application/json")
+                        .body_json("{}")
+                )
+                let empty_patched = vein.test.expect_json<Task>(empty_patch_res, 200u16)?
+                assert empty_patched.title == "Ship Vein v0.1.0"
+                assert !empty_patched.done
+
+                vein.test.expect_problem(
+                    app.call(
+                        http.TestReq.patch("/tasks/${created.id}")
+                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                            .header("X-Auth-Subject", "bob")
+                            .header("X-Auth-Scopes", "tasks:read tasks:write")
+                            .header("Content-Type", "application/json")
+                            .body_json("{}")
+                    ),
+                    404u16,
+                    "not_found",
+                )?
+
+                // Title-only PATCH retains "Vein" and keeps done == false.
+                let title_patch_res = app.call(
+                    http.TestReq.patch("/tasks/${created.id}")
+                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                        .header("X-Auth-Subject", "alice")
+                        .header("X-Auth-Scopes", "tasks:read tasks:write")
+                        .header("Content-Type", "application/json")
+                        .body_json("{\"title\":\"Ship Vein v0.1.1\"}")
+                )
+                let title_patched = vein.test.expect_json<Task>(title_patch_res, 200u16)?
+                assert title_patched.title == "Ship Vein v0.1.1"
+                assert !title_patched.done
+
+                // Cross-tenant PATCH and DELETE return 404 and leave alice's task intact.
+                vein.test.expect_problem(
+                    app.call(
+                        http.TestReq.patch("/tasks/${created.id}")
+                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                            .header("X-Auth-Subject", "bob")
+                            .header("X-Auth-Scopes", "tasks:read tasks:write")
+                            .header("Content-Type", "application/json")
+                            .body_json("{\"done\":true}")
+                    ),
+                    404u16,
+                    "not_found",
+                )?
+                vein.test.expect_problem(
+                    app.call(
+                        http.TestReq.delete("/tasks/${created.id}")
+                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                            .header("X-Auth-Subject", "bob")
+                            .header("X-Auth-Scopes", "tasks:write")
+                    ),
+                    404u16,
+                    "not_found",
+                )?
+                let alice_check_res = app.call(
+                    http.TestReq.get("/tasks/${created.id}")
+                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                        .header("X-Auth-Subject", "alice")
+                        .header("X-Auth-Scopes", "tasks:read")
+                )
+                let alice_check = vein.test.expect_json<Task>(alice_check_res, 200u16)?
+                assert alice_check.title == "Ship Vein v0.1.1"
+                assert !alice_check.done
+
+                // Done-only PATCH, filtered ?done=true / ?done=false, title-only PATCH keeping done == true.
                 let patched_res = app.call(
                     http.TestReq.patch("/tasks/${created.id}")
                         .header("X-Vein-Proxy-Secret", "edge-task-secret")
@@ -134,7 +217,63 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
                 )
                 let patched = vein.test.expect_json<Task>(patched_res, 200u16)?
                 assert patched.done
-                assert patched.title == "Ship Vein v0.1.0"
+                assert patched.title == "Ship Vein v0.1.1"
+
+                let list_done_res = app.call(
+                    http.TestReq.get("/tasks?done=true")
+                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                        .header("X-Auth-Subject", "alice")
+                        .header("X-Auth-Scopes", "tasks:read")
+                )
+                let listed_done = vein.test.expect_json<TaskListOutput>(list_done_res, 200u16)?
+                assert listed_done.tasks.len() == 1u64
+
+                let list_open_res = app.call(
+                    http.TestReq.get("/tasks?done=false")
+                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                        .header("X-Auth-Subject", "alice")
+                        .header("X-Auth-Scopes", "tasks:read")
+                )
+                let listed_open = vein.test.expect_json<TaskListOutput>(list_open_res, 200u16)?
+                assert listed_open.tasks.len() == 0u64
+
+                let title_patch2_res = app.call(
+                    http.TestReq.patch("/tasks/${created.id}")
+                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                        .header("X-Auth-Subject", "alice")
+                        .header("X-Auth-Scopes", "tasks:read tasks:write")
+                        .header("Content-Type", "application/json")
+                        .body_json("{\"title\":\"Ship Vein v0.1.2\"}")
+                )
+                let title_patched2 = vein.test.expect_json<Task>(title_patch2_res, 200u16)?
+                assert title_patched2.done
+                assert title_patched2.title == "Ship Vein v0.1.2"
+
+                // Missing-ID PATCH returns 404 for both empty and non-empty bodies.
+                vein.test.expect_problem(
+                    app.call(
+                        http.TestReq.patch("/tasks/999999")
+                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                            .header("X-Auth-Subject", "alice")
+                            .header("X-Auth-Scopes", "tasks:read tasks:write")
+                            .header("Content-Type", "application/json")
+                            .body_json("{}")
+                    ),
+                    404u16,
+                    "not_found",
+                )?
+                vein.test.expect_problem(
+                    app.call(
+                        http.TestReq.patch("/tasks/999999")
+                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                            .header("X-Auth-Subject", "alice")
+                            .header("X-Auth-Scopes", "tasks:read tasks:write")
+                            .header("Content-Type", "application/json")
+                            .body_json("{\"done\":true}")
+                    ),
+                    404u16,
+                    "not_found",
+                )?
 
                 // 6. QUERY search miss, hit, tenant isolation, and 304 ETag.
                 let q_alice = app.call(
@@ -191,6 +330,58 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
                     "not_found",
                 )?
             }?
+        }
+    }
+}
+
+test "tasks-api store separates sql.sqlite.Open 503 from inner sql.Error mapping" {
+    match map_sql_result<i64>(.Err(.Constraint), "task", "1", "trace-1") {
+        .Err(.Conflict { code, .. }) => assert code == "sql_constraint",
+        _ => assert false,
+    }
+    match map_sql_result<i64>(.Err(.NotFound), "task", "1", "trace-1") {
+        .Err(.NotFound { resource, id }) => {
+            assert resource == "task"
+            assert id == "1"
+        },
+        _ => assert false,
+    }
+    match map_sql_result<i64>(.Err(.Busy), "task", "1", "trace-1") {
+        .Err(.Unavailable { message }) => assert message == "database busy",
+        _ => assert false,
+    }
+    match map_sql_result<i64>(.Err(.Usage), "task", "1", "trace-1") {
+        .Err(.Internal { trace_id }) => assert trace_id == "trace-1",
+        _ => assert false,
+    }
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "ve")?
+        defer { let _ = try std.r#test.TempDir.close(move tmp) }
+        let uninit_db = tmp.join("empty.db")?
+        let dir_as_db = tmp.path()
+
+        let db_lock = std.sync.Shared.new_mutex<bool>(false)
+        defer std.sync.Shared.release_mutex(move db_lock)
+
+        // Open failure (directory path instead of SQLite file) returns unavailable ("database unavailable").
+        provide { TaskStore.Sqlite(dir_as_db, db_lock) } {
+            match try TaskStore.get("alice", 1i64, "trace-open") {
+                .Err(.Unavailable { message }) => assert message == "database unavailable",
+                _ => assert false,
+            }
+        }
+
+        // Inner sql.Error (missing table on uninitialized DB maps to sql.Error.NotFound in sql.sqlite)
+        // routes through map_sql_result -> map_sql_error (NotFound), not Open unavailable (503).
+        provide { TaskStore.Sqlite(uninit_db, db_lock) } {
+            match try TaskStore.get("alice", 1i64, "trace-inner") {
+                .Err(.NotFound { resource, id }) => {
+                    assert resource == "task"
+                    assert id == "1"
+                },
+                _ => assert false,
+            }
         }
     }
 }
