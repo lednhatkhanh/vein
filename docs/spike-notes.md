@@ -120,6 +120,12 @@
 
 ---
 
+## `v0.2.0` Phase 4 — `std.crypto.Secret<T>` `Wipe` Bound (`vein.auth`)
+
+- **`std.crypto.Secret<str>` is rejected in Blood `v0.0.23`:** `std.crypto.Wipe` is explicitly not implemented for `str` (per `blood show --docs std.crypto.Wipe`, keep secret text in `std.crypto.Secret<Vec<u8>>`). Accordingly, `vein.auth.SessionToken.raw_token` uses `std.crypto.Secret<Vec<u8>>`, with `into_raw(move t)` extracting UTF-8 via `std.bytes.Bytes.to_str` and wiping the secret buffer immediately.
+
+---
+
 ## Locked Phase 1 Decisions
 
 1. **Workspace layout:** Keep `Workspace { members: ["pkg/vein/*", "cmd/*", "examples/*"], grants: [...] }` and `blood-lint.json` `{"lexicon": true}`. Deduplicate transitive `grants` by package name in `workspace.blood` (use the `via: ["http", ...]` entries recorded above once `vein.http` / `vein.trace` are created).

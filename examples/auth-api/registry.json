@@ -67,6 +67,47 @@
       }
     },
     {
+      "name": "CredentialsForm",
+      "doc": "HTML form login credentials",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "email",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "password",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "EmptyOutput",
+      "doc": "Empty redirect response body",
+      "kind": {
+        "OutputObject": {
+          "fields": []
+        }
+      }
+    },
+    {
       "name": "UserOutput",
       "doc": "",
       "kind": {
@@ -390,6 +431,33 @@
         "compat_post_fallback": false,
         "sunset": "",
         "success_status": 200,
+        "deprecation_at": null
+      },
+      "security": "Public"
+    },
+    {
+      "name": "login_form",
+      "kind": "Mutation",
+      "doc": "Browser HTML form login returning 303 redirect with opaque session cookie",
+      "deprecated": null,
+      "input_type": "CredentialsForm",
+      "output_type": "EmptyOutput",
+      "idempotent": false,
+      "http": {
+        "method": "POST",
+        "path": "/login/form",
+        "lane": "Worker",
+        "max_body": null,
+        "accepted_media_types": [
+          "application/x-www-form-urlencoded"
+        ],
+        "produced_media_types": [],
+        "query_params": [],
+        "path_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 303,
         "deprecation_at": null
       },
       "security": "Public"

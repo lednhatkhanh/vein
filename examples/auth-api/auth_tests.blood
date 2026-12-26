@@ -12,17 +12,18 @@ priv fn extract_cookie_pair(set_cookie: str) -> str {
     }
 }
 
-test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fail-closed Bearer, and QUERY cache scope" {
+test "auth-api end-to-end: register, JSON + form login (303), CSRF 403, SessionResolver, logout, fail-closed Bearer, QUERY cache" {
     let reg = auth_registry()
     reg.validate()?
     let routes = auth_routes()?
     let test_csrf = vein.http.CsrfPolicy { profile: .Test }
-    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), ["cookie"], .Some(test_csrf.clone()))?
+    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), ["cookie"], .Some(test_csrf))?
 
     let oa = vein.core.openapi_json(reg)
     assert oa.contains("\"securitySchemes\"")
     assert oa.contains("\"name\": \"__Host-sid\"")
     assert oa.contains("\"bearerFormat\": \"JWT\"")
+    assert oa.contains("\"application/x-www-form-urlencoded\"")
 
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "va")?
@@ -36,7 +37,8 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
         defer release_qc(move qc)
 
         let jwt_secret = config.Value.from_config<vein.config.NonEmptySecret>("0123456789abcdef0123456789abcdef", "JWT_SIGNING_KEY", .Default { key: "JWT_SIGNING_KEY" })?
-        let key_def = vein.auth.JwtKey { kid: "k1", alg: .HS256, secret: jwt_secret }
+        let sign_key = vein.auth.JwtSigningKey.Hs256 { kid: "k1", secret: jwt_secret.clone() }
+        let verify_key = vein.auth.JwtVerifyKey.Hs256 { kid: "k1", secret: jwt_secret }
         let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
         defer h.close()
 
@@ -45,25 +47,24 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
             std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
             let jwt_cfg = vein.auth.JwtConfig.init(vein.auth.JwtConfig {
                 issuer: "auth-api",
-                audience: "auth-api",
-                signing_key: .Some(key_def.clone()),
-                verify_keys: [key_def],
+                accepted_audiences: ["auth-api"],
+                default_audience: "auth-api",
+                signing_key: .Some(sign_key),
+                verify_keys: [verify_key],
             }, .Test)?
             let session_cfg = vein.auth.SessionConfig.init(vein.auth.SessionConfig {
                 cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Test },
-                csrf: test_csrf,
             }, .Test)?
             let hasher = vein.auth.PasswordHasher.new(vein.auth.PasswordHasherConfig.for_tests(), .Test, 4u64)?
             defer hasher.release()
-            let dummy_phc = vein.auth.hash_password(hasher, "dummy-pw")?
 
             provide {
                 UserStore.Sqlite(db_path, db_lock),
-                SessionStoreSqlite(db_path, db_lock),
+                SessionResolverSqlite(db_path, db_lock),
                 vein.http.Authenticator.None,
                 vein.auth.SessionAuth(session_cfg),
                 vein.auth.JwtAuth(jwt_cfg),
-                AuthApiDispatcher(qc, hasher, dummy_phc, jwt_cfg, session_cfg),
+                AuthApiDispatcher(qc, hasher, jwt_cfg, session_cfg),
                 vein.http.AuthLayer(policy),
             } {
                 vein.test.with_app(h) { app =>
@@ -74,11 +75,11 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
                     let reg_res = app.post_json("/register", "{\"email\":\"a@example.com\",\"password\":\"correct horse battery staple\",\"tenant_id\":\"acme\"}")
                     vein.test.expect_status(reg_res, 201u16)?
 
-                    // 3. Unknown email login fails 401 (dummy-hash path).
+                    // 3. Unknown email login fails 401 (verify_optional dummy_phc path).
                     let bad_user = app.post_json("/login", "{\"email\":\"ghost@example.com\",\"password\":\"wrong\"}")
                     vein.test.expect_problem(bad_user, 401u16, "unauthenticated")?
 
-                    // 4. Cross-site login rejected 403 (login CSRF guard).
+                    // 4. Cross-site JSON login rejected 403 by AuthLayer pre-.Public CSRF guard.
                     let csrf_login = app.call(
                         http.TestReq.post("/login")
                             .header("Content-Type", "application/json")
@@ -87,7 +88,28 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
                     )
                     vein.test.expect_problem(csrf_login, 403u16, "forbidden")?
 
-                    // 5. Valid login returns JWT + Set-Cookie.
+                    // 5. Cross-site POST /login/form with NO cookies rejected 403 inside AuthLayer.
+                    let csrf_form = app.call(
+                        http.TestReq.post("/login/form")
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .header("Sec-Fetch-Site", "cross-site")
+                            .body_text("email=a%40example.com&password=correct+horse+battery+staple")
+                    )
+                    vein.test.expect_problem(csrf_form, 403u16, "forbidden")?
+
+                    // 6. Valid POST /login/form returns 303 redirect + Set-Cookie + nosniff.
+                    let form_ok = app.call(
+                        http.TestReq.post("/login/form")
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .header("Sec-Fetch-Site", "same-origin")
+                            .body_text("email=a%40example.com&password=correct+horse+battery+staple")
+                    )
+                    vein.test.expect_status(form_ok, 303u16)?
+                    assert form_ok.header("location") == .Some("/")
+                    assert form_ok.header("x-content-type-options") == .Some("nosniff")
+                    assert form_ok.header("set-cookie").is_some()
+
+                    // 7. Valid JSON login returns JWT + Set-Cookie.
                     let login_res = app.post_json("/login", "{\"email\":\"a@example.com\",\"password\":\"correct horse battery staple\"}")
                     let login_out = vein.test.expect_json<LoginOutput>(login_res, 200u16)?
                     let set_cookie = match login_res.header("set-cookie") {
@@ -99,14 +121,14 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
                     }
                     let cookie_pair = extract_cookie_pair(set_cookie)
 
-                    // 6. GET /me with cookie returns principal + non-secret session_ref.
+                    // 8. GET /me with cookie authenticates via SessionResolver.
                     let me_cookie = app.call(http.TestReq.get("/me").header("Cookie", cookie_pair))
                     let me_out = vein.test.expect_json<MeOutput>(me_cookie, 200u16)?
                     assert me_out.scheme == "cookie"
                     assert me_out.tenant_id == .Some("acme")
                     assert me_out.session_ref == .Some(login_out.session_ref)
 
-                    // 7. Malformed Bearer + valid cookie fails closed (401, never falls through).
+                    // 9. Malformed Bearer + valid cookie fails closed (401, never falls through).
                     let fail_closed = app.call(
                         http.TestReq.get("/me")
                             .header("Authorization", "Bearer malformed.jwt.here")
@@ -114,7 +136,7 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
                     )
                     vein.test.expect_problem(fail_closed, 401u16, "unauthenticated")?
 
-                    // 8. Bearer QUERY /items/search returns 200 + Cache-Control: private + length-prefixed scope_key.
+                    // 10. Bearer QUERY /items/search returns 200 + Cache-Control: private + length-prefixed scope_key.
                     let q_res = app.call(
                         vein.test.query("/items/search")
                             .header("Authorization", "Bearer ${login_out.access_token}")
@@ -125,7 +147,7 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
                     vein.test.expect_private_cache(q_res)?
                     assert q_out.scope_key.starts_with("t4:acme;s")
 
-                    // 9. Cross-site forged POST /logout returns 403; same-origin revokes session.
+                    // 11. Cross-site forged POST /logout returns 403; same-origin revokes session.
                     let csrf_logout = app.call(
                         http.TestReq.post("/logout")
                             .header("Cookie", cookie_pair)
@@ -140,7 +162,7 @@ test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fai
                     )
                     vein.test.expect_status(ok_logout, 200u16)?
 
-                    // 10. Post-logout GET /me returns 401.
+                    // 12. Post-logout GET /me returns 401.
                     let after_logout = app.call(http.TestReq.get("/me").header("Cookie", cookie_pair))
                     vein.test.expect_problem(after_logout, 401u16, "unauthenticated")?
                 }?

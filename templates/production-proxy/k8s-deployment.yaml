@@ -1,4 +1,7 @@
 # Optional static Kubernetes Deployment blueprint (no framework K8s runtime dependency).
+# Termination budget (`terminationGracePeriodSeconds: 30`):
+#   VEIN_PRE_STOP_MS (5s) + VEIN_DRAIN_MS (15s) + VEIN_OTLP_SHUTDOWN_TIMEOUT_MS (3s)
+#   + AsyncDrain / kernel teardown headroom (~7s) = 30s.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,11 +17,30 @@ spec:
         app: vein-api
     spec:
       terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: vein-api
           image: ghcr.io/example/vein-api:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 8080
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
           env:
             - name: VEIN_ENV
               value: "production"
@@ -26,10 +48,21 @@ spec:
               value: "0.0.0.0"
             - name: VEIN_PORT
               value: "8080"
+            - name: VEIN_WORKERS
+              value: "4"
+            - name: VEIN_QUERY_CACHE_MAX_BYTES
+              value: "33554432"
             - name: VEIN_PRE_STOP_MS
               value: "5s"
             - name: VEIN_DRAIN_MS
               value: "15s"
+            - name: VEIN_OTLP_SHUTDOWN_TIMEOUT_MS
+              value: "3000"
+            - name: VEIN_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: vein-api-secrets
+                  key: proxy-secret
             - name: OTEL_SERVICE_NAME
               value: "vein-api"
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
@@ -40,6 +73,10 @@ spec:
                   fieldPath: metadata.name
             - name: OTEL_RESOURCE_ATTRIBUTES
               value: "k8s.pod.name=$(POD_NAME)"
+          startupProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 2
+            failureThreshold: 15
           readinessProbe:
             httpGet: { path: /readyz, port: 8080 }
             periodSeconds: 5

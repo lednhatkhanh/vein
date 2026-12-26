@@ -14,8 +14,8 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
 
 - **Milestones:**
   - `v0.1.1 — Docs Polish & Post-Launch`
-  - `v0.2.0 — Peer Protocols (vein.grpc & vein.gql)`
-  - `Backlog — Future Tracks`
+  - `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`
+  - `Backlog — Future Tracks` (`#2`–`#10`)
 - **Type labels:** `type:feature`, `type:bug`, `type:refactor`, `type:docs`, `type:ci`, `type:security`
 - **Area labels:** `area:core`, `area:http`, `area:log`, `area:trace`, `area:config`, `area:cli`, `area:test`, `area:site`, `area:grpc`, `area:gql`
 - **Workflow labels:**
@@ -27,7 +27,7 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
 ## Architectural Memory
 
 - **Design Specs (EGM):** `docs/designs/<slug>.md` (see `docs/designs/README.md`)
-- **ADRs:** `docs/DECISIONS.md` (`ADR-001`–`ADR-020`)
+- **ADRs:** `docs/DECISIONS.md` (`ADR-001`–`ADR-024`)
 - **Principles & 10-Point Gate:** `docs/PHILOSOPHY.md`
 - **Strategic Roadmap:** `ROADMAP.md` (links to GitHub Milestones & Issues; do not duplicate live checkboxes)
 - **Blood Mechanics & Pitfalls:** `docs/spike-notes.md` and `skills/vein/SKILL.md` (`<= 250` lines)

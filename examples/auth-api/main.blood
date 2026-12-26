@@ -12,16 +12,12 @@ pub fn main() -> u8 {
         defer svc.release()
 
         let db_path = std.sys.Env.var("AUTH_DB_PATH") ?? "./auth-api.sqlite"
-        let raw_jwt_key = match std.sys.Env.var("JWT_SIGNING_KEY") {
-            .Some(v) if !v.trim().is_empty() => v,
-            _ => {
-                std.sys.Stdio.eprintln("auth-api: JWT_SIGNING_KEY is required")
+        let jwt_secret = match try vein.config.env_secret("JWT_SIGNING_KEY") {
+            .Ok(s) => s,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("auth-api: ${e.message()}")
                 return 2u8
             },
-        }
-        let jwt_secret = match try config.Value.from_config<vein.config.NonEmptySecret>(raw_jwt_key, "JWT_SIGNING_KEY", .Env { name: "JWT_SIGNING_KEY" }) {
-            .Ok(s) => s,
-            .Err(_) => return 2u8,
         }
 
         if (try init_db(db_path)).is_err() {
@@ -39,16 +35,18 @@ pub fn main() -> u8 {
         }
         defer { qc.close(); qc.release() }
 
-        let key_def = vein.auth.JwtKey { kid: "primary", alg: .HS256, secret: jwt_secret }
+        let sign_key = vein.auth.JwtSigningKey.Hs256 { kid: "primary", secret: jwt_secret.clone() }
+        let verify_key = vein.auth.JwtVerifyKey.Hs256 { kid: "primary", secret: jwt_secret }
         let csrf = vein.http.CsrfPolicy.from_cors_origins(svc.config.options.cors_origins.view_of(), svc.profile)
         let cookie_pol = vein.http.CookiePolicy { base_name: "sid", profile: svc.profile }
 
         provide { vein.http.ServiceRuntime.Runtime(svc) } {
             let jwt_cfg = match try vein.auth.JwtConfig.init(vein.auth.JwtConfig {
                 issuer: "auth-api",
-                audience: "auth-api",
-                signing_key: .Some(key_def.clone()),
-                verify_keys: [key_def],
+                accepted_audiences: ["auth-api"],
+                default_audience: "auth-api",
+                signing_key: .Some(sign_key),
+                verify_keys: [verify_key],
             }, svc.profile) {
                 .Ok(c) => c,
                 .Err(e) => {
@@ -58,7 +56,6 @@ pub fn main() -> u8 {
             }
             let session_cfg = match try vein.auth.SessionConfig.init(vein.auth.SessionConfig {
                 cookie: cookie_pol,
-                csrf,
             }, svc.profile) {
                 .Ok(c) => c,
                 .Err(e) => {
@@ -74,10 +71,6 @@ pub fn main() -> u8 {
                 },
             }
             defer hasher.release()
-            let dummy_phc = match try vein.auth.hash_password(hasher, "dummy-constant-timing-sentinel") {
-                .Ok(p) => p,
-                .Err(_) => return 1u8,
-            }
             let routes = match try auth_routes() {
                 .Ok(r) => r,
                 .Err(e) => {
@@ -85,7 +78,7 @@ pub fn main() -> u8 {
                     return 2u8
                 },
             }
-            let policy = match try vein.http.AuthPolicy.from_registry(auth_registry(), routes.view_of(), ["cookie"], .Some(session_cfg.csrf.clone())) {
+            let policy = match try vein.http.AuthPolicy.from_registry(auth_registry(), routes.view_of(), ["cookie"], .Some(csrf)) {
                 .Ok(p) => p,
                 .Err(e) => {
                     std.sys.Stdio.eprintln("auth-api: invalid auth policy: ${e.message()}")
@@ -95,11 +88,11 @@ pub fn main() -> u8 {
             provide {
                 http.SseHub.None,
                 UserStore.Sqlite(db_path, db_lock),
-                SessionStoreSqlite(db_path, db_lock),
+                SessionResolverSqlite(db_path, db_lock),
                 vein.http.Authenticator.None,
                 vein.auth.SessionAuth(session_cfg),
                 vein.auth.JwtAuth(jwt_cfg),
-                AuthApiDispatcher(qc, hasher, dummy_phc, jwt_cfg, session_cfg),
+                AuthApiDispatcher(qc, hasher, jwt_cfg, session_cfg),
                 vein.http.AuthLayer(policy),
             } {
                 svc.serve()

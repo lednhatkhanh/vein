@@ -2102,5 +2102,33 @@ test "WsHub enforces room/member limits, duplicate join no-op, slow-consumer evi
         assert s1.is_evicted()
         assert hub_mem_cap.evicted_slow_consumers() == 1u64
         assert hub_mem_cap.member_count("r1") == 0u64
+
+        // O(1) swap_remove index-consistency regression on RealtimeHandle wakers.
+        rt.register_ws_waker(1u64, waker.share())
+        rt.register_ws_waker(2u64, waker.share())
+        rt.register_ws_waker(3u64, waker.share())
+        rt.unregister_ws_waker(1u64)
+        rt.unregister_ws_waker(3u64)
+        rt.unregister_ws_waker(2u64)
+
+        // O(1) swap_remove index-consistency regression on WsHub rooms.
+        let ch3 = std.sync.Channel.new<WsOutbound>(2u64)
+        defer std.sync.Channel.close_drain(move ch3) { move _ => () }
+        let ev3 = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move ev3)
+        let s3 = WsSender { conn_id: http.ConnId { slot: 3u32, gen: 1u32 }, sink: ch3.sink(), waker: waker.share(), evicted: ev3.share() }
+        defer s3.release()
+        let hub_swap = WsHub.new(sip_key, 4u64, 4u64)
+        defer hub_swap.close()
+        hub_swap.join("r1", s1.share())?
+        hub_swap.join("r2", s2.share())?
+        hub_swap.join("r3", s3.share())?
+        hub_swap.leave_all(s1.conn_id())
+        assert hub_swap.member_count("r1") == 0u64
+        assert hub_swap.member_count("r3") == 1u64
+        assert hub_swap.broadcast_text("r3", "hi") == 1u64
+        hub_swap.leave_all(s3.conn_id())
+        assert hub_swap.member_count("r3") == 0u64
+        assert hub_swap.member_count("r2") == 1u64
     }
 }

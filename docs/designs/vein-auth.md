@@ -1,9 +1,16 @@
 # Vein Auth, Authorization, JWT & Session Primitives
 
 * **Author:** Khanh Le
-* **Status:** Implemented
+* **Status:** Implemented *(partially superseded by `ADR-024` / [vein-v020-boundary.md](./vein-v020-boundary.md))*
 * **Date:** 2026-12-26
 * **Linked Milestone / Issues:** `v0.1.1 — Docs Polish & Post-Launch` (`#17`, `#18`, `#19`)
+
+> [!IMPORTANT]
+> **Partially Superseded by `ADR-024` (`v0.2.0`):** `docs/designs/vein-v020-boundary.md` supersedes this baseline on:
+> 1. **`SessionStore` / `StoredSession` / write-side helpers** → replaced by schema-less 1-method `SessionResolver` + linear `SessionToken` (`std.crypto.Secret<Vec<u8>>`, `mint_session_token`, `hash_session_token`).
+> 2. **`JwtKey` (incl. 64-hex Ed25519 decoding) & single `audience`** → split into `JwtSigningKey` / `JwtVerifyKey` (strict 32-byte base64url-no-pad Ed25519) + `accepted_audiences` / `default_audience`.
+> 3. **`PasswordHasher.verify_password`** → replaced by `verify_optional` with startup-precomputed `dummy_phc`, `max_verify_*` + `checked_mul` caps, and `ctx.trace` span parenting.
+> 4. **CSRF placement & Origin check** → moved into `AuthLayer` (with pre-`.Public` `CsrfMode.RequireBrowserOrigin`, scheme-safe `Origin`-vs-`Host` matching, and duplicate/non-UTF-8 header rejection; removed duplicate `check_cookie_csrf` inside `SessionAuth`).
 
 --------------------------------------------------------------------------------
 

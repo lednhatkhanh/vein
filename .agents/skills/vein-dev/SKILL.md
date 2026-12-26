@@ -25,7 +25,7 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/*`. Fo
 ## Fixing a Bug
 
 1. Write a failing regression test first in the matching `*_tests.blood` file.
-2. Keep a single source of truth (e.g., `vein.core.openapi_json` shared by `vein.http` and `vein-cli`, `RouteSpec.from_op` matching `Registry`, single-sourced `templates/production-proxy/`).
+2. Keep a single source of truth (e.g., `vein.core.openapi_json` shared by `vein.http` and `vein-cli`, `routes_from_registry` matching `Registry`, single-sourced `templates/production-proxy/`).
 3. If `examples/*` registry/OpenAPI outputs are affected, run `./scripts/regen.sh`.
 4. Verify with `./scripts/check.sh fast <target>`, then `./scripts/check.sh`.
 
@@ -36,7 +36,7 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/*`. Fo
 | `vein.core` | Pure tests + `verify.property`; avoid `str.clear()` (demotes pure tests to `HostEffectful`). |
 | `vein.config` | `Env.Test` + `MemFs`; test `VEIN_ENV` profile precedence, all-errors-at-once validation, `NonEmptySecret` redaction, and `explain_sources`. |
 | `vein.log` | `Clock.Fixed` + `new_sink_state()` / `new_async_sink()` + `log.Ring.Buffer` (`Stdio.Capture`); test priority drops, ANSI/C1/UTF-8/secret/`QUERY` redaction, and `<= 14 KiB` CRI truncation. |
-| `vein.trace` | `Clock.Test` + `Tracer.Memory` / `BatchWithProbes` + `http.Client.Stub`; test `otel.Baggage`, probe unsampling, and ordered `flush_traces_and_logs`. |
+| `vein.trace` | `Clock.Test` + `Tracer.Memory` / `Tracer.Batch` + `http.Client.Stub`; test `otel.Baggage`, probe unsampling, and bounded `flush_traces_bounded` (Stage 5a before Stage 5b `AsyncDrain`). |
 | `vein.http` | Socket-free `CompiledRoutes`/`AdapterExchangeCompiled` + live ephemeral TCP (`port: 0`) & `/tmp` Unix sockets (`TempDir.new_in("/tmp", "vs")`) with `Signals.Test` for HTTP, `QUERY`, SSE (`SseHub`), WebSockets (`WsHub`, `1002`/`1007`/`1009`/`1001` drain), and graceful shutdown. |
 | `vein.test` | `Harness` + `with_app` (`TestExchange` runs both `Inline` & `Worker` lanes) + loopback `open_sse_*` / `connect_ws_*` (`realtime.blood`). |
 | `vein-cli` | `MemFs` + `Stdio.Capture` + `Env.Test` + `Clock.Fixed`; keep `doctor --strict` free of heuristic false positives (`doctor.blood` uses exact repo-relative self-exclusions). |

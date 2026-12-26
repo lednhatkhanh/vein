@@ -1,4 +1,4 @@
-Vein ships first-class **Server-Sent Events (`OpKind.Stream`)** and **RFC 6455 WebSockets (`OpKind.BidiStream`)** inside `vein.http` (`ADR-017`), wired directly into `ServerLifecycle` shutdown draining, `ProxyAuth`, and zero-payload summary telemetry.
+Vein ships first-class **Server-Sent Events (`OpKind.Stream`)** and **RFC 6455 WebSockets (`OpKind.BidiStream`)** inside `vein.http` (`ADR-017`, `ADR-024`), wired directly into `ServerLifecycle` shutdown draining, `AuthLayer`, `RealtimeHandle`, `nosniff`, and zero-payload summary telemetry.
 
 ## 1. Declare SSE (`GET` & `QUERY`) and WebSocket Routes
 
@@ -72,7 +72,7 @@ priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseH
 }
 ```
 
-## 3. RFC 6455 WebSocket Lifecycle (`WsHub`, `1001` Drain)
+## 3. RFC 6455 WebSocket Lifecycle (`WsHub`, `WsEnqueueOutcome`, `1001` Drain)
 
 ```blood
 fn on_ws_upgrade(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request, info: vein.http.WsUpgradeInfo) -> vein.http.WsAccept fails { vein.core.Error } {
@@ -80,7 +80,9 @@ fn on_ws_upgrade(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Req
 }
 fn on_ws_open(route_id: u32, _ctx: vein.core.Context, _info: vein.http.WsSessionInfo, sender: vein.http.WsSender) {
     if route_id == ROUTE_WS_CHAT {
-        let _ = hub.join("general", sender.share())
+        if (try hub.join("general", sender.share())).is_err() {
+            let _ = sender.close(1013u16, "try_again_later")
+        }
     }
 }
 fn on_ws_close(_route_id: u32, _ctx: vein.core.Context, info: vein.http.WsSessionInfo) {
@@ -117,10 +119,10 @@ sequenceDiagram
     participant Hubs as SseHub / WsHub
     Client->>Vein: GET or QUERY /events/feed
     Vein->>Hubs: subscribe(room)
-    Vein-->>Client: 200 text/event-stream (welcome)
+    Vein-->>Client: 200 text/event-stream (nosniff, welcome)
     Client->>Vein: GET /ws/chat (Upgrade: websocket)
     Vein->>Hubs: join(room, WsSender)
-    Vein-->>Client: 101 Switching Protocols
+    Vein-->>Client: 101 Switching Protocols (nosniff)
     Note over Vein,Hubs: SIGTERM triggers Stage 4 drain
     Hubs-->>Client: Close 1001 Going Away
 ```

@@ -10,7 +10,7 @@ Vein is an **agent-first, human-ergonomic** backend framework on Blood `v0.0.23`
 4. **Maximize Blood power** — build only what Blood lacks; reuse `std` and `pkg/*` (`@derive(std.Json)`, `std.json.Writer`, `pkg/config`, `http.{ProblemDetails, MethodSet, SseHub, ws_decode_frame, ws_encode_frame, HttpStream, WsConn}`, `otel.Baggage`, `cli.Spec`, `Signals.Test`, `SecureMap`).
 5. **Never trade correctness, security, or Blood idioms for speed** — optimize via zero-RC buffers, static dispatch, `CompiledRoutes`, and `OffloadGate`, never by skipping validation, `scope_key`, handle owner checks, `Origin` allowlists, encoding, or telemetry.
 6. **Built-in graceful shutdown (`ADR-006`, `ADR-017`)** — `vein.http` owns the 5-stage shutdown lifecycle + `shareable service ServerLifecycle` (draining HTTP, SSE, WebSockets with `1001 Going Away`, OTLP spans, and async logs in order).
-7. **Pure core & zero SQL deps (`ADR-002`)** — `pkg/vein/core/package.blood` MUST remain `caps: []` and `deps: []` (`verify` in `test_deps` only); zero SQL/Redis deps inside `vein.*` (`vein-cli` depends only on `vein.core`).
+7. **Pure core & zero SQL deps (`ADR-002`)** — `pkg/vein/core/package.blood` MUST remain `caps: []` and `deps: []` (`verify` in `test_deps` only); zero SQL/Redis deps inside `vein.*` or `cmd/vein-cli` (enforced by `vein doctor --strict`, exit `2`).
 
 ## Required Reading & Official Tracker
 
@@ -20,7 +20,7 @@ Consult these sources before designing or changing APIs, architecture, or behavi
 - [ROADMAP.md](./ROADMAP.md) — **Strategic roadmap & milestone index** linking to GitHub Milestones & Issues (never create shadow `TODO.md` files).
 - [docs/designs/README.md](./docs/designs/README.md) — EGM-reviewed design specs (`docs/designs/<slug>.md`).
 - [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
-- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-023`).
+- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-024`).
 - [PLAN.md](./PLAN.md) & [README.md](./README.md) — Architecture reference, package `caps` table, and CLI index.
 - [.agents/workflow.md](./.agents/workflow.md), [.agents/skills/vein-workflow/SKILL.md](./.agents/skills/vein-workflow/SKILL.md) & [.agents/agents/vein-reviewer.md](./.agents/agents/vein-reviewer.md) — Repo workflow config, EGM + GitHub PR runbook & fresh-context Goldfish diff reviewer.
 - [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
@@ -43,7 +43,7 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth` in production) extern
 4. **Regenerate artifacts** — after editing `examples/*/schema.blood` or `cmd/vein-cli/`:
    - `./scripts/regen.sh`
 5. **Finish gate (mandatory before completing any task or opening a PR)**:
-   - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api`, `realtime-chat`, `tasks-api`, `auth-api` & `vein-docs` + `--export-static` smoke check, runs `vein doctor --strict`, and verifies zero OpenAPI/registry/Caddyfile drift)
+   - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api`, `realtime-chat`, `tasks-api`, `auth-api` & `vein-docs` + `--export-static` smoke check, runs `vein doctor --strict`, verifies zero OpenAPI/registry/Caddyfile drift, and runs the offline `vein new demo` smoke test)
    - `./scripts/security-check.sh` (runs `--asan`, `--ubsan`, and VM `--fuzz` on `pkg/vein/http`, `pkg/vein/log`, and `pkg/vein/auth`)
 6. **PR-only delivery & review (`main` is protected)**:
    - Always work on a branch (`feat/`, `fix/`, `refactor/`, `docs/`, `chore/`, `release/`) and open a PR with `Closes #<n>`. Never push directly to `main` or run `gh pr merge --admin` (blocked by `.agents/hooks/guard-git-main.py` and GitHub Rulesets).
