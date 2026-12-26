@@ -324,9 +324,9 @@ pub fn docs_only(pages: [DocPage]) -> Vec<DocPage> {
     out
 }
 
-/// Renders Markdown to sanitized HTML (`md.to_html` escapes raw HTML and validates link URLs).
+/// Renders Markdown to sanitized, syntax-highlighted HTML (`md.to_html` escapes raw HTML and validates link URLs).
 pub fn render_markdown(markdown: str) -> html.Html {
-    html.Html.raw_trusted(md.to_html(markdown))
+    html.Html.raw_trusted(highlight_markdown_html(md.to_html(markdown)))
 }
 
 /// Renders the htmx-swappable prose fragment for a single documentation page.

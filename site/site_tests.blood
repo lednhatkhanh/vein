@@ -35,6 +35,9 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
                 assert home_text.contains("VEIN")
                 assert home_text.contains("107,262 RPS")
                 assert home_text.contains("ServiceRuntime")
+                assert home_text.contains("id=\"vein-stamp-ink\"")
+                assert home_text.contains("tk-k")
+                assert home_text.contains("<mark>ServiceRuntime</mark>")
 
                 let bench = app.get("/benchmarks")
                 vein.test.expect_status(bench, 200u16)?
@@ -172,6 +175,18 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         let llms_full = std.sys.Fs.read_text("/gh/llms-full.txt")?
         assert llms_full.contains("URL: /vein/docs/http-query")
     }
+}
+
+test "vein-docs highlights Blood code server-side with ink-brush marks and escapes XSS" {
+    let md_src = "```blood\n@derive(std.Json)\npub struct Observation {\n    pub name: str,\n}\n```\n"
+    let rendered = render_markdown(md_src)
+    let text = rendered.as_str()
+    assert text.contains("prose-code-wrap")
+    assert text.contains("tk-a")
+    assert text.contains("tk-k")
+    assert text.contains("tk-t")
+    assert text.contains("<mark>std.Json</mark>")
+    assert text.contains("data-copy=\"code-blk-0\"")
 }
 
 test "vein-docs escapes raw HTML and script tags in Markdown" {

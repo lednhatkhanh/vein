@@ -20,13 +20,22 @@
     --accent-bright: #ff4057;
     --bar-go: #5e5d58;
     --bar-axum: #b8b5ae;
-    --syn-keyword: #ff4057;
-    --syn-type: #78d5da;
-    --syn-string: #a3d9a5;
-    --syn-number: #f2be6b;
-    --syn-comment: #7c7a74;
-    --syn-prop: #edebe7;
-    --syn-op: #9a9892;
+    --syn-keyword: #dc1f3a;
+    --syn-type: #a8a195;
+    --syn-string: #d1bc8c;
+    --syn-number: #d1bc8c;
+    --syn-comment: #686868;
+    --syn-prop: #ffffff;
+    --syn-op: #686868;
+    --tk-k: var(--crimson);
+    --tk-t: #a8a195;
+    --tk-a: #ffffff;
+    --tk-f: #ffffff;
+    --tk-s: #d1bc8c;
+    --tk-n: #d1bc8c;
+    --tk-p: #686868;
+    --tk-c: #686868;
+    --mark-fg: #090909;
     --grain: rgba(255, 255, 255, 0.035);
     --focus: #ff4057;
 }
@@ -47,13 +56,22 @@
     --accent-bright: #a61228;
     --bar-go: #8f8a80;
     --bar-axum: #4a4843;
-    --syn-keyword: #a61228;
-    --syn-type: #1c5d7a;
-    --syn-string: #2b6a40;
+    --syn-keyword: #c81932;
+    --syn-type: #635e56;
+    --syn-string: #8f4b10;
     --syn-number: #8f4b10;
-    --syn-comment: #5a5752;
+    --syn-comment: #767067;
     --syn-prop: #111111;
-    --syn-op: #5a5752;
+    --syn-op: #8a847a;
+    --tk-k: var(--crimson);
+    --tk-t: #635e56;
+    --tk-a: #111111;
+    --tk-f: #111111;
+    --tk-s: #8f4b10;
+    --tk-n: #8f4b10;
+    --tk-p: #8a847a;
+    --tk-c: #767067;
+    --mark-fg: #f5f3ee;
     --grain: rgba(0, 0, 0, 0.03);
     --focus: #c81932;
 }
@@ -273,28 +291,37 @@ a {
 }
 
 /* Ink stamps */
-.ink-stamp {
+.ink-stamp,
+.ink-stamp-alt {
     display: inline-block;
-    background: var(--crimson);
+    position: relative;
+    isolation: isolate;
+    background: transparent;
     color: var(--on-crimson);
-    padding: 1px 7px;
-    margin: 0 1px;
-    border-radius: 2px;
+    padding: 0 7px;
+    margin: 0 2px;
     font-weight: 500;
-    transform: rotate(-0.35deg);
     line-height: 1.35;
 }
 
-.ink-stamp-alt {
-    display: inline-block;
+.ink-stamp::before,
+.ink-stamp-alt::before {
+    content: "";
     background: var(--crimson);
-    color: var(--on-crimson);
-    padding: 1px 7px;
-    margin: 0 1px;
+    position: absolute;
+    z-index: -1;
+    filter: url(#vein-stamp-ink);
+    pointer-events: none;
     border-radius: 2px;
-    font-weight: 500;
+    inset: 0.06em -0.15ch;
+}
+
+.ink-stamp::before {
+    transform: rotate(-0.35deg);
+}
+
+.ink-stamp-alt::before {
     transform: rotate(0.25deg);
-    line-height: 1.35;
 }
 
 .badge {
@@ -826,11 +853,37 @@ a {
     background: transparent !important;
 }
 
-.syn-kw { color: var(--syn-keyword); }
-.syn-ty { color: var(--syn-type); }
-.syn-str { color: var(--syn-string); }
-.syn-num { color: var(--syn-number); }
-.syn-cm { color: var(--syn-comment); }
+.syn-kw, .tk-k { color: var(--tk-k); }
+.syn-ty, .tk-t { color: var(--tk-t); }
+.syn-str, .tk-s { color: var(--tk-s); }
+.syn-num, .tk-n { color: var(--tk-n); }
+.syn-cm, .tk-c { color: var(--tk-c); font-style: italic; }
+.tk-a { color: var(--tk-a); }
+.tk-f { color: var(--tk-f); }
+.tk-p { color: var(--tk-p); }
+
+.code-block mark,
+.prose pre code mark {
+    color: var(--mark-fg);
+    position: relative;
+    display: inline-block;
+    isolation: isolate;
+    background: transparent;
+    font-weight: 700;
+    padding: 0 0.1ch;
+}
+
+.code-block mark::before,
+.prose pre code mark::before {
+    content: "";
+    background: var(--crimson);
+    position: absolute;
+    z-index: -1;
+    filter: url(#vein-stamp-ink);
+    pointer-events: none;
+    border-radius: 2px;
+    inset: 0.08em -0.26ch;
+}
 
 .schematic-row {
     display: flex;
