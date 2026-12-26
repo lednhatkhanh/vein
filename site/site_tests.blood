@@ -10,7 +10,7 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
         std.sys.Fs.make_dir_all(content_dir)?
         std.sys.Fs.make_dir_all(logo_dir)?
         let md_body = "# Vein\n\nMinimal static **Vein** site.\n"
-        let query_md = "## Declaring `QUERY`\n\nUse `RouteSpec.from_op` and `QueryCache.get_or_compute`.\n\n```sh\n## fake heading inside code block\necho ok\n```\n\n## Caching & Headers\n\n`Cache-Control: private`.\n"
+        let query_md = "## Declaring `QUERY`\n\nUse `routes_from_registry` and `QueryCache.get_or_compute`.\n\n```sh\n## fake heading inside code block\necho ok\n```\n\n## Caching & Headers\n\n`Cache-Control: private`.\n"
         let query_path = std.path.join(content_dir, "http-query.md")
         std.sys.write_text(std.path.join(content_dir, "index.md"), md_body)?
         std.sys.write_text(query_path, query_md)?
@@ -81,7 +81,7 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
                 vein.test.expect_status(doc, 200u16)?
                 let doc_text = doc.body_text()?
                 assert doc_text.contains("RFC 10008 HTTP QUERY")
-                assert doc_text.contains("RouteSpec.from_op")
+                assert doc_text.contains("routes_from_registry")
                 assert doc_text.contains("v0.2+ EXTENSIONS")
                 assert doc_text.contains("<h2 id=\"declaring-query\">Declaring <code>QUERY</code></h2>")
                 assert doc_text.contains("<h2 id=\"caching-headers\">Caching &amp; Headers</h2>")
@@ -108,6 +108,15 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
                 assert (md_neg.header("content-type") ?? "").contains("text/markdown")
                 assert md_neg.body_text()? == md_body
 
+                // Quality-factor negotiation must prefer text/html over lower-q or q=0 text/markdown.
+                let html_pref = app.call(http.TestReq.get("/").header("Accept", "text/html;q=0.9, text/markdown;q=0.1"))
+                vein.test.expect_status(html_pref, 200u16)?
+                assert (html_pref.header("content-type") ?? "").contains("text/html")
+
+                let md_zero = app.call(http.TestReq.get("/").header("Accept", "text/markdown;q=0"))
+                vein.test.expect_status(md_zero, 200u16)?
+                assert (md_zero.header("content-type") ?? "").contains("text/html")
+
                 let raw_md = app.get("/index.md")
                 vein.test.expect_status(raw_md, 200u16)?
                 assert raw_md.body_text()? == md_body
@@ -120,7 +129,7 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
 
                 let llms_full = app.get("/llms-full.txt")
                 vein.test.expect_status(llms_full, 200u16)?
-                assert llms_full.body_text()?.contains("RouteSpec.from_op")
+                assert llms_full.body_text()?.contains("routes_from_registry")
 
                 let css = app.get("/static/site.css")
                 vein.test.expect_status(css, 200u16)?
@@ -144,7 +153,7 @@ test "vein-docs export_static writes multi-page HTML, Markdown, llms bundles, an
         std.sys.Fs.make_dir_all("/content")?
         std.sys.Fs.make_dir_all("/static")?
         std.sys.write_text("/content/index.md", "# Vein Static\n\nExported bundle.\n")?
-        std.sys.write_text("/content/http-query.md", "## Query\n\nUse `RouteSpec.from_op`.\n")?
+        std.sys.write_text("/content/http-query.md", "## Query\n\nUse `routes_from_registry`.\n")?
         std.sys.write_text("/static/site.css", ":root { --ground: #000; }\n")?
         std.sys.write_text("/static/site.js", "console.log('ok');\n")?
         std.sys.write_text("/static/dither-anim.js", "console.log('dither');\n")?
@@ -157,7 +166,7 @@ test "vein-docs export_static writes multi-page HTML, Markdown, llms bundles, an
         assert std.sys.Fs.read_text("/dist/benchmarks/index.html")?.contains("107,262")
         assert std.sys.Fs.read_text("/dist/docs/http-query/index.html")?.contains("RFC 10008 HTTP QUERY")
         assert std.sys.Fs.read_text("/dist/docs/http-query/index.html")?.contains("<h2 id=\"query\">Query</h2>")
-        assert std.sys.Fs.read_text("/dist/docs/http-query.md")?.contains("RouteSpec.from_op")
+        assert std.sys.Fs.read_text("/dist/docs/http-query.md")?.contains("routes_from_registry")
         assert std.sys.Fs.read_text("/dist/llms.txt")?.contains("/llms-full.txt")
         assert std.sys.Fs.read_text("/dist/llms-full.txt")?.contains("Vein Static")
         assert std.sys.Fs.read_text("/dist/static/site.css")?.contains("--ground")

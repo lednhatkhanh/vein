@@ -10,10 +10,12 @@ pub struct WsOptions {
     pub require_subprotocol: bool = false
     pub max_frame_bytes: u64 = 65_536u64
     pub max_message_bytes: u64 = 262_144u64
+    pub max_fragments: u64 = 128u64
     pub max_outbound_queue: u64 = 64u64
     pub ping_interval_ms: u64 = 30_000u64
+    pub pong_timeout_ms: u64 = 10_000u64
     pub idle_timeout_ms: u64 = 60_000u64
-    pub close_timeout_ms: u64 = 500u64
+    pub close_timeout_ms: u64 = 1_000u64
 }
 
 /// Validated upgrade metadata passed to `Dispatcher.on_ws_upgrade`.
@@ -64,6 +66,7 @@ pub linear struct WsSender {
     priv conn_id: http.ConnId
     priv sink: std.sync.Sink<WsOutbound>
     priv waker: std.sys.Waker
+    priv evicted: std.sync.Shared<std.sync.Atomic<bool>>
 }
 
 pub fn WsSender.share(s: WsSender) -> WsSender {
@@ -71,41 +74,72 @@ pub fn WsSender.share(s: WsSender) -> WsSender {
         conn_id: s.conn_id,
         sink: s.sink.share(),
         waker: s.waker.share(),
+        evicted: s.evicted.share(),
     }
 }
 
 pub fn WsSender.release(move s: WsSender) {
-    let WsSender { conn_id: _, sink, waker } = move s
+    let WsSender { conn_id: _, sink, waker, evicted } = move s
     sink.release()
     waker.release()
+    std.sync.Shared.release_atomic(move evicted)
 }
 
 pub fn WsSender.conn_id(s: WsSender) -> http.ConnId {
     s.conn_id
 }
 
+pub fn WsSender.share_waker(s: WsSender) -> std.sys.Waker {
+    s.waker.share()
+}
+
+pub fn WsSender.mark_evicted(s: WsSender) {
+    std.sync.Shared.with(s.evicted) { f => f.store(true, .Release) }
+}
+
+pub fn WsSender.is_evicted(s: WsSender) -> bool {
+    std.sync.Shared.with(s.evicted) { f => f.load(.Acquire) }
+}
+
+@derive(Copy, Eq)
+pub enum WsEnqueueOutcome {
+    Sent
+    Full
+    Closed
+}
+
+pub fn WsSender.try_enqueue_text_no_wake(s: WsSender, text: str) -> WsEnqueueOutcome {
+    match s.sink.try_send(.Text(text.clone())) {
+        .Ok(()) => .Sent,
+        .Err(.Full { .. }) => .Full,
+        .Err(.Closed { .. }) => .Closed,
+    }
+}
+
+pub fn WsSender.try_enqueue_binary_no_wake(s: WsSender, data: [u8]) -> WsEnqueueOutcome {
+    match s.sink.try_send(.Binary(data.to_vec())) {
+        .Ok(()) => .Sent,
+        .Err(.Full { .. }) => .Full,
+        .Err(.Closed { .. }) => .Closed,
+    }
+}
+
 pub fn WsSender.send_text(s: WsSender, text: str) -> bool {
-    let ok = match s.sink.try_send(.Text(text.clone())) {
-        .Ok(()) => true,
-        .Err(.Full { .. }) => false,
-        .Err(.Closed { .. }) => false,
-    }
-    if ok {
+    if s.try_enqueue_text_no_wake(text) == .Sent {
         s.waker.wake()
+        true
+    } else {
+        false
     }
-    ok
 }
 
 pub fn WsSender.send_binary(s: WsSender, data: [u8]) -> bool {
-    let ok = match s.sink.try_send(.Binary(data.to_vec())) {
-        .Ok(()) => true,
-        .Err(.Full { .. }) => false,
-        .Err(.Closed { .. }) => false,
-    }
-    if ok {
+    if s.try_enqueue_binary_no_wake(data) == .Sent {
         s.waker.wake()
+        true
+    } else {
+        false
     }
-    ok
 }
 
 pub fn WsSender.send_ping(s: WsSender, data: [u8]) -> bool {
@@ -154,140 +188,6 @@ pub linear struct WsHandover {
 pub fn WsHandover.abort_close(move h: WsHandover) needs { std.sys.Net } {
     let WsHandover { pending: _, detached } = move h
     detached.close()
-}
-
-priv struct WsHubMember {
-    room: str
-    sender: WsSender
-}
-
-priv struct WsHubState {
-    members: Vec<WsHubMember> = []
-    max_members: u64 = 4_096u64
-    room_counts: std.SecureMap<str, u64>
-    max_rooms: u64 = 256u64
-}
-
-/// HashDoS-resistant, room-scoped WebSocket broadcast hub.
-/// Release every owned handle via `WsHub.close`.
-pub struct WsHub {
-    priv state: std.sync.Shared<std.sync.Mutex<WsHubState>>
-}
-
-pub fn WsHub.new(sip_key: std.crypto.SipKey, max_rooms: u64 = 256u64) -> WsHub {
-    WsHub {
-        state: std.sync.Shared.new_mutex<WsHubState>(WsHubState {
-            room_counts: std.SecureMap.with_key<str, u64>(sip_key),
-            max_rooms: if max_rooms == 0u64 { 256u64 } else { max_rooms },
-        }),
-    }
-}
-
-pub fn WsHub.share(hub: WsHub) -> WsHub {
-    WsHub { state: hub.state.share() }
-}
-
-pub fn WsHub.close(move hub: WsHub) {
-    std.sync.Shared.release_mutex_with(move hub.state) { move st =>
-        let WsHubState { members, .. } = move st
-        for m in move members {
-            let WsHubMember { room: _, sender } = move m
-            sender.release()
-        }
-    }
-}
-
-pub fn WsHub.join(hub: WsHub, room: str, move sender: WsSender) -> bool {
-    let rejected: Option<WsSender> = std.sync.Shared.with_mutex(hub.state) { mut st =>
-        if st.members.len() >= st.max_members {
-            return .Some(move sender)
-        }
-        let cid = sender.conn_id()
-        for i in 0..st.members.len() {
-            if st.members[i].room == room && st.members[i].sender.conn_id() == cid {
-                return .Some(move sender)
-            }
-        }
-        let current = st.room_counts.get_cloned_str(room) ?? 0u64
-        if current == 0u64 && st.room_counts.len() >= st.max_rooms {
-            return .Some(move sender)
-        }
-        st.room_counts.insert(room.clone(), current + 1u64)
-        st.members.push(WsHubMember { room: room.clone(), sender: move sender })
-        .None
-    }
-    match move rejected {
-        .Some(s) => {
-            s.release()
-            false
-        },
-        .None => true,
-    }
-}
-
-pub fn WsHub.leave_all(hub: WsHub, conn_id: http.ConnId) {
-    let removed: Vec<WsSender> = std.sync.Shared.with_mutex(hub.state) { mut st =>
-        let kept: Vec<WsHubMember> = Vec.new_linear<WsHubMember>()
-        let dropped: Vec<WsSender> = Vec.new_linear<WsSender>()
-        let old = std.mem.replace(mut st.members, Vec.new_linear<WsHubMember>())
-        for m in move old {
-            let WsHubMember { room, sender } = move m
-            if sender.conn_id() == conn_id {
-                let c = st.room_counts.get_cloned_str(room) ?? 1u64
-                if c <= 1u64 {
-                    let _ = st.room_counts.remove(room)
-                } else {
-                    st.room_counts.insert(room, c - 1u64)
-                }
-                dropped.push_linear(move sender)
-            } else {
-                kept.push_linear(WsHubMember { room, sender: move sender })
-            }
-        }
-        let empty = std.mem.replace(mut st.members, move kept)
-        for m in move empty {
-            let WsHubMember { room: _, sender } = move m
-            sender.release()
-        }
-        dropped
-    }
-    for s in move removed {
-        s.release()
-    }
-}
-
-pub fn WsHub.member_count(hub: WsHub, room: str) -> u64 {
-    std.sync.Shared.with_mutex(hub.state) { mut st =>
-        st.room_counts.get_cloned_str(room) ?? 0u64
-    }
-}
-
-pub fn WsHub.broadcast_text(hub: WsHub, room: str, text: str) -> u64 {
-    std.sync.Shared.with_mutex(hub.state) { mut st =>
-        let sent: u64 = 0u64
-        for i in 0..st.members.len() {
-            if st.members[i].room == room {
-                if st.members[i].sender.send_text(text) {
-                    sent += 1u64
-                }
-            }
-        }
-        sent
-    }
-}
-
-pub fn WsHub.broadcast_binary(hub: WsHub, room: str, data: [u8]) -> u64 {
-    std.sync.Shared.with_mutex(hub.state) { mut st =>
-        let sent: u64 = 0u64
-        for i in 0..st.members.len() {
-            if st.members[i].room == room {
-                if st.members[i].sender.send_binary(data) {
-                    sent += 1u64
-                }
-            }
-        }
-        sent
-    }
 }
 
 /// Result of RFC 6455 upgrade handshake validation.
@@ -562,15 +462,7 @@ priv fn emit_ws_close_log(
 ) needs { std.Log } {
     let trace_id = ctx.trace_id_hex() ?? ""
     let span_id = ctx.span_id_hex() ?? ""
-    let (principal_sub, auth_scheme, tenant_id, session_ref) = match ctx.principal {
-        .Some(p) => (
-            p.subject.clone(),
-            p.scheme.clone(),
-            match p.tenant_id { .Some(t) => t.clone(), .None => "" },
-            match p.session_ref { .Some(r) => r.clone(), .None => "" },
-        ),
-        .None => ("", "", "", ""),
-    }
+    let (principal_sub, auth_scheme, tenant_id, session_ref) = principal_log_fields(ctx)
     let fields: [std.log.Field] = [
         .Str("request_id", ctx.request_id),
         .Str("trace_id", trace_id),
@@ -610,6 +502,7 @@ priv fn run_ws_loop(
 
     let frag_active = false
     let frag_opcode: u8 = 0u8
+    let frag_count: u64 = 0u64
     let frag_buf: Vec<u8> = []
 
     let frames_in: u64 = 0u64
@@ -621,6 +514,7 @@ priv fn run_ws_loop(
     let should_close = false
     let send_close_frame = false
     let awaiting_pong = false
+    let ping_sent_ns: u64 = 0u64
 
     let last_activity_ns = std.sys.Clock.now()
     let evs: Vec<std.sys.PollEvent> = []
@@ -642,6 +536,14 @@ priv fn run_ws_loop(
     }
 
     loop {
+        // 0. Check out-of-band WsHub slow-consumer eviction BEFORE flushing out_ch.
+        if !should_close && sender.is_evicted() {
+            close_code = 1008u16
+            close_reason = "slow_consumer"
+            send_close_frame = true
+            should_close = true
+        }
+
         // 1. Drain outbound queue into tx buffer (unmasked server frames).
         while !should_close {
             match out_ch.try_recv() {
@@ -740,6 +642,14 @@ priv fn run_ws_loop(
                             should_close = true
                             break
                         }
+                        frag_count += 1u64
+                        if opts.max_fragments > 0u64 && frag_count > opts.max_fragments {
+                            close_code = http.WS_CLOSE_MESSAGE_TOO_BIG
+                            close_reason = "too_many_fragments"
+                            send_close_frame = true
+                            should_close = true
+                            break
+                        }
                         if frag_buf.len() + frame.payload.len() > opts.max_message_bytes {
                             close_code = http.WS_CLOSE_MESSAGE_TOO_BIG
                             close_reason = "message_too_big"
@@ -753,6 +663,7 @@ priv fn run_ws_loop(
                             let orig_op = frag_opcode
                             frag_active = false
                             frag_opcode = 0u8
+                            frag_count = 0u64
                             if orig_op == http.WS_OPCODE_TEXT {
                                 if !std.bytes.is_valid_utf8(assembled.view_of()) {
                                     close_code = http.WS_CLOSE_INVALID_PAYLOAD
@@ -792,6 +703,7 @@ priv fn run_ws_loop(
                         } else {
                             frag_active = true
                             frag_opcode = op
+                            frag_count = 1u64
                             frag_buf.clear()
                             frag_buf.push_bytes(frame.payload.view_of())
                         }
@@ -844,9 +756,19 @@ priv fn run_ws_loop(
             break
         }
 
-        // 5. Ping & idle timeout enforcement.
+        // 5. Ping, pong, & idle timeout enforcement.
         let now_ns = std.sys.Clock.now()
         let idle_ms = if now_ns >= last_activity_ns { (now_ns - last_activity_ns) / 1_000_000u64 } else { 0u64 }
+        if awaiting_pong && opts.pong_timeout_ms > 0u64 {
+            let pong_elapsed_ms = if now_ns >= ping_sent_ns { (now_ns - ping_sent_ns) / 1_000_000u64 } else { 0u64 }
+            if pong_elapsed_ms >= opts.pong_timeout_ms {
+                close_code = http.WS_CLOSE_GOING_AWAY
+                close_reason = "pong_timeout"
+                send_close_frame = true
+                should_close = true
+                break
+            }
+        }
         if opts.idle_timeout_ms > 0u64 && idle_ms >= opts.idle_timeout_ms {
             close_code = http.WS_CLOSE_GOING_AWAY
             close_reason = "idle_timeout"
@@ -859,6 +781,7 @@ priv fn run_ws_loop(
             tx.push_bytes(ping.view_of())
             frames_out += 1u64
             awaiting_pong = true
+            ping_sent_ns = now_ns
             while tx_off < tx.len() {
                 let (nd, flow) = http.Duplex.write(move d, tx.view_of()[tx_off..tx.len()])
                 d = move nd
@@ -891,17 +814,34 @@ priv fn run_ws_loop(
             interest_writable = want_write
         }
 
-        // 7. Wait for socket readiness, outbound waker, shutdown, or ping/idle tick.
-        let wait_ms: u64 = 25u64
+        // 7. Wait for socket readiness, outbound/shutdown waker, or exact next timer deadline (no 25ms floor).
+        let wait_opt: Option<u64> = .None
         if opts.idle_timeout_ms > 0u64 {
-            let rem = if opts.idle_timeout_ms > idle_ms { opts.idle_timeout_ms - idle_ms } else { 0u64 }
-            if rem < wait_ms { wait_ms = rem }
+            let rem = if opts.idle_timeout_ms > idle_ms { opts.idle_timeout_ms - idle_ms } else { 1u64 }
+            wait_opt = .Some(rem)
         }
         if opts.ping_interval_ms > 0u64 && !awaiting_pong {
-            let rem = if opts.ping_interval_ms > idle_ms { opts.ping_interval_ms - idle_ms } else { 0u64 }
-            if rem < wait_ms { wait_ms = rem }
+            let rem = if opts.ping_interval_ms > idle_ms { opts.ping_interval_ms - idle_ms } else { 1u64 }
+            wait_opt = match wait_opt {
+                .Some(cur) if rem < cur => .Some(rem),
+                .None => .Some(rem),
+                other => other,
+            }
         }
-        match try std.sys.Poll.wait(mut poller, mut evs, .Some(wait_ms * 1_000_000u64)) {
+        if awaiting_pong && opts.pong_timeout_ms > 0u64 {
+            let pong_elapsed_ms = if now_ns >= ping_sent_ns { (now_ns - ping_sent_ns) / 1_000_000u64 } else { 0u64 }
+            let rem = if opts.pong_timeout_ms > pong_elapsed_ms { opts.pong_timeout_ms - pong_elapsed_ms } else { 1u64 }
+            wait_opt = match wait_opt {
+                .Some(cur) if rem < cur => .Some(rem),
+                .None => .Some(rem),
+                other => other,
+            }
+        }
+        let poll_timeout_ns: Option<u64> = match wait_opt {
+            .Some(ms) => .Some((if ms == 0u64 { 1u64 } else { ms }).saturating_mul(1_000_000u64)),
+            .None => .None,
+        }
+        match try std.sys.Poll.wait(mut poller, mut evs, poll_timeout_ns) {
             .Ok(_) => (),
             .Err(_) => {
                 close_reason = "io_error"
@@ -1013,10 +953,12 @@ pub fn run_ws_session(
 
     let out_cap = if pending.options.max_outbound_queue == 0u64 { 64u64 } else { pending.options.max_outbound_queue }
     let out_ch = std.sync.Channel.new<WsOutbound>(out_cap)
+    let evicted = std.sync.Shared.new_atomic<bool>(false)
     let sender = WsSender {
         conn_id: pending.session.conn_id,
         sink: out_ch.sink(),
         waker: waker.share(),
+        evicted,
     }
     rt.register_ws_waker(session_id, waker.share())
     let shutdown_src = lc.shutdown_source()

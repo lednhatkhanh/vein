@@ -301,7 +301,7 @@ pub fn highlight_http(src: str) -> str {
 
 priv fn highlight_by_lang(lang: str, code: str) -> str {
     if lang == "blood" {
-        return highlight_blood(code, ["std.Json", "ServiceRuntime", "RouteSpec.from_op", "QueryCache", "ProxyAuth", "WsHub", "SseStart"])
+        return highlight_blood(code, ["std.Json", "ServiceRuntime", "routes_from_registry", "QueryCache", "ProxyAuth", "WsHub", "SseStart"])
     }
     if lang == "json" {
         return highlight_json(code)

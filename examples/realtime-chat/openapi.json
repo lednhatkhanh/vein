@@ -22,7 +22,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthOutput"
+                  "$ref": "#/components/schemas/ProbeResponse"
                 }
               }
             }
@@ -73,7 +73,7 @@
     "/readyz": {
       "get": {
         "operationId": "ready",
-        "summary": "Readiness probe wired to ServerLifecycle",
+        "summary": "Readiness probe",
         "responses": {
           "200": {
             "description": "OK",
@@ -87,7 +87,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthOutput"
+                  "$ref": "#/components/schemas/ProbeResponse"
                 }
               }
             }
@@ -589,7 +589,7 @@
           }
         }
       },
-      "HealthOutput": {
+      "ProbeResponse": {
         "type": "object",
         "properties": {
           "status": {

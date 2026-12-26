@@ -8,8 +8,7 @@ priv fn release_query_cache(move qc: vein.http.QueryCache) {
 test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation, QueryCache, and OpenAPI 3.2.0" {
     let reg = tasks_registry()
     reg.validate()?
-    let routes = tasks_routes()
-    vein.http.verify_registry_routes(reg, routes.view_of())?
+    let routes = tasks_routes()?
 
     let oa = vein.core.openapi_json(reg)
     assert oa.contains("\"/tasks/{id}\"")

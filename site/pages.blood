@@ -103,7 +103,7 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "architecture",
             group: "GETTING STARTED",
             title: "Architecture",
-            summary: "6-package bottom-up DAG, explicit capability ceilings, and ADR-001 through ADR-022.",
+            summary: "7-package bottom-up DAG, explicit capability ceilings, and ADR-001 through ADR-024.",
             badge: "ADR-002",
             guide_topic: "core",
             fig_num: "FIG. 05",
@@ -151,7 +151,7 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "http-query",
             group: "HTTP & QUERY",
             title: "RFC 10008 HTTP QUERY",
-            summary: "RouteSpec.from_op, RFC 9651 Accept-Query, QueryCache, and opt-in POST fallback.",
+            summary: "routes_from_registry, RFC 9651 Accept-Query, QueryCache, and opt-in POST fallback.",
             badge: "RFC 10008 · IDEMPOTENT",
             guide_topic: "http-query",
             fig_num: "FIG. 02",
@@ -187,7 +187,7 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "security",
             group: "SECURITY & AUTH",
             title: "Security Boundary & ProxyAuth",
-            summary: "External TLS/JWT proxy, all-4-hook ProxyAuth, banned crypto, and ASan/UBSan/fuzz.",
+            summary: "External TLS/JWT proxy, all-4-hook AuthLayer/ProxyAuth, CSRF, quarantined vein.auth, and fuzzing.",
             badge: "ZERO UNAUDITED CRYPTO",
             guide_topic: "auth",
             fig_num: "FIG. 05",
@@ -247,7 +247,7 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "packages",
             group: "SITE",
             title: "Packages",
-            summary: "6 core packages, explicit capability ceilings, CLI, docs site, and v0.2+ slots.",
+            summary: "7 packages (6 core + opt-in vein.auth), capability ceilings, CLI, and docs site.",
             badge: "BLOOD 0.0.23",
             guide_topic: "core",
             fig_num: "FIG. 05",
@@ -592,7 +592,7 @@ pub fn render_llms_txt(pages: [DocPage]) -> str {
     buf.push_str("- [Home](/index.md): Overview, dual-lane runtime, RFC 10008 QUERY, realtime SSE/WS, and performance snapshot.\n")
     buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (107,262 RPS GET /ping).\n")
     buf.push_str("- [Guides](/guides.md): Task-oriented guides index mirrored in `vein guide <topic>`.\n")
-    buf.push_str("- [Packages](/packages.md): 6 core packages, capability ceilings, CLI, and v0.2+ slots.\n")
+    buf.push_str("- [Packages](/packages.md): 7 packages (6 core + opt-in vein.auth), capability ceilings, and CLI.\n")
     buf.push_str("- [Full Documentation Bundle](/llms-full.txt): Combined Markdown corpus for coding agents.\n\n")
     buf.push_str("## Docs\n\n")
     for i in 0..pages.len() {
@@ -624,11 +624,17 @@ pub fn render_llms_full_txt(pages: [DocPage]) -> str {
     buf.to_str() ?? ""
 }
 
-/// Returns `true` when the client requests raw Markdown via `Accept: text/markdown`.
+/// Returns `true` when `Accept` negotiates `text/markdown` over `text/html` (respecting quality factors).
 pub fn wants_markdown(req: http.Request) -> bool {
     match req.header("accept") {
-        .Some(v) => v.lower().contains("text/markdown"),
-        .None => false,
+        .Some(v) if !v.trim().is_empty() => {
+            // Default to HTML for wildcards like `*/*` when markdown isn't explicitly preferred.
+            match try vein.http.negotiate_accept(.Some(v), ["text/html", "text/markdown"]) {
+                .Ok(mt) => mt == "text/markdown",
+                .Err(_) => false,
+            }
+        },
+        _ => false,
     }
 }
 

@@ -70,6 +70,7 @@ pub struct CompiledRouteAuth {
     pub route_id: u32
     pub is_public: bool
     pub is_inline: bool = false
+    pub csrf_mode: CsrfMode = .Auto
     pub alternatives: Vec<vein.core.SecurityRequirement>
     pub allowed_schemes: Vec<str>
     pub www_authenticate: str
@@ -79,6 +80,7 @@ pub struct CompiledRouteAuth {
 pub struct AuthPolicy {
     pub routes: Vec<CompiledRouteAuth>
     pub registered_schemes: Vec<str>
+    pub csrf: Option<CsrfPolicy> = .None
 }
 
 priv fn push_unique_name(mut out: Vec<str>, name: str) {
@@ -120,22 +122,86 @@ priv fn build_www_authenticate(reg: vein.core.Registry, alts: [vein.core.Securit
 }
 
 /// Compiles `AuthPolicy` directly from `vein.core.Registry` and `RouteSpec[]`.
-/// Validates the registry and 1-to-1 route parity, rejects non-probe `.Inherit` against empty
-/// `default_security`, and rejects blocking schemes attached to `.Inline` or WebSocket routes.
+/// Validates the registry and 1-to-1 route parity, fails closed if `csrf == .None` when
+/// `ApiKeyCookie` schemes or `RequireBrowserOrigin` routes exist, rejects `trust_body_keyed_shared_cache`
+/// on non-`.Public` / `sensitive` routes, and rejects blocking schemes on `.Inline`/WebSocket routes.
 pub fn AuthPolicy.from_registry(
     reg: vein.core.Registry,
     routes: [RouteSpec],
     blocking_schemes: Vec<str> = [],
+    csrf: Option<CsrfPolicy> = .None,
 ) -> AuthPolicy fails { vein.core.Error } {
     reg.validate()?
-    verify_registry_routes(reg, routes)?
 
     let registered_schemes: Vec<str> = []
+    let has_cookie_scheme = false
+    let derived_cookie_names: Vec<str> = []
     for i in 0..reg.security_schemes.len() {
-        push_unique_name(mut registered_schemes, reg.security_schemes[i].name)
+        let s = reg.security_schemes[i]
+        push_unique_name(mut registered_schemes, s.name)
+        match s.kind {
+            .ApiKeyCookie { cookie_name } => {
+                has_cookie_scheme = true
+                let raw = cookie_name.trim()
+                if !raw.is_empty() {
+                    push_unique_name(mut derived_cookie_names, raw)
+                    match csrf {
+                        .Some(cp) if cp.profile.is_production() && !raw.starts_with("__Host-") => {
+                            push_unique_name(mut derived_cookie_names, "__Host-$raw")
+                        },
+                        _ => (),
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+
+    let has_require_browser_origin = for i in 0..routes.len() {
+        if routes[i].csrf_mode == .RequireBrowserOrigin {
+            break true
+        }
+    } else {
+        false
+    }
+
+    let effective_csrf: Option<CsrfPolicy> = match csrf {
+        .None => {
+            if has_cookie_scheme || has_require_browser_origin {
+                fail vein.core.invalid_input(
+                    "missing_csrf_policy",
+                    "AuthPolicy.from_registry requires CsrfPolicy when ApiKeyCookie schemes or RequireBrowserOrigin routes exist",
+                )
+            }
+            .None
+        },
+        .Some(cp) => {
+            if cp.profile.is_production() {
+                for oi in 0..cp.trusted_origins.len() {
+                    let orig = cp.trusted_origins[oi].trim()
+                    if !has_ascii_prefix_ci(orig, "https://") {
+                        fail vein.core.invalid_input(
+                            "insecure_trusted_origin",
+                            "Production CsrfPolicy trusted_origins must use https://",
+                        )
+                    }
+                }
+            }
+            let merged_names = if cp.cookie_names.len() > 0u64 {
+                cp.cookie_names.clone()
+            } else {
+                derived_cookie_names.clone()
+            }
+            .Some(CsrfPolicy {
+                profile: cp.profile,
+                cookie_names: merged_names,
+                trusted_origins: cp.trusted_origins.clone(),
+            })
+        },
     }
 
     let compiled: Vec<CompiledRouteAuth> = []
+    let matched_count: u64 = 0u64
     for i in 0..reg.ops.len() {
         let op = reg.ops[i]
         let hb = match op.http {
@@ -145,7 +211,9 @@ pub fn AuthPolicy.from_registry(
         let want_method = parse_http_method(hb.method)?
         let matched_route: Option<RouteSpec> = for j in 0..routes.len() {
             let r = routes[j]
-            if r.method == want_method && r.path == hb.path {
+            let by_name = !r.op_name.is_empty() && r.op_name == op.name
+            let by_sig = r.op_name.is_empty() && r.method == want_method && r.path == hb.path
+            if by_name || by_sig {
                 break .Some(r.clone())
             }
         } else {
@@ -155,10 +223,18 @@ pub fn AuthPolicy.from_registry(
             .Some(r) => r,
             .None => fail vein.core.conflict("route_missing", "registry op '${op.name}' is missing from Dispatcher.routes()"),
         }
+        matched_count += 1u64
+        if route.trust_body_keyed_shared_cache && (hb.is_probe || op.security != .Public || route.sensitive) {
+            fail vein.core.invalid_input(
+                "unsafe_shared_cache",
+                "operation '${op.name}' cannot enable trust_body_keyed_shared_cache on non-Public or sensitive routes",
+            )
+        }
         if hb.is_probe || op.security == .Public {
             compiled.push(CompiledRouteAuth {
                 route_id: route.id,
                 is_public: true,
+                csrf_mode: if hb.is_probe { .Exempt } else { route.csrf_mode },
                 alternatives: [],
                 allowed_schemes: [],
                 www_authenticate: "",
@@ -195,13 +271,18 @@ pub fn AuthPolicy.from_registry(
             route_id: route.id,
             is_public: false,
             is_inline: is_inline_or_ws,
+            csrf_mode: route.csrf_mode,
             alternatives: effective_alts,
             allowed_schemes,
             www_authenticate,
         })
     }
 
-    AuthPolicy { routes: compiled, registered_schemes }
+    if matched_count != routes.len() {
+        fail vein.core.conflict("extra_route", "Dispatcher.routes() contains route(s) absent from Registry")
+    }
+
+    AuthPolicy { routes: compiled, registered_schemes, csrf: effective_csrf }
 }
 
 priv fn find_route_auth(policy: AuthPolicy, route_id: u32) -> Option<CompiledRouteAuth> {
@@ -214,8 +295,8 @@ priv fn find_route_auth(policy: AuthPolicy, route_id: u32) -> Option<CompiledRou
 }
 
 priv fn normalize_telemetry_scheme(policy: AuthPolicy, raw_scheme: str) -> str {
-    if raw_scheme == "none" {
-        return "none"
+    if raw_scheme == "none" || raw_scheme == "csrf" {
+        return raw_scheme.clone()
     }
     if policy.registered_schemes.contains(raw_scheme) {
         return raw_scheme.clone()
@@ -278,6 +359,19 @@ priv fn enforce_auth(
             log_auth_failure(ctx, policy, "none", .MissingCredentials)
             fail vein.core.unauthenticated("authentication required")
         },
+    }
+    // Pre-.Public CSRF enforcement inside AuthLayer on wire POST/PUT/PATCH/DELETE.
+    match policy.csrf {
+        .Some(csrf_policy) => {
+            match check_cookie_csrf(req, csrf_policy, rule.csrf_mode) {
+                .Some(reason) => {
+                    log_auth_failure(ctx, policy, "csrf", reason)
+                    fail vein.core.forbidden("cross-site request rejected")
+                },
+                .None => (),
+            }
+        },
+        .None => (),
     }
     if rule.is_public {
         return
@@ -355,8 +449,30 @@ pub struct ProxyAuthConfig {
     pub subject_header: str = "x-auth-subject"
     pub scopes_header: str = "x-auth-scopes"
     pub tenant_header: str = ""
-    pub proxy_secret_header: str = ""
+    pub proxy_secret_header: str = "x-vein-proxy-secret"
     pub proxy_secret: Option<vein.config.NonEmptySecret> = .None
+}
+
+/// Validates `ProxyAuthConfig` against `BindExposure`.
+/// Fails closed on non-loopback `Production` TCP binds without `proxy_secret`,
+/// and rejects empty `proxy_secret_header` when `proxy_secret` is configured.
+pub fn ProxyAuthConfig.init(
+    config: ProxyAuthConfig,
+    exposure: vein.config.BindExposure,
+) -> ProxyAuthConfig fails { vein.core.Error } {
+    if exposure.profile.is_production() && exposure.is_non_loopback_tcp && config.proxy_secret.is_none() {
+        fail vein.core.invalid_input(
+            "missing_proxy_secret",
+            "ProxyAuth requires VEIN_PROXY_SECRET on non-loopback Production TCP binds",
+        )
+    }
+    if config.proxy_secret.is_some() && config.proxy_secret_header.trim().is_empty() {
+        fail vein.core.invalid_input(
+            "empty_proxy_secret_header",
+            "ProxyAuth proxy_secret_header must not be empty when proxy_secret is configured",
+        )
+    }
+    config.clone()
 }
 
 priv fn is_safe_header_value(raw: str) -> bool {

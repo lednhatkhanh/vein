@@ -6,7 +6,7 @@ priv struct EchoPayload {
 }
 
 priv layer SampleDispatcher: vein.http.Dispatcher needs { vein.trace.Tracer, http.SseHub } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         [
             vein.http.RouteSpec {
                 id: 1u32,
@@ -236,7 +236,7 @@ test "Harness snapshots, App.query_json, check_head rejection, and negative asse
 }
 
 priv layer LoopbackRealtimeDispatcher: vein.http.Dispatcher {
-    fn routes() -> Vec<vein.http.RouteSpec> {
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         [
             vein.http.RouteSpec {
                 id: 10u32,
@@ -428,7 +428,7 @@ test "vein.test loopback TCP and Unix SSE/WS helpers via with_live_tcp and with_
 }
 
 priv layer SecuredSampleDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         let out = vein.http.probe_routes()
         out.push(vein.http.RouteSpec { id: 10u32, method: .Get, path: "/secret", lane: .Inline, body_plan: .Discard })
         out

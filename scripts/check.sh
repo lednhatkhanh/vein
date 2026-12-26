@@ -81,4 +81,36 @@ grep -q '```mermaid' "$TMPDIR_BUILD/site-dist/docs/architecture.md"
 "$TMPDIR_BUILD/vein-cli" new drift-check --dir "$TMPDIR_BUILD/drift-check" --preset production-proxy --json >/dev/null
 diff -u templates/production-proxy/Caddyfile "$TMPDIR_BUILD/drift-check/deploy/Caddyfile"
 
+REPO_ROOT="$(pwd)"
+mkdir -p "$TMPDIR_BUILD/demo-ws"
+cp -R "$REPO_ROOT/pkg" "$TMPDIR_BUILD/demo-ws/pkg"
+cat > "$TMPDIR_BUILD/demo-ws/workspace.blood" <<'EOF'
+Workspace {
+    toolchain: "0.0.23"
+    members: ["pkg/vein/*", "demo"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+EOF
+"$TMPDIR_BUILD/vein-cli" new demo --dir "$TMPDIR_BUILD/demo-ws/demo" --json >/dev/null
+python3 - "$TMPDIR_BUILD/demo-ws/demo/package.blood" <<'PY'
+import re, sys
+pkg_path = sys.argv[1]
+with open(pkg_path, "r", encoding="utf-8") as f:
+    src = f.read()
+src = re.sub(
+    r'\.Git \{ url: "[^"]+", tag: "[^"]+", path: "([^"]+)" \}',
+    lambda m: f'.Path {{ path: "../{m.group(1)}" }}',
+    src,
+)
+src = re.sub(r'^\s*toolchain: "[^"]+"\n', "", src, flags=re.M)
+src = re.sub(r'\n    grants: \[.*?\n    \]', "", src, flags=re.S)
+with open(pkg_path, "w", encoding="utf-8") as f:
+    f.write(src)
+PY
+(cd "$TMPDIR_BUILD/demo-ws" && blood pkg lock --offline && cd demo && blood check && "$TMPDIR_BUILD/vein-cli" doctor --strict --json >/dev/null)
+
 echo "ok: all vein finish gates passed"

@@ -38,6 +38,7 @@ pub fn error_to_response(
     ctx: vein.core.Context,
     problem_type_base_uri: str = "",
     www_authenticate: str = "",
+    include_accept_query: bool = false,
 ) -> http.Response {
     let status = error_status(err)
     let code = err.code()
@@ -73,8 +74,9 @@ pub fn error_to_response(
     }
 
     let res = http.Response.problem_json<ProblemBody>(status, body)
+        .with_header("X-Content-Type-Options", "nosniff")
     let res2 = match err {
-        .UnsupportedMediaType { accepted, .. } if accepted.len() > 0u64 => {
+        .UnsupportedMediaType { accepted, .. } if include_accept_query && accepted.len() > 0u64 => {
             res.with_header("Accept-Query", format_accept_query(accepted.view_of()))
         },
         .RateLimited { retry_after_secs, .. } => {
@@ -124,6 +126,7 @@ pub fn status_problem_response(
         trace_id: ctx.trace_id_hex() ?? "",
     }
     let res = http.Response.problem_json<ProblemBody>(status, body)
+        .with_header("X-Content-Type-Options", "nosniff")
     if !ctx.request_id.is_empty() {
         res.with_header(vein.trace.REQUEST_ID_HEADER, ctx.request_id)
     } else {

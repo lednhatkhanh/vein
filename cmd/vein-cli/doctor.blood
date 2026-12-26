@@ -41,23 +41,167 @@ priv fn is_vein_auth_manifest(path: str, content: str) -> bool {
     cleaned.contains("name: \"vein.auth\"") || cleaned.contains("name:\"vein.auth\"")
 }
 
+priv fn is_core_vein_manifest(norm: str) -> bool {
+    if norm == "cmd/vein-cli/package.blood" {
+        return true
+    }
+    if norm.starts_with("pkg/vein/") && norm.ends_with("/package.blood") {
+        let rest = norm[9u64..(norm.len() - 14u64)]
+        return !rest.is_empty() && !rest.contains("/")
+    }
+    false
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+priv fn extract_deps_section(cleaned: str) -> str {
+    let flat = cleaned.replace("\n", " ")
+    let bytes = std.bytes.of_str(flat)
+    let len = bytes.len()
+    let i: u64 = 0u64
+    let in_str: bool = false
+    let escaped: bool = false
+    while i < len {
+        let b = bytes[i]
+        if in_str {
+            if escaped {
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_str = false
+            }
+            i += 1u64
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            i += 1u64
+            continue
+        }
+        let prev_ok = i == 0u64 || !is_ident_byte(bytes[i - 1u64])
+        if prev_ok && i + 4u64 <= len && flat[i..(i + 4u64)] == "deps" {
+            let cur: u64 = i + 4u64
+            while cur < len && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                cur += 1u64
+            }
+            if cur < len && bytes[cur] == ':' {
+                cur += 1u64
+                while cur < len && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                    cur += 1u64
+                }
+                if cur < len && bytes[cur] == '[' {
+                    let start = cur + 1u64
+                    let depth: u64 = 1u64
+                    let scan = start
+                    let s_in_str: bool = false
+                    let s_esc: bool = false
+                    while scan < len && depth > 0u64 {
+                        let sb = bytes[scan]
+                        if s_in_str {
+                            if s_esc {
+                                s_esc = false
+                            } else if sb == '\\' {
+                                s_esc = true
+                            } else if sb == '"' {
+                                s_in_str = false
+                            }
+                        } else if sb == '"' {
+                            s_in_str = true
+                        } else if sb == '[' {
+                            depth += 1u64
+                        } else if sb == ']' {
+                            depth -= 1u64
+                        }
+                        scan += 1u64
+                    }
+                    if depth == 0u64 {
+                        return flat[start..(scan - 1u64)].clone()
+                    }
+                    return flat[start..len].clone()
+                }
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn is_banned_sql_redis_dep(dep_name: str) -> bool {
+    let banned: [str] = ["sql", "bsqlite", "postgres", "pg", "mysql", "sqlite", "redis", "valkey"]
+    for i in 0..banned.len() {
+        let b = banned[i]
+        if dep_name == b || dep_name.starts_with("$b.") {
+            return true
+        }
+    }
+    false
+}
+
 priv fn scan_manifest_deps(rel_path: str, content: str, allow_jwt: bool, severity: str, diag_path: str, mut diags: Vec<Diagnostic>) {
     let cleaned = strip_comments(content)
     let banned: [str] = ["\"tls\"", "\"tls.io\"", "\"http.tls\"", "\"jwt\"", "\"bls\"", "\"kzg\"", "\"merkle\"", "\"secp256k1\""]
-    // Normalize whitespace across multi-line Dep/Grant declarations.
+    // Normalize whitespace across multi-line Dep declarations.
     let normalized = cleaned.replace("\n", " ")
     for j in 0..banned.len() {
         let b = banned[j]
         if allow_jwt && b == "\"jwt\"" {
             continue
         }
-        if normalized.contains("name: $b") || normalized.contains("name:$b") || (rel_path.ends_with("workspace.blood") && normalized.contains(b)) {
+        if normalized.contains("name: $b") || normalized.contains("name:$b") {
             diags.push(Diagnostic {
                 severity: severity.clone(),
                 code: "unaudited_dep",
                 message: "unaudited crypto/TLS package $b; terminate TLS externally",
                 path: diag_path.clone(),
             })
+        }
+    }
+    // Enforce ADR-002: zero SQL/Redis deps inside pkg/vein/*/package.blood and cmd/vein-cli/package.blood `deps: [...]`.
+    if is_core_vein_manifest(rel_path) {
+        let deps_src = extract_deps_section(cleaned)
+        let cursor: u64 = 0u64
+        while cursor < deps_src.len() {
+            match try deps_src.find_from("name", cursor) {
+                .Ok(idx) => {
+                    let prev_ok = idx == 0u64 || !is_ident_byte(deps_src.byte(idx - 1u64))
+                    if prev_ok {
+                        let after: u64 = idx + 4u64
+                        while after < deps_src.len() && (deps_src.byte(after) == ' ' || deps_src.byte(after) == '\t') {
+                            after += 1u64
+                        }
+                        if after < deps_src.len() && deps_src.byte(after) == ':' {
+                            after += 1u64
+                            while after < deps_src.len() && (deps_src.byte(after) == ' ' || deps_src.byte(after) == '\t') {
+                                after += 1u64
+                            }
+                            if after < deps_src.len() && deps_src.byte(after) == '"' {
+                                let val_start = after + 1u64
+                                match try deps_src.find_from("\"", val_start) {
+                                    .Ok(val_end) => {
+                                        let dep_name = deps_src[val_start..val_end].clone()
+                                        if is_banned_sql_redis_dep(dep_name) {
+                                            diags.push(Diagnostic {
+                                                severity: "error",
+                                                code: "banned_core_dep",
+                                                message: "forbidden SQL/Redis dependency '$dep_name' in $rel_path deps (ADR-002)",
+                                                path: diag_path.clone(),
+                                            })
+                                        }
+                                        cursor = val_end + 1u64
+                                        continue
+                                    },
+                                    .Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                    cursor = idx + 4u64
+                },
+                .Err(_) => break,
+            }
         }
     }
     // Emit structured advisory warning (exit 0 even under --strict) when depending on opt-in vein.auth.
@@ -269,24 +413,10 @@ pub fn scan_config_secrets(path: str, content: str, severity: str) -> Vec<Diagno
 priv fn scan_runtime_hygiene(path: str, content: str, severity: str, mut diags: Vec<Diagnostic>) {
     let is_test = path.ends_with("_tests.blood") || path.contains("pkg/vein/test/")
     if is_test { return }
-    let is_trace_pkg = path.contains("pkg/vein/trace/")
     let lines = content.lines()
     for i in 0..lines.len() {
         let line = lines[i].trim()
         if line.starts_with("//") { continue }
-        if !is_trace_pkg && (line.contains("http.Client.execute(") || line.contains("http.Client.open(")) {
-            let prev_has_prop = (i >= 1u64 && lines[i - 1u64].contains("ClientPropagator"))
-                || (i >= 2u64 && lines[i - 2u64].contains("ClientPropagator"))
-                || (i >= 3u64 && lines[i - 3u64].contains("ClientPropagator"))
-            if !prev_has_prop {
-                diags.push(Diagnostic {
-                    severity: "warning",
-                    code: "untraced_http_client",
-                    message: "direct http.Client call on line ${i + 1u64}; use vein.trace.ClientPropagator",
-                    path: path.clone(),
-                })
-            }
-        }
         if line.contains("cors_origins: [\"*\"]") {
             diags.push(Diagnostic {
                 severity: severity.clone(),

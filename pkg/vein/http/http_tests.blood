@@ -25,9 +25,12 @@ test "all 13 vein.core.Error variants map to expected HTTP status and RFC 9457 P
         assert res.status == want
         assert res.content_type == http.PROBLEM_MEDIA_TYPE
         assert res.headers.contains("X-Request-Id")
+        assert res.headers.contains("X-Content-Type-Options: nosniff")
     }
-    let umt = error_to_response(vein.core.unsupported_media_type("bad", ["application/json"]), .Redact, ctx)
-    assert umt.headers.contains("Accept-Query")
+    let umt_plain = error_to_response(vein.core.unsupported_media_type("bad", ["application/json"]), .Redact, ctx)
+    assert !umt_plain.headers.contains("Accept-Query")
+    let umt_q = error_to_response(vein.core.unsupported_media_type("bad", ["application/json"]), .Redact, ctx, "", "", true)
+    assert umt_q.headers.contains("Accept-Query")
     let rl = error_to_response(vein.core.rate_limited(10u64), .Redact, ctx)
     assert rl.headers.contains("Retry-After")
 }
@@ -247,17 +250,18 @@ test "CorsConfig explicitly enables QUERY when routes contain QUERY" {
     assert !cfg2.allow_methods.contains("QUERY")
 }
 
-test "RouteSpec.from_op and verify_registry_routes eliminate Registry drift" {
+test "routes_from_registry binds 1-to-1 by op_name and rejects drift and invalid bindings" {
     let reg = vein.core.Registry.new("notes-api", "0.1.0")
+    reg.add_probes()
     reg.add_type(vein.core.TypeDef.input("SearchInput", [vein.core.FieldDef.str("q")]))
     reg.add_type(vein.core.TypeDef.output("SearchOutput", [vein.core.FieldDef.id("id")]))
-    let op_list = vein.core.OpDef {
+    reg.add_op(vein.core.OpDef {
         name: "list",
         kind: .Query,
         output_type: "SearchOutput",
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes", lane: .Inline }),
-    }
-    let op_search = vein.core.OpDef {
+    })
+    reg.add_op(vein.core.OpDef {
         name: "search",
         kind: .Query,
         input_type: .Some("SearchInput"),
@@ -268,55 +272,78 @@ test "RouteSpec.from_op and verify_registry_routes eliminate Registry drift" {
             lane: .Worker,
             compat_post_fallback: true,
         }),
-    }
-    reg.add_op(op_list.clone())
-    reg.add_op(op_search.clone())
-    reg.validate()?
-
-    let r1 = RouteSpec.from_op(1u32, op_list)?
-    let r2 = RouteSpec.from_op(2u32, op_search)?
-    assert r1.body_plan == .Discard
-    assert r2.compat_post_fallback
-    let routes: Vec<RouteSpec> = [r1.clone(), r2.clone()]
-    verify_registry_routes(reg, routes.view_of())?
-
-    // Drift detection catches lane mismatch and missing/extra routes.
-    let wrong_lane: Vec<RouteSpec> = [
-        RouteSpec { id: 1u32, method: .Get, path: "/notes", lane: .Worker },
-        r2.clone(),
-    ]
-    match try verify_registry_routes(reg, wrong_lane.view_of()) {
-        .Err(e) => assert e.code() == "route_lane_mismatch",
-        .Ok(()) => assert false,
-    }
-    match try verify_registry_routes(reg, [r1.clone()]) {
-        .Err(e) => assert e.code() == "route_missing",
-        .Ok(()) => assert false,
-    }
-    let extra: Vec<RouteSpec> = [r1, r2, RouteSpec { id: 3u32, method: .Get, path: "/extra" }]
-    match try verify_registry_routes(reg, extra.view_of()) {
-        .Err(e) => assert e.code() == "extra_route",
-        .Ok(()) => assert false,
-    }
-
-    // BidiStream requires explicit WsOptions.
-    let ws_op = vein.core.OpDef {
-        name: "ws",
-        kind: .BidiStream,
-        output_type: "SearchOutput",
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
-    }
-    assert (try RouteSpec.from_op(9u32, ws_op)).is_err()
-
-    // Bodyless GET on .Worker must keep BodyPlan.Worker (never silently collapse to .Discard/inline).
-    let worker_get_op = vein.core.OpDef {
+    })
+    reg.add_op(vein.core.OpDef {
         name: "me",
         kind: .Query,
         output_type: "SearchOutput",
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/me", lane: .Worker }),
-    }
-    let worker_get = RouteSpec.from_op(10u32, worker_get_op)?
-    assert worker_get.body_plan == .Worker { max_bytes: .Some(0u64) }
+    })
+    reg.validate()?
+
+    let routes = routes_from_registry(reg, [
+        RouteEntry { op_name: "list", id: 1u32 },
+        RouteEntry { op_name: "search", id: 2u32 },
+        RouteEntry { op_name: "me", id: 10u32 },
+    ])?
+    assert routes.len() == 5u64
+    let r_list = find_route(routes.view_of(), 1u32) ?? fail vein.core.internal("missing list")
+    let r_search = find_route(routes.view_of(), 2u32) ?? fail vein.core.internal("missing search")
+    let r_me = find_route(routes.view_of(), 10u32) ?? fail vein.core.internal("missing me")
+    assert r_list.body_plan == .Discard
+    assert r_search.compat_post_fallback
+    assert r_me.body_plan == .Worker { max_bytes: .Some(0u64) }
+
+    // Missing/extra/duplicate/zero/manual-probe/reserved IDs all fail.
+    assert (try routes_from_registry(reg, [RouteEntry { op_name: "list", id: 1u32 }])).is_err()
+    assert (try routes_from_registry(reg, [
+        RouteEntry { op_name: "list", id: 1u32 },
+        RouteEntry { op_name: "search", id: 2u32 },
+        RouteEntry { op_name: "me", id: 10u32 },
+        RouteEntry { op_name: "unknown", id: 11u32 },
+    ])).is_err()
+    assert (try routes_from_registry(reg, [
+        RouteEntry { op_name: "list", id: 1u32 },
+        RouteEntry { op_name: "search", id: 1u32 },
+        RouteEntry { op_name: "me", id: 10u32 },
+    ])).is_err()
+    assert (try routes_from_registry(reg, [
+        RouteEntry { op_name: "list", id: 0u32 },
+        RouteEntry { op_name: "search", id: 2u32 },
+        RouteEntry { op_name: "me", id: 10u32 },
+    ])).is_err()
+    assert (try routes_from_registry(reg, [
+        RouteEntry { op_name: "list", id: FALLBACK_POST_OFFSET },
+        RouteEntry { op_name: "search", id: 2u32 },
+        RouteEntry { op_name: "me", id: 10u32 },
+    ])).is_err()
+    assert (try routes_from_registry(reg, [
+        RouteEntry { op_name: "health", id: 99u32 },
+        RouteEntry { op_name: "list", id: 1u32 },
+        RouteEntry { op_name: "search", id: 2u32 },
+        RouteEntry { op_name: "me", id: 10u32 },
+    ])).is_err()
+
+    // BidiStream requires explicit WsOptions; Query rejects SSE/WS options.
+    let ws_reg = vein.core.Registry.new("ws-app", "0.1.0")
+    ws_reg.add_type(vein.core.TypeDef.output("Out", [vein.core.FieldDef.str("ok")]))
+    ws_reg.add_op(vein.core.OpDef {
+        name: "ws",
+        kind: .BidiStream,
+        output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
+    })
+    assert (try routes_from_registry(ws_reg, [RouteEntry { op_name: "ws", id: 9u32 }])).is_err()
+    assert (try routes_from_registry(reg, [
+        RouteEntry { op_name: "list", id: 1u32, sse: .Some(SseOptions {}) },
+        RouteEntry { op_name: "search", id: 2u32 },
+        RouteEntry { op_name: "me", id: 10u32 },
+    ])).is_err()
+    assert (try routes_from_registry(reg, [
+        RouteEntry { op_name: "list", id: 1u32 },
+        RouteEntry { op_name: "search", id: 2u32, trust_body_keyed_shared_cache: true },
+        RouteEntry { op_name: "me", id: 10u32 },
+    ])).is_err()
 }
 
 test "CompiledRoutes rejects reserved route IDs and computes exact per-path Allow headers" {
@@ -476,7 +503,7 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
 }
 
 priv layer AdapterTestDispatcher: Dispatcher {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         [
             RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard },
             RouteSpec { id: 2u32, method: .Query, path: "/search", lane: .Inline, body_plan: .Buffer {} },
@@ -615,7 +642,7 @@ test "AdapterExchangeCompiled enforces check_head, RouteConflict, CORS preflight
 }
 
 priv layer GuardTestDispatcher: Dispatcher {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         [
             RouteSpec { id: 1u32, method: .Get, path: "/inline", lane: .Inline, body_plan: .Discard },
             RouteSpec { id: 2u32, method: .Get, path: "/worker", lane: .Worker, body_plan: .Worker {} },
@@ -1059,8 +1086,20 @@ priv struct ExtractInput {
     pub title: str
 }
 
+@derive(Copy, http.Query)
+priv struct ExtractQuery {
+    pub limit: Option<u64> = .None
+    pub dry: Option<bool> = .None
+}
+
+@derive(http.Query)
+priv struct FormLoginInput {
+    pub user: str
+    pub remember: Option<bool> = .None
+}
+
 priv layer AuthProbeDispatcher: Dispatcher needs { ServerLifecycle } {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         let out = probe_routes()
         out.push(RouteSpec { id: 10u32, method: .Get, path: "/inline-priv", lane: .Inline, body_plan: .Discard })
         out.push(RouteSpec { id: 11u32, method: .Post, path: "/items/{id}", lane: .Worker, body_plan: .Worker {} })
@@ -1085,9 +1124,10 @@ priv layer AuthProbeDispatcher: Dispatcher needs { ServerLifecycle } {
         match route_id {
             11u32 => {
                 let _ = require_any_scope(ctx, ["admin", "items:write"])?
-                let id_num = path_u64(req, 0u64, "id")?
-                let limit = query_u64(req, "limit")? ?? 10u64
-                let dry = query_bool(req, "dry")? ?? false
+                let id_num = path_param<u64>(req, 0u64, "id")?
+                let qp = decode_query<ExtractQuery>(req)?
+                let limit = qp.limit ?? 10u64
+                let dry = qp.dry ?? false
                 let input = decode_json<ExtractInput>(req)?
                 let v = vein.core.Violations.new()
                 v.require_non_empty("$.title", input.title)
@@ -1218,12 +1258,27 @@ test "ProxyAuth guards HTTP inline/worker, SSE, and WS upgrade against spoofing,
         let bad_ctrl: Option<http.Request> = try make_raw_req(http.TestReq.get("/inline-priv").header("X-Proxy-Secret", "edge-secret-99").header("X-Auth-Subject", "alice\u{0007}"))
         assert bad_ctrl.is_none()
 
-        // 5. Typed extractors: query_str, query_u64, query_bool, decode_json, Violations.
+        // 5. Typed extractors: path_param, decode_query, decode_form, decode_json, Violations.
         let r_q = make_raw_req(http.TestReq.post("/items/42?limit=5&dry=true").header("Content-Type", "application/json").body_json("{\"title\":\"ok\"}"))?
-        assert query_str(r_q, "limit")? == .Some("5")
-        assert query_u64(r_q, "limit")? == .Some(5u64)
-        assert query_bool(r_q, "dry")? == .Some(true)
+        let qp = decode_query<ExtractQuery>(r_q)?
+        assert qp.limit == .Some(5u64)
+        assert qp.dry == .Some(true)
         assert decode_json<ExtractInput>(r_q)?.title == "ok"
+
+        let r_form = make_raw_req(http.TestReq.post("/form").header("Content-Type", "application/x-www-form-urlencoded; charset=utf-8").body_text("user=alice&remember=true"))?
+        let f_in = decode_form<FormLoginInput>(r_form)?
+        assert f_in.user == "alice"
+        assert f_in.remember == .Some(true)
+        let r_form_missing = make_raw_req(http.TestReq.post("/form").header("Content-Type", "application/x-www-form-urlencoded").body_text("remember=true"))?
+        match try decode_form<FormLoginInput>(r_form_missing) {
+            .Err(e) => assert error_status(e) == 422u16,
+            .Ok(_) => assert false,
+        }
+        let r_form_bad_ct = make_raw_req(http.TestReq.post("/form").header("Content-Type", "application/json").body_text("{}"))?
+        match try decode_form<FormLoginInput>(r_form_bad_ct) {
+            .Err(e) => assert error_status(e) == 415u16,
+            .Ok(_) => assert false,
+        }
 
         let r_empty = make_raw_req(http.TestReq.post("/items/1").header("Content-Type", "application/json"))?
         match try decode_json<ExtractInput>(r_empty) {
@@ -1299,7 +1354,7 @@ test "check_request_head enforces Content-Type on POST/PUT/PATCH and QueryCache.
 }
 
 priv layer MethodNotAllowedTestDispatcher: Dispatcher {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         [
             RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard },
             RouteSpec { id: 2u32, method: .Get, path: "/notes", lane: .Inline, body_plan: .Discard },
@@ -1518,7 +1573,7 @@ priv layer ForcePrincipalAuth(principal: vein.core.Principal): Authenticator {
 }
 
 priv layer Phase1AuthDispatcher: Dispatcher needs { ServerLifecycle } {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         let out = probe_routes()
         out.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
         out.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
@@ -1603,7 +1658,7 @@ test "AuthPolicy.from_registry rejects ambiguous Inherit and blocking scheme on 
 
     // Blocking scheme attached to Inline route fails startup.
     let reg = phase1_test_registry()
-    match try AuthPolicy.from_registry(reg, routes.view_of(), ["bearer"]) {
+    match try AuthPolicy.from_registry(reg, routes.view_of(), ["bearer"], .Some(CsrfPolicy { profile: .Test })) {
         .Err(e) => assert e.code() == "blocking_auth_on_inline_route",
         .Ok(_) => assert false,
     }
@@ -1628,7 +1683,7 @@ test "AuthLayer enforces AuthHint skip, fail-closed Rejected, compat_post_fallba
     routes.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
     routes.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
     routes.push(RouteSpec { id: 22u32, method: .Get, path: "/tenant", lane: .Worker, body_plan: .Discard })
-    let policy = AuthPolicy.from_registry(reg, routes.view_of())?
+    let policy = AuthPolicy.from_registry(reg, routes.view_of(), [], .Some(CsrfPolicy { profile: .Test }))?
 
     let lc = LifecycleHandle.new()
     defer lc.release()
@@ -1849,5 +1904,208 @@ test "CompiledRoutes and SSE/OPTIONS enforce cors_allow_credentials with explici
             },
             _ => assert false,
         }
+    }
+}
+
+priv layer FailingRoutesDispatcher: Dispatcher {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
+        fail vein.core.invalid_input("bad_routes", "boom")
+    }
+    fn dispatch_inline(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", "0")
+    }
+    fn dispatch_worker(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", "0")
+    }
+}
+
+test "redirect allowlist, serve_static dotfile guard, BodyPlan.Spool rejection, Vary merge, and Dispatcher.routes() error" {
+    let r_ok = redirect(303u16, "/dashboard?tab=1")?
+    assert r_ok.status == 303u16
+    assert r_ok.header("location") == .Some("/dashboard?tab=1")
+    assert r_ok.header("x-content-type-options") == .Some("nosniff")
+    assert (try redirect(200u16, "/ok")).is_err()
+    assert (try redirect(302u16, "//evil.example")).is_err()
+    assert (try redirect(302u16, "/\\evil")).is_err()
+    assert (try redirect(302u16, "https://evil.example")).is_err()
+    assert (try redirect(302u16, "/bad path")).is_err()
+
+    // Vary merging preserves existing tokens without duplicates.
+    let res_v = http.Response.ok("hi").with_header("Vary", "Accept")
+    let res_vm = merge_vary_header(move res_v, "Origin")
+    let v_val = res_vm.header("vary") ?? ""
+    assert v_val.contains("Accept") && v_val.contains("Origin")
+    let res_vd = merge_vary_header(move res_vm, "accept")
+    assert (res_vd.header("vary") ?? "") == v_val
+
+    // BodyPlan.Spool and BodyPlan.Pipe are rejected at route compilation.
+    assert (try CompiledRoutes.compile([RouteSpec { id: 1u32, method: .Post, path: "/sp", body_plan: .Spool { max_bytes: 1024u64 } }], [], "")).is_err()
+    assert (try CompiledRoutes.compile([RouteSpec { id: 1u32, method: .Post, path: "/pp", body_plan: .Pipe }], [], "")).is_err()
+
+    // Dispatcher.routes() returning Err aborts compile_dispatcher_routes cleanly.
+    provide { FailingRoutesDispatcher } {
+        assert (try compile_dispatcher_routes(ServeConfig {})).is_err()
+    }
+
+    // serve_static forwards FileOptions and rejects raw, encoded, backslash, and double-encoded dotfiles with 404.
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "vs")?
+        defer { let _ = try std.r#test.TempDir.close(move tmp) }
+        std.sys.write_text(tmp.join("ok.txt")?, "hello static")?
+        std.sys.write_text(tmp.join(".env")?, "SECRET=1")?
+        std.sys.Fs.make_dir_all(tmp.join(".hidden")?)?
+        std.sys.write_text(tmp.join(".hidden/x")?, "SECRET=2")?
+        let req = make_raw_req(http.TestReq.get("/static/ok.txt"))?
+        let ok_res = serve_static(req, tmp.path(), "ok.txt", http.FileOptions { cache_control: .Some("public, max-age=300") })?
+        assert ok_res.status == 200u16
+        assert ok_res.header("cache-control") == .Some("public, max-age=300")
+        let bad_paths: [str] = [".env", ".hidden/x", "%2eenv", "./.env", "%252eenv", "%5c.env", ".well-known/x"]
+        for i in 0..bad_paths.len() {
+            match try serve_static(req, tmp.path(), bad_paths[i]) {
+                .Err(e) => assert error_status(e) == 404u16,
+                .Ok(_) => assert false,
+            }
+        }
+    }
+}
+
+test "CSRF matrix, ProxyAuthConfig.init, and AuthPolicy fail-closed checks" {
+    // ProxyAuthConfig.init fails closed on non-loopback Production TCP without secret or empty header.
+    let exp_prod_net = vein.config.BindExposure { profile: .Production, is_non_loopback_tcp: true }
+    let exp_prod_local = vein.config.BindExposure { profile: .Production, is_non_loopback_tcp: false }
+    assert (try ProxyAuthConfig.init(ProxyAuthConfig {}, exp_prod_net)).is_err()
+    assert (try ProxyAuthConfig.init(ProxyAuthConfig {}, exp_prod_local)).is_ok()
+    let sec = config.Value.from_config<vein.config.NonEmptySecret>("s", "VEIN_PROXY_SECRET", .Default { key: "VEIN_PROXY_SECRET" })?
+    assert (try ProxyAuthConfig.init(ProxyAuthConfig { proxy_secret_header: "", proxy_secret: .Some(sec.clone()) }, exp_prod_net)).is_err()
+    let ok_cfg = ProxyAuthConfig.init(ProxyAuthConfig { proxy_secret: .Some(sec) }, exp_prod_net)?
+    assert ok_cfg.proxy_secret_header == "x-vein-proxy-secret"
+
+    // AuthPolicy.from_registry rejects csrf == .None on ApiKeyCookie or RequireBrowserOrigin.
+    let reg = vein.core.Registry.new("csrf-app", "0.1.0")
+    reg.add_probes()
+    reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "sess", kind: .ApiKeyCookie { cookie_name: "sid" } })
+    reg.add_type(vein.core.TypeDef.output("Out", [vein.core.FieldDef.str("ok")]))
+    reg.add_op(vein.core.OpDef {
+        name: "save",
+        kind: .Mutation,
+        output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/save", lane: .Worker }),
+        security: .Public,
+    })
+    let routes = routes_from_registry(reg, [RouteEntry { op_name: "save", id: 1u32, csrf_mode: .RequireBrowserOrigin }])?
+    assert (try AuthPolicy.from_registry(reg, routes.view_of(), [], .None)).is_err()
+    let pol = AuthPolicy.from_registry(reg, routes.view_of(), [], .Some(CsrfPolicy { profile: .Production, trusted_origins: ["https://app.example"] }))?
+    match pol.csrf {
+        .Some(cp) => assert cp.cookie_names.contains("__Host-sid") && cp.cookie_names.contains("sid"),
+        .None => assert false,
+    }
+    // Extra unregistered route rejected with extra_route.
+    let extra_routes = routes.clone()
+    extra_routes.push(RouteSpec { id: 99u32, method: .Get, path: "/extra", op_name: "extra" })
+    match try AuthPolicy.from_registry(reg, extra_routes.view_of(), [], .Some(CsrfPolicy { profile: .Production, trusted_origins: ["https://app.example"] })) {
+        .Err(e) => assert e.code() == "extra_route",
+        .Ok(_) => assert false,
+    }
+
+    // CSRF policy checks: scheme-safe :443/:80 stripping, Origin: null, duplicate Host/Origin, multi-line Cookie, Bearer exception on Auto only.
+    let csrf_prod = CsrfPolicy { profile: .Production, cookie_names: ["__Host-sid"], trusted_origins: ["https://app.example"] }
+    let r_https_port = make_raw_req(http.TestReq.post("/save").header("Host", "api.example:443").header("Origin", "https://api.example"))?
+    assert check_cookie_csrf(r_https_port, csrf_prod, .Auto).is_none()
+    let r_http_origin_prod = make_raw_req(http.TestReq.post("/save").header("Host", "api.example:80").header("Origin", "http://api.example"))?
+    assert check_cookie_csrf(r_http_origin_prod, csrf_prod, .Auto) == .Some(.CsrfRejected)
+    let r_null = make_raw_req(http.TestReq.post("/save").header("Host", "api.example").header("Origin", "null"))?
+    assert check_cookie_csrf(r_null, csrf_prod, .Auto) == .Some(.CsrfRejected)
+    let r_dup_host: Option<http.Request> = try make_raw_req(http.TestReq.post("/save").header("Host", "api.example").header("Host", "evil.example").header("Origin", "https://api.example"))
+    assert r_dup_host.is_none()
+    let r_dup_origin = make_raw_req(http.TestReq.post("/save").header("Host", "api.example").header("Origin", "https://api.example").header("Origin", "https://evil.example"))?
+    assert check_cookie_csrf(r_dup_origin, csrf_prod, .Auto) == .Some(.CsrfRejected)
+    let r_bearer_cross = make_raw_req(http.TestReq.post("/save").header("Host", "api.example").header("Sec-Fetch-Site", "cross-site").header("Authorization", "Bearer tok"))?
+    assert check_cookie_csrf(r_bearer_cross, csrf_prod, .Auto).is_none()
+    assert check_cookie_csrf(r_bearer_cross, csrf_prod, .RequireBrowserOrigin) == .Some(.CsrfRejected)
+    let r_bearer_and_multiline_cookie = make_raw_req(
+        http.TestReq.post("/save")
+            .header("Host", "api.example")
+            .header("Sec-Fetch-Site", "cross-site")
+            .header("Authorization", "Bearer tok")
+            .header("Cookie", "a=1")
+            .header("Cookie", "__Host-sid=secret")
+    )?
+    assert check_cookie_csrf(r_bearer_and_multiline_cookie, csrf_prod, .Auto) == .Some(.CsrfRejected)
+    assert normalize_telemetry_scheme(pol, "csrf") == "csrf"
+}
+
+test "WsHub enforces room/member limits, duplicate join no-op, slow-consumer eviction, and RealtimeHandle handover queue caps" {
+    let sip_key = std.crypto.SipKey.from_bytes([11u8; 16])
+    let rt = RealtimeHandle.new(sip_key, 2u64, 1u64)
+    defer rt.release()
+    let p1 = PendingWsUpgrade {
+        route_id: 1u32,
+        ctx: vein.core.Context.new("r1", .Http),
+        session: WsSessionInfo { conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, route_path: "/ws" },
+        options: WsOptions { allowed_origins: ["https://app.example"] },
+        start_ns: 0u64,
+    }
+    let p2 = PendingWsUpgrade {
+        route_id: 1u32,
+        ctx: vein.core.Context.new("r2", .Http),
+        session: WsSessionInfo { conn_id: http.ConnId { slot: 2u32, gen: 1u32 }, route_path: "/ws" },
+        options: WsOptions { allowed_origins: ["https://app.example"] },
+        start_ns: 0u64,
+    }
+    let fid1 = rt.reserve_ws_upgrade(move p1) ?? fail vein.core.internal("missing fid1")
+    // Queue cap is 1 -> second reservation fails until handover slot is released.
+    assert rt.reserve_ws_upgrade(move p2).is_none()
+    rt.release_ws_handover_slot()
+    match rt.take_ws_upgrade(fid1) {
+        .Some(_) => (),
+        .None => assert false,
+    }
+    rt.release_ws_permit()
+    assert rt.active_ws_count() == 0u64
+
+    // Exercise WsHub room limit, member limit, duplicate (room, conn_id) no-op, and slow-consumer .Full eviction.
+    provide { std.sys.Host } {
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        let waker = poller.waker(std.sys.Token { raw: 2u64 })?
+        defer waker.release()
+        let ch1 = std.sync.Channel.new<WsOutbound>(1u64)
+        defer std.sync.Channel.close_drain(move ch1) { move _ => () }
+        let ch2 = std.sync.Channel.new<WsOutbound>(1u64)
+        defer std.sync.Channel.close_drain(move ch2) { move _ => () }
+        let ev1 = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move ev1)
+        let ev2 = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move ev2)
+        let s1 = WsSender { conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, sink: ch1.sink(), waker: waker.share(), evicted: ev1.share() }
+        defer s1.release()
+        let s2 = WsSender { conn_id: http.ConnId { slot: 2u32, gen: 1u32 }, sink: ch2.sink(), waker: waker.share(), evicted: ev2.share() }
+        defer s2.release()
+
+        let hub_room_cap = WsHub.new(sip_key, 1u64, 4u64)
+        defer hub_room_cap.close()
+        hub_room_cap.join("r1", s1.share())?
+        // Duplicate (room, conn_id) is a no-op releasing the sender.
+        hub_room_cap.join("r1", s1.share())?
+        assert hub_room_cap.member_count("r1") == 1u64
+        match try hub_room_cap.join("r2", s2.share()) {
+            .Err(e) => assert e.message() == "ws_room_limit_exceeded",
+            .Ok(()) => assert false,
+        }
+
+        let hub_mem_cap = WsHub.new(sip_key, 4u64, 1u64)
+        defer hub_mem_cap.close()
+        hub_mem_cap.join("r1", s1.share())?
+        match try hub_mem_cap.join("r2", s2.share()) {
+            .Err(e) => assert e.message() == "ws_member_limit_exceeded",
+            .Ok(()) => assert false,
+        }
+
+        // First broadcast fills ch1 (cap 1); second hits .Full and marks s1 evicted.
+        assert hub_mem_cap.broadcast_text("r1", "one") == 1u64
+        assert hub_mem_cap.broadcast_text("r1", "two") == 0u64
+        assert s1.is_evicted()
+        assert hub_mem_cap.evicted_slow_consumers() == 1u64
+        assert hub_mem_cap.member_count("r1") == 0u64
     }
 }

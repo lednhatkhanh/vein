@@ -173,6 +173,7 @@ test "JwtAuth verifies HS256/EdDSA, kid rotation, expected_typ, clock skew, alg:
         defer std.sync.Shared.release_mutex(move store_st)
         let scfg = SessionConfig.init(SessionConfig {
             cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Development },
+            csrf: vein.http.CsrfPolicy { profile: .Development },
         }, .Development)?
 
         provide { SessionStore.Memory(store_st), vein.http.Authenticator.None, SessionAuth(scfg), JwtAuth(cfg) } {
@@ -216,25 +217,25 @@ test "CookiePolicy, Go 1.25 CSRF matrix, and SessionAuth lifecycle/inline/503/to
     assert none_cookie.format_set_cookie("abc")?.contains("Secure")
 
     // Go 1.25 CSRF matrix.
-    let csrf = vein.http.CsrfPolicy.from_cors_origins(["https://app.example.com", "*"])
+    let csrf = vein.http.CsrfPolicy.from_cors_origins(["https://app.example.com", "*"], .Production)
     assert csrf.trusted_origins.len() == 1u64
     let r_cross = auth_make_req(http.TestReq.post("/logout").header("Sec-Fetch-Site", "cross-site"))?
-    assert vein.http.check_cookie_csrf(r_cross, csrf) == .Some(.CsrfRejected)
+    assert vein.http.check_cookie_csrf(r_cross, csrf, .Auto) == .Some(.CsrfRejected)
     let r_null = auth_make_req(http.TestReq.post("/logout").header("Origin", "null"))?
-    assert vein.http.check_cookie_csrf(r_null, csrf) == .Some(.CsrfRejected)
+    assert vein.http.check_cookie_csrf(r_null, csrf, .Auto) == .Some(.CsrfRejected)
     let r_unk_sfs = auth_make_req(http.TestReq.post("/logout").header("Sec-Fetch-Site", "weird"))?
-    assert vein.http.check_cookie_csrf(r_unk_sfs, csrf) == .Some(.CsrfRejected)
+    assert vein.http.check_cookie_csrf(r_unk_sfs, csrf, .Auto) == .Some(.CsrfRejected)
     let r_dup = auth_make_req(http.TestReq.post("/logout").header("Origin", "https://app.example.com").header("Origin", "https://evil.example"))?
-    assert vein.http.check_cookie_csrf(r_dup, csrf) == .Some(.CsrfRejected)
+    assert vein.http.check_cookie_csrf(r_dup, csrf, .Auto) == .Some(.CsrfRejected)
     // Behind external TLS: Origin https://api.example matches Host api.example (scheme ignored).
     let r_same_host = auth_make_req(http.TestReq.post("/logout").header("Origin", "https://api.example").header("Host", "api.example"))?
-    assert vein.http.check_cookie_csrf(r_same_host, csrf).is_none()
+    assert vein.http.check_cookie_csrf(r_same_host, csrf, .Auto).is_none()
     // Absent both headers allows non-browser curl/CLI.
     let r_cli = auth_make_req(http.TestReq.post("/logout"))?
-    assert vein.http.check_cookie_csrf(r_cli, csrf).is_none()
+    assert vein.http.check_cookie_csrf(r_cli, csrf, .Auto).is_none()
     // Safe method QUERY passes even cross-site.
     let r_q = auth_make_req(http.TestReq.new(.Query, "/search").header("Sec-Fetch-Site", "cross-site"))?
-    assert vein.http.check_cookie_csrf(r_q, csrf).is_none()
+    assert vein.http.check_cookie_csrf(r_q, csrf, .Auto).is_none()
 
     // SessionAuth end-to-end invariants.
     let store_st = std.sync.Shared.new_mutex<MemSessionState>(MemSessionState {})
@@ -358,14 +359,14 @@ test "PasswordHasher enforces OWASP floor, clamps effective_max, hashes/verifies
 }
 
 test "CSRF and Bearer parsing handle non-UTF-8 obs-text and multi-byte UTF-8 without bypass or trap" {
-    let policy = vein.http.CsrfPolicy {}
+    let policy = vein.http.CsrfPolicy { profile: .Production }
     // Unrelated non-UTF-8 header must NOT suppress Sec-Fetch-Site: cross-site rejection.
     let raw_unrelated = std.bytes.Bytes.new()
     raw_unrelated.push_str("POST /logout HTTP/1.1\r\nHost: api.example\r\nX-Raw: ")
     raw_unrelated.push_byte(0xffu8)
     raw_unrelated.push_str("\r\nSec-Fetch-Site: cross-site\r\n\r\n")
     let req_unrelated = auth_make_req_bytes(raw_unrelated.view_of())?
-    assert vein.http.check_cookie_csrf(req_unrelated, policy) == .Some(.CsrfRejected)
+    assert vein.http.check_cookie_csrf(req_unrelated, policy, .Auto) == .Some(.CsrfRejected)
 
     // Non-UTF-8 bytes inside Origin itself must fail closed (403).
     let raw_bad_origin = std.bytes.Bytes.new()
@@ -373,11 +374,11 @@ test "CSRF and Bearer parsing handle non-UTF-8 obs-text and multi-byte UTF-8 wit
     raw_bad_origin.push_byte(0xfeu8)
     raw_bad_origin.push_str("\r\n\r\n")
     let req_bad_origin = auth_make_req_bytes(raw_bad_origin.view_of())?
-    assert vein.http.check_cookie_csrf(req_bad_origin, policy) == .Some(.CsrfRejected)
+    assert vein.http.check_cookie_csrf(req_bad_origin, policy, .Auto) == .Some(.CsrfRejected)
 
     // Multi-byte UTF-8 crossing byte 7/8 must never trigger utf8_boundary trap.
     let req_mb_origin = auth_make_req(http.TestReq.post("/logout").header("Host", "api.example").header("Origin", "aééééé"))?
-    assert vein.http.check_cookie_csrf(req_mb_origin, policy) == .Some(.CsrfRejected)
+    assert vein.http.check_cookie_csrf(req_mb_origin, policy, .Auto) == .Some(.CsrfRejected)
 
     let s = make_test_secret("11111111111111111111111111111111")?
     let cfg = JwtConfig {
@@ -410,13 +411,13 @@ test "fuzz: jwt peek/verify and CSRF/cookie parsing never trap" (seed: u64, mut 
         verify_keys: [JwtKey { kid: "k1", alg: .HS256, secret: s }],
     }
     let hint = vein.http.AuthHint { allowed_schemes: ["bearer"], is_inline: false }
-    let csrf = vein.http.CsrfPolicy {}
+    let csrf = vein.http.CsrfPolicy { profile: .Test }
     provide { std.sys.Clock.Fixed, vein.http.Authenticator.None, JwtAuth(cfg) } {
         let _ = try verify_jwt(cfg, raw_tok)
         let req_opt: Option<http.Request> = try auth_make_req(http.TestReq.post("/logout").header("Host", "api.example").header("Origin", raw_origin).header("Sec-Fetch-Site", raw_sfs).header("Authorization", raw_tok))
         match req_opt {
             .Some(req) => {
-                let _ = vein.http.check_cookie_csrf(req, csrf)
+                let _ = vein.http.check_cookie_csrf(req, csrf, .Auto)
                 let _ = vein.http.Authenticator.authenticate(req, hint)
             },
             .None => (),

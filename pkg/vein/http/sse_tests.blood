@@ -10,7 +10,7 @@ priv const SSE_ROUTE_QUERY: u32 = 11u32
 priv const SSE_ROUTE_SMALL: u32 = 12u32
 
 priv layer SseTestDispatcher: Dispatcher needs { http.SseHub } {
-    fn routes() -> Vec<RouteSpec> {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         [
             RouteSpec {
                 id: SSE_ROUTE_GET,
@@ -520,7 +520,7 @@ test "SSE queue overflow disconnects slow client and unsubscribes" {
 }
 
 test "RealtimeHandle registers and removes SSE streams cleanly" {
-    let rt = RealtimeHandle.new(4u64)
+    let rt = RealtimeHandle.new(std.crypto.SipKey.from_bytes([1u8; 16]), 4u64)
     defer rt.release()
     let cid = http.ConnId { slot: 1u32, gen: 1u32 }
     assert rt.active_sse_count() == 0u64
@@ -533,12 +533,12 @@ test "RealtimeHandle registers and removes SSE streams cleanly" {
         route: "/events",
         lane: "inline",
         start_ns: 0u64,
-        frames_sent: 1u64,
+        initial_frames_sent: 1u64,
     })
     assert rt.active_sse_count() == 1u64
 
     match rt.take_sse(cid) {
-        .Some(tracked) => assert tracked.frames_sent == 1u64,
+        .Some(tracked) => assert tracked.initial_frames_sent == 1u64,
         .None => assert false,
     }
     assert rt.active_sse_count() == 0u64

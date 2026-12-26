@@ -21,8 +21,13 @@ pub fn ExecutionLane.as_str(lane: ExecutionLane) -> str {
     }
 }
 
+/// Canonical path for built-in liveness probe.
+pub const PROBE_HEALTH_PATH: str = "/healthz"
+/// Canonical path for built-in readiness probe.
+pub const PROBE_READY_PATH: str = "/readyz"
+
 @derive(Eq, Show, std.Json)
-pub struct QueryParamDef {
+pub struct ParamDef {
     pub name: str
     pub kind: ScalarKind = .Str
     pub required: bool = false
@@ -34,9 +39,11 @@ pub struct HttpBinding {
     pub method: str
     pub path: str
     pub lane: ExecutionLane = .Worker
-    pub max_body: u64 = 1_048_576u64
+    pub max_body: Option<u64> = .None
     pub accepted_media_types: Vec<str> = ["application/json"]
-    pub query_params: Vec<QueryParamDef> = []
+    pub produced_media_types: Vec<str> = ["application/json"]
+    pub query_params: Vec<ParamDef> = []
+    pub path_params: Vec<ParamDef> = []
     pub is_probe: bool = false
     pub compat_post_fallback: bool = false
     pub sunset: str = ""
@@ -113,6 +120,54 @@ pub fn Registry.add_security_scheme(mut reg: Registry, move def: SecuritySchemeD
     reg.security_schemes.push(move def)
 }
 
+/// Idempotently registers standard `"health"` (`GET /healthz`) and `"ready"` (`GET /readyz`)
+/// inline `.Public` probe operations along with `ProbeResponse { status: str }`.
+pub fn Registry.add_probes(mut reg: Registry) {
+    if reg.find_type("ProbeResponse").is_none() {
+        reg.add_type(TypeDef.output("ProbeResponse", [FieldDef.str("status")]))
+    }
+    let has_health = for i in 0..reg.ops.len() {
+        if reg.ops[i].name == "health" { break true }
+    } else { false }
+    if !has_health {
+        reg.add_op(OpDef {
+            name: "health",
+            kind: .Query,
+            doc: "Liveness probe",
+            output_type: "ProbeResponse",
+            security: .Public,
+            http: .Some(HttpBinding {
+                method: "GET",
+                path: PROBE_HEALTH_PATH,
+                lane: .Inline,
+                max_body: .Some(0u64),
+                accepted_media_types: [],
+                is_probe: true,
+            }),
+        })
+    }
+    let has_ready = for i in 0..reg.ops.len() {
+        if reg.ops[i].name == "ready" { break true }
+    } else { false }
+    if !has_ready {
+        reg.add_op(OpDef {
+            name: "ready",
+            kind: .Query,
+            doc: "Readiness probe",
+            output_type: "ProbeResponse",
+            security: .Public,
+            http: .Some(HttpBinding {
+                method: "GET",
+                path: PROBE_READY_PATH,
+                lane: .Inline,
+                max_body: .Some(0u64),
+                accepted_media_types: [],
+                is_probe: true,
+            }),
+        })
+    }
+}
+
 pub fn Registry.find_security_scheme(reg: Registry, name: str) -> Option<SecuritySchemeDef> {
     for i in 0..reg.security_schemes.len() {
         if reg.security_schemes[i].name == name {
@@ -129,6 +184,19 @@ pub fn Registry.find_type(reg: Registry, name: str) -> Option<TypeDef> {
         }
     }
     .None
+}
+
+priv fn is_redirect_status(status: u16) -> bool {
+    status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() ?? s.clone()
 }
 
 pub fn Registry.validate(reg: Registry) fails { Error } {
@@ -240,17 +308,41 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                     fail invalid_input("invalid_ws_binding", "operation '${op.name}' BidiStream HTTP binding must use GET on Inline lane")
                 }
                 let ok_status = (hb.success_status >= 200u16 && hb.success_status < 300u16)
+                    || is_redirect_status(hb.success_status)
                     || (op.kind == .BidiStream && hb.success_status == 101u16)
                 if !ok_status {
-                    fail invalid_input("invalid_success_status", "operation '${op.name}' success_status ${hb.success_status} must be 2xx (or 101 for BidiStream)")
+                    fail invalid_input("invalid_success_status", "operation '${op.name}' success_status ${hb.success_status} must be 2xx, 301/302/303/307/308 (or 101 for BidiStream)")
+                }
+                if hb.produced_media_types.len() == 0u64 && hb.success_status != 204u16 && !is_redirect_status(hb.success_status) && op.kind != .BidiStream {
+                    fail invalid_input("empty_produced_media_types", "operation '${op.name}' must declare at least one produced media type")
                 }
                 for m in 0..hb.accepted_media_types.len() {
-                    let mt = hb.accepted_media_types[m].trim()
-                    if !mt.contains("/") || mt.contains("q=") || mt.contains("Q=") {
+                    let mt = ascii_lower_str(hb.accepted_media_types[m].trim())
+                    if !mt.contains("/") || mt.contains("q=") {
                         fail invalid_input("invalid_accepted_media_type", "operation '${op.name}' has invalid accepted media type '$mt'")
                     }
                 }
+                for m in 0..hb.produced_media_types.len() {
+                    let mt = ascii_lower_str(hb.produced_media_types[m].trim())
+                    if !mt.contains("/") || mt.contains("q=") {
+                        fail invalid_input("invalid_produced_media_type", "operation '${op.name}' has invalid produced media type '$mt'")
+                    }
+                }
                 let path_params = parse_path_params_checked(op.name, hb.path)?
+                for ppi in 0..hb.path_params.len() {
+                    let pp_name = hb.path_params[ppi].name.trim()
+                    if pp_name.is_empty() {
+                        fail invalid_input("invalid_path_param", "operation '${op.name}' has empty path_params entry")
+                    }
+                    if !path_params.contains(pp_name) {
+                        fail invalid_input("undeclared_path_param", "operation '${op.name}' path_params '$pp_name' is missing from path '${hb.path}'")
+                    }
+                    for ppj in (ppi + 1u64)..hb.path_params.len() {
+                        if hb.path_params[ppj].name.trim() == pp_name {
+                            fail conflict("duplicate_path_param", "operation '${op.name}' has duplicate path_params entry '$pp_name'")
+                        }
+                    }
+                }
                 for qpi in 0..hb.query_params.len() {
                     let qp_name = hb.query_params[qpi].name.trim()
                     if qp_name.is_empty() {
@@ -261,12 +353,36 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                             fail conflict("duplicate_query_param", "operation '${op.name}' has duplicate query parameter '$qp_name'")
                         }
                     }
-                    let _ = path_params.len()
                 }
             },
             .None => (),
         }
     }
+}
+
+pub fn scan_path_params(path: str) -> Vec<str> {
+    let params: Vec<str> = []
+    let n = path.len()
+    let i: u64 = 0u64
+    while i < n {
+        if path.byte(i) == '{' {
+            let start = i + 1u64
+            let end = start
+            while end < n && path.byte(end) != '}' && path.byte(end) != '{' && path.byte(end) != '/' {
+                end += 1u64
+            }
+            if end < n && path.byte(end) == '}' {
+                let name = path[start..end].trim()
+                if !name.is_empty() && !params.contains(name) {
+                    params.push(name)
+                }
+                i = end + 1u64
+                continue
+            }
+        }
+        i += 1u64
+    }
+    params
 }
 
 priv fn parse_path_params_checked(op_name: str, path: str) -> Vec<str> fails { Error } {

@@ -1,7 +1,7 @@
 namespace auth_api
 
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
             name: "auth-api",
             registry: .Some(auth_registry()),
@@ -40,7 +40,7 @@ pub fn main() -> u8 {
         defer { qc.close(); qc.release() }
 
         let key_def = vein.auth.JwtKey { kid: "primary", alg: .HS256, secret: jwt_secret }
-        let csrf = vein.http.CsrfPolicy.from_cors_origins(svc.config.options.cors_origins.view_of())
+        let csrf = vein.http.CsrfPolicy.from_cors_origins(svc.config.options.cors_origins.view_of(), svc.profile)
         let cookie_pol = vein.http.CookiePolicy { base_name: "sid", profile: svc.profile }
 
         provide { vein.http.ServiceRuntime.Runtime(svc) } {
@@ -78,7 +78,14 @@ pub fn main() -> u8 {
                 .Ok(p) => p,
                 .Err(_) => return 1u8,
             }
-            let policy = match try vein.http.AuthPolicy.from_registry(auth_registry(), auth_routes().view_of(), ["cookie"]) {
+            let routes = match try auth_routes() {
+                .Ok(r) => r,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("auth-api: invalid routes: ${e.message()}")
+                    return 2u8
+                },
+            }
+            let policy = match try vein.http.AuthPolicy.from_registry(auth_registry(), routes.view_of(), ["cookie"], .Some(session_cfg.csrf.clone())) {
                 .Ok(p) => p,
                 .Err(e) => {
                     std.sys.Stdio.eprintln("auth-api: invalid auth policy: ${e.message()}")

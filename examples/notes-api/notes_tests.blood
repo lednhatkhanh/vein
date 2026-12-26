@@ -5,6 +5,14 @@ priv fn release_query_cache(move qc: vein.http.QueryCache) {
     qc.release()
 }
 
+priv layer WriterPrincipal: vein.http.Dispatcher needs { vein.http.Dispatcher } {
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        ctx.principal = .Some(vein.core.Principal { subject: "writer", scopes: ["notes:read", "notes:write"] })
+        vein.http.Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
+    }
+    ..
+}
+
 test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback, trace chain, OpenAPI" {
     let sip_key = std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
@@ -39,6 +47,7 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback
         Enricher.Http("http://enrich.local/enrich"),
         NotesDispatcher(qc),
         RequestGuard,
+        WriterPrincipal,
     } {
         vein.test.with_app(h) { app =>
             // 1. Health & readiness probes (Inline, demoted to Debug)
@@ -141,7 +150,7 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback
 
             // Verify Registry and RouteSpec stay in 1-to-1 sync and OpenAPI 3.2 emits full schemas.
             let reg = notes_registry()
-            vein.http.verify_registry_routes(reg, notes_routes().view_of())?
+            let _ = notes_routes()?
             let oa32 = vein.core.openapi_json(reg)
             assert oa32.ends_with("\n")
             assert oa32.contains("\"title\"")
@@ -178,6 +187,7 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
         Enricher.Http("http://enrich.local/enrich"),
         NotesDispatcher(qc),
         RequestGuard,
+        WriterPrincipal,
     } {
         vein.test.with_app(h) { app =>
             let draining = app.get("/readyz")
@@ -216,6 +226,31 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
             let outbound = http.ClientStubCtrl.requests()
             let last = outbound[outbound.len() - 1u64]
             assert last.url.contains("q=vein%26admin%3D1%20a")
+        }?
+    }
+}
+
+test "notes-api rejects unauthenticated note creation with 403 without notes:write scope" {
+    let sip_key = std.crypto.SipKey.from_bytes([3u8; 16])
+    let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
+    defer std.sync.Shared.release_mutex(move notes_state)
+    let qc = vein.http.QueryCache.new(sip_key, 16u64, 60_000_000_000u64)?
+    defer release_query_cache(move qc)
+    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+    defer h.close()
+
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        vein.test.Harness.Runtime(h),
+        NotesStore.Memory(notes_state),
+        Enricher.Noop,
+        NotesDispatcher(qc),
+        RequestGuard,
+    } {
+        vein.test.with_app(h) { app =>
+            let denied = app.post_json("/notes", "{\"title\":\"Blocked\",\"body\":\"no scope\"}")
+            vein.test.expect_problem(denied, 403u16, "forbidden")?
         }?
     }
 }
