@@ -259,7 +259,7 @@ test "WebSocket route compile guards and worker-lane 501 rejection" {
     }
 }
 
-priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Signals.TestControl } fails { std.sys.IoError } {
+priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Poll, std.sys.Signals.TestControl } fails { std.sys.IoError } {
     let mask: [u8; 4] = [0x37u8, 0xfau8, 0x21u8, 0x3du8]
 
     // 1. Handshake rejections: missing Origin (403), bad Origin (403), wrong version (426), bad key (400).
@@ -319,6 +319,15 @@ priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Sig
     assert r_503.contains("Retry-After:")
 
     // 5. Broadcast (text & binary) reaches both clients.
+    //    Wait deterministically (via Poll, zero sleep) for fd2's spawned session
+    //    task to enter on_ws_open and join room1 before asserting and broadcasting.
+    let join_poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut join_poller) }
+    let join_evs: Vec<std.sys.PollEvent> = []
+    for _ in 0..100 {
+        if hub.member_count("room1") == 2u64 { break }
+        let _ = try std.sys.Poll.wait(mut join_poller, mut join_evs, .Some(5_000_000u64))
+    }
     assert hub.member_count("room1") == 2u64
     let bcast = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("bcast:hi").view_of(), .Some(mask))
     std.sys.Net.send(fd1, bcast.view_of())?
