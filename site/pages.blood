@@ -324,9 +324,9 @@ pub fn docs_only(pages: [DocPage]) -> Vec<DocPage> {
     out
 }
 
-/// Renders Markdown to sanitized HTML (`md.to_html` escapes raw HTML and validates link URLs).
+/// Renders Markdown to sanitized, syntax-highlighted HTML (`md.to_html` escapes raw HTML and validates link URLs).
 pub fn render_markdown(markdown: str) -> html.Html {
-    html.Html.raw_trusted(md.to_html(markdown))
+    html.Html.raw_trusted(highlight_markdown_html(md.to_html(markdown)))
 }
 
 /// Renders the htmx-swappable prose fragment for a single documentation page.
@@ -607,6 +607,7 @@ pub fn export_static(
     written = written + 1u64
 
     written = written + copy_optional_file(std.path.join(static_root, "site.js"), std.path.join(static_out, "site.js"))
+    written = written + copy_optional_file(std.path.join(static_root, "dither-anim.js"), std.path.join(static_out, "dither-anim.js"))
     let logo_src = std.path.join(static_root, "logo")
     for i in 0..LOGO_FILES.len() {
         let name = LOGO_FILES[i]

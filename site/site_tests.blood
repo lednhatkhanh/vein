@@ -15,6 +15,7 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
         std.sys.write_text(std.path.join(content_dir, "http-query.md"), query_md)?
         std.sys.write_text(std.path.join(static_dir, "site.css"), ":root { --ground: #0a0a0a; }\n")?
         std.sys.write_text(std.path.join(static_dir, "site.js"), "console.log('vein');\n")?
+        std.sys.write_text(std.path.join(static_dir, "dither-anim.js"), "console.log('dither');\n")?
         std.sys.write_text(std.path.join(logo_dir, "vein-favicon.svg"), "<svg></svg>\n")?
 
         let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
@@ -35,6 +36,13 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
                 assert home_text.contains("VEIN")
                 assert home_text.contains("107,262 RPS")
                 assert home_text.contains("ServiceRuntime")
+                assert home_text.contains("id=\"vein-stamp-ink\"")
+                assert home_text.contains("tk-k")
+                assert home_text.contains("<mark>ServiceRuntime</mark>")
+                assert home_text.contains("data-dither-scene=\"band-1-lanes\"")
+                assert home_text.contains("data-dither-scene=\"duplex-conduit\"")
+                assert home_text.contains("band-1-lanes-dark.png")
+                assert home_text.contains("/static/dither-anim.js")
 
                 let bench = app.get("/benchmarks")
                 vein.test.expect_status(bench, 200u16)?
@@ -108,6 +116,9 @@ test "vein-docs serves homepage, docs, benchmarks, htmx fragments, markdown nego
                 let js = app.get("/static/site.js")
                 vein.test.expect_status(js, 200u16)?
 
+                let dither_js = app.get("/static/dither-anim.js")
+                vein.test.expect_status(dither_js, 200u16)?
+
                 let fav = app.get("/static/logo/vein-favicon.svg")
                 vein.test.expect_status(fav, 200u16)?
             }?
@@ -123,6 +134,7 @@ test "vein-docs export_static writes multi-page HTML, Markdown, llms bundles, an
         std.sys.write_text("/content/http-query.md", "## Query\n\nUse `RouteSpec.from_op`.\n")?
         std.sys.write_text("/static/site.css", ":root { --ground: #000; }\n")?
         std.sys.write_text("/static/site.js", "console.log('ok');\n")?
+        std.sys.write_text("/static/dither-anim.js", "console.log('dither');\n")?
         let pages = load_pages("/content")
         let count = export_static("/dist", pages.view_of(), "/static")?
         assert count >= 30u64
@@ -135,6 +147,7 @@ test "vein-docs export_static writes multi-page HTML, Markdown, llms bundles, an
         assert std.sys.Fs.read_text("/dist/llms-full.txt")?.contains("Vein Static")
         assert std.sys.Fs.read_text("/dist/static/site.css")?.contains("--ground")
         assert std.sys.Fs.read_text("/dist/static/site.js")?.contains("console.log")
+        assert std.sys.Fs.read_text("/dist/static/dither-anim.js")?.contains("dither")
         assert std.sys.Fs.read_text("/dist/404.html")?.contains("404")
         assert std.sys.Fs.read_text("/dist/.nojekyll")? == ""
     }
@@ -148,6 +161,7 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         std.sys.write_text("/content/http-query.md", "## Query\n\nSee [Bench](/benchmarks).\n")?
         std.sys.write_text("/static/site.css", ":root { --ground: #000; }\n")?
         std.sys.write_text("/static/site.js", "console.log('ok');\n")?
+        std.sys.write_text("/static/dither-anim.js", "console.log('dither');\n")?
         let pages = load_pages("/content")
         let _ = export_static("/gh", pages.view_of(), "/static", "/vein/")?
         let home = std.sys.Fs.read_text("/gh/index.html")?
@@ -155,6 +169,7 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         assert home.contains("src=\"/vein/static/site.js\"")
         assert home.contains("href=\"/vein/docs/http-query\"")
         assert home.contains("href=\"/vein/benchmarks\"")
+        assert home.contains("src=\"/vein/static/illustrations/band-1-lanes-dark.png\"")
         assert home.contains("\"url\":\"/vein/benchmarks\"")
         assert home.contains("localStorage.getItem('vein-theme')")
         assert !home.contains("href=\"/static/")
@@ -172,6 +187,24 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         let llms_full = std.sys.Fs.read_text("/gh/llms-full.txt")?
         assert llms_full.contains("URL: /vein/docs/http-query")
     }
+}
+
+test "vein-docs highlights Blood code server-side with ink-brush marks and escapes XSS" {
+    let md_src = "```blood\n@derive(std.Json)\npub struct Observation {\n    // safe comment\n    pub name: str,\n}\n```\n"
+    let rendered = render_markdown(md_src)
+    let text = rendered.as_str()
+    assert text.contains("prose-code-wrap")
+    assert text.contains("tk-a")
+    assert text.contains("tk-k")
+    assert text.contains("tk-t")
+    assert text.contains("tk-c")
+    assert text.contains("<mark>std.Json</mark>")
+    assert text.contains("data-copy=\"code-blk-0\"")
+    let json_html = highlight_json("{\"ok\": true, \"count\": 3}")
+    assert json_html.contains("tk-k")
+    assert json_html.contains("tk-n")
+    let sh_html = highlight_shell("vein doctor --strict # check")
+    assert sh_html.contains("tk-c")
 }
 
 test "vein-docs escapes raw HTML and script tags in Markdown" {

@@ -48,6 +48,7 @@ test -s "$TMPDIR_BUILD/site-dist/404.html"
 test -f "$TMPDIR_BUILD/site-dist/.nojekyll"
 test -s "$TMPDIR_BUILD/site-dist/static/site.css"
 test -s "$TMPDIR_BUILD/site-dist/static/site.js"
+test -s "$TMPDIR_BUILD/site-dist/static/dither-anim.js"
 test -s "$TMPDIR_BUILD/site-dist/static/logo/vein-favicon.svg"
 
 "$TMPDIR_BUILD/vein-cli" doctor --strict --json
