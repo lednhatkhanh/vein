@@ -80,8 +80,13 @@ pub fn error_to_response(
         .RateLimited { retry_after_secs, .. } => {
             res.with_header("Retry-After", std.text.show(retry_after_secs))
         },
-        .Unauthenticated { .. } if !www_authenticate.is_empty() => {
-            res.with_header("WWW-Authenticate", www_authenticate)
+        .Unauthenticated { www_authenticate: err_chal, .. } => {
+            let chal = if !err_chal.is_empty() { err_chal } else { www_authenticate }
+            if !chal.is_empty() {
+                res.with_header("WWW-Authenticate", chal)
+            } else {
+                res
+            }
         },
         _ => res,
     }

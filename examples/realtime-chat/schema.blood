@@ -62,6 +62,7 @@ pub fn chat_registry() -> vein.core.Registry {
         output_type: "HealthOutput",
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+        security: .Public,
     })
     reg.add_op(vein.core.OpDef {
         name: "ready",
@@ -70,6 +71,7 @@ pub fn chat_registry() -> vein.core.Registry {
         output_type: "HealthOutput",
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
+        security: .Public,
     })
     reg.add_op(vein.core.OpDef {
         name: "post_message",

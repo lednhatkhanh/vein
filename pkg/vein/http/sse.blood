@@ -313,6 +313,10 @@ pub fn emit_sse_close(
     let reason_s = stream_close_reason_str(reason)
     let trace_id = tracked.ctx.trace_id_hex() ?? ""
     let span_id = tracked.ctx.span_id_hex() ?? ""
+    let (principal_sub, auth_scheme, tenant_id) = match tracked.ctx.principal {
+        .Some(p) => (p.subject.clone(), p.scheme.clone(), match p.tenant_id { .Some(t) => t.clone(), .None => "" }),
+        .None => ("", "", ""),
+    }
     let fields: [std.log.Field] = [
         .Str("request_id", tracked.ctx.request_id),
         .Str("trace_id", trace_id),
@@ -320,6 +324,9 @@ pub fn emit_sse_close(
         .Str("method", tracked.method),
         .Str("route", tracked.route),
         .Str("lane", tracked.lane),
+        .Str("principal", principal_sub),
+        .Str("auth_scheme", auth_scheme),
+        .Str("tenant_id", tenant_id),
         .Uint("duration_ms", duration_ms),
         .Uint("frames_sent", tracked.frames_sent),
         .Str("close_reason", reason_s),

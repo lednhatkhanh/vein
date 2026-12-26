@@ -9,6 +9,8 @@ pub struct AccessRecord {
     pub duration_ms: u64
     pub lane: str
     pub principal: str = ""
+    pub auth_scheme: str = ""
+    pub tenant_id: str = ""
     pub query_cache: str = ""
     pub error_code: str = ""
     pub bytes_in: u64 = 0u64
@@ -56,6 +58,8 @@ pub fn emit_access(ctx: vein.core.Context, rec: AccessRecord) needs { std.Log } 
         .Str("parent_span_id", parent_span_id),
         .Bool("trace_sampled", sampled),
         .Str("principal", rec.principal),
+        .Str("auth_scheme", rec.auth_scheme),
+        .Str("tenant_id", rec.tenant_id),
         .Str("query_cache", rec.query_cache),
         .Str("error_code", rec.error_code),
         .Uint("bytes_in", rec.bytes_in),

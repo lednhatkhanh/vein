@@ -170,7 +170,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Public"
     },
     {
       "name": "ready",
@@ -194,7 +195,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Public"
     },
     {
       "name": "list_notes",
@@ -218,7 +220,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Inherit"
     },
     {
       "name": "create_note",
@@ -242,7 +245,8 @@
         "sunset": "",
         "success_status": 201,
         "deprecation_at": null
-      }
+      },
+      "security": "Inherit"
     },
     {
       "name": "search_notes",
@@ -266,7 +270,10 @@
         "sunset": "Wed, 01 Dec 2027 00:00:00 GMT",
         "success_status": 200,
         "deprecation_at": 1767225600
-      }
+      },
+      "security": "Inherit"
     }
-  ]
+  ],
+  "security_schemes": [],
+  "default_security": []
 }

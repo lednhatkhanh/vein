@@ -41,6 +41,7 @@ pub fn ServeConfig.from_runtime(config: vein.config.RuntimeConfig) -> ServeConfi
                 expose_traceparent: config.trace.expose_traceparent,
             },
             cors_origins: config.server.cors_origins.items.clone(),
+            cors_allow_credentials: config.server.cors_allow_credentials,
         },
     }
 }
@@ -82,6 +83,7 @@ pub enum ServiceInit {
 ///
 /// Release every `ServiceRuntime` via `defer rt.release()`.
 pub struct ServiceRuntime {
+    pub profile: vein.config.Profile
     pub config: ServeConfig
     pub unix_socket: Option<str>
     pub lifecycle: LifecycleHandle
@@ -305,6 +307,7 @@ pub fn ServiceRuntime.init(
     let log_drain_slot = std.sync.Shared.new_mutex<Option<vein.log.AsyncDrain>>(.Some(move log_drain))
 
     .Run(ServiceRuntime {
+        profile: runtime_cfg.profile,
         config: serve_cfg,
         unix_socket: unix_opt,
         lifecycle: lc,

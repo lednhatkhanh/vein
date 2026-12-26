@@ -132,7 +132,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Public"
     },
     {
       "name": "ready",
@@ -156,7 +157,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Public"
     },
     {
       "name": "post_message",
@@ -180,7 +182,8 @@
         "sunset": "",
         "success_status": 201,
         "deprecation_at": null
-      }
+      },
+      "security": "Inherit"
     },
     {
       "name": "stream_feed",
@@ -204,7 +207,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Inherit"
     },
     {
       "name": "query_feed",
@@ -228,7 +232,8 @@
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      }
+      },
+      "security": "Inherit"
     },
     {
       "name": "chat_ws",
@@ -252,7 +257,10 @@
         "sunset": "",
         "success_status": 101,
         "deprecation_at": null
-      }
+      },
+      "security": "Inherit"
     }
-  ]
+  ],
+  "security_schemes": [],
+  "default_security": []
 }

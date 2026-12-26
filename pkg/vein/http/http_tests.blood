@@ -986,8 +986,17 @@ test "ProxyAuth guards HTTP inline/worker, SSE, and WS upgrade against spoofing,
     let auth_cfg = ProxyAuthConfig {
         proxy_secret_header: "x-proxy-secret",
         proxy_secret: .Some(secret),
-        require_auth_by_default: true,
-        public_paths: ["/healthz", "/readyz"],
+    }
+    let policy = AuthPolicy {
+        registered_schemes: ["proxy"],
+        routes: [
+            CompiledRouteAuth { route_id: PROBE_HEALTH_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
+            CompiledRouteAuth { route_id: PROBE_READY_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
+            CompiledRouteAuth { route_id: 10u32, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: 11u32, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: 12u32, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: 13u32, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+        ],
     }
     let lc = LifecycleHandle.new()
     defer lc.release()
@@ -995,9 +1004,12 @@ test "ProxyAuth guards HTTP inline/worker, SSE, and WS upgrade against spoofing,
     defer lc_layer.release()
 
     provide {
+        std.Log.Null,
         ServerLifecycle.Live(lc_layer),
-        AuthProbeDispatcher,
+        Authenticator.None,
         ProxyAuth(auth_cfg),
+        AuthProbeDispatcher,
+        AuthLayer(policy),
     } {
         // 1. Public probe succeeds even without proxy secret or subject.
         let r_health = make_raw_req(http.TestReq.get("/healthz"))?
@@ -1327,5 +1339,360 @@ test "405 Method Not Allowed returns Problem Details, Allow, CORS, and low-cardi
         let r_404 = srv.call(http.TestReq.get("/missing"))
         assert r_404.status == 404u16
         assert r_404.header("allow").is_none()
+    }
+}
+
+priv layer StubSchemeAuth(scheme: str, outcome_kind: u8): Authenticator needs { Authenticator } {
+    fn authenticate(req: http.Request, hint: AuthHint) -> AuthOutcome {
+        if !hint.allows(scheme) {
+            return Authenticator.authenticate(req, hint)
+        }
+        match outcome_kind {
+            0u8 => .Authenticated(vein.core.Principal { subject: "bob", scopes: ["items:read"], scheme: scheme.clone() }),
+            1u8 => .Rejected { error: vein.core.unauthenticated("bad token"), reason: .InvalidCredentials, scheme_name: scheme.clone() },
+            2u8 => .Rejected { error: vein.core.unavailable("store down"), reason: .BackendUnavailable, scheme_name: scheme.clone() },
+            _ => Authenticator.authenticate(req, hint),
+        }
+    }
+}
+
+priv layer ForcePrincipalAuth(principal: vein.core.Principal): Authenticator {
+    fn authenticate(_req: http.Request, _hint: AuthHint) -> AuthOutcome {
+        .Authenticated(principal.clone())
+    }
+}
+
+priv layer Phase1AuthDispatcher: Dispatcher needs { ServerLifecycle } {
+    fn routes() -> Vec<RouteSpec> {
+        let out = probe_routes()
+        out.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
+        out.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
+        out.push(RouteSpec { id: 22u32, method: .Get, path: "/tenant", lane: .Worker, body_plan: .Discard })
+        out
+    }
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match dispatch_probe(route_id) {
+            .Some(res) => {
+                // AuthLayer must have cleared any preexisting principal even on probes.
+                assert ctx.principal.is_none()
+                return res
+            },
+            .None => (),
+        }
+        match route_id {
+            20u32 => {
+                let p = require_principal(ctx)?
+                http.Response.ok("${p.scheme}:${p.subject}")
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        let eff_id = match classify_route_id(route_id) {
+            .Primary(id) => id,
+            .PostFallback(id) => id,
+        }
+        match eff_id {
+            21u32 => {
+                let p = require_principal(ctx)?
+                http.Response.ok(p.cache_scope_key())
+            },
+            22u32 => {
+                let tid = require_tenant(ctx)?
+                http.Response.ok(tid)
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}
+
+priv fn phase1_test_registry() -> vein.core.Registry {
+    let reg = vein.core.Registry.new("p1", "0.1.0")
+    reg.add_type(vein.core.TypeDef.output("Out", [vein.core.FieldDef.str("ok")]))
+    reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "bearer", kind: .HttpBearer {} })
+    reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "cookie", kind: .ApiKeyCookie { cookie_name: "sid" } })
+    reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "proxy", kind: .ApiKeyHeader { header_name: "x-auth-subject" } })
+    reg.add_op(vein.core.OpDef {
+        name: "health", kind: .Query, output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "ready", kind: .Query, output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "bearer_only", kind: .Query, output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/bearer-only", lane: .Inline }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "search", kind: .Query, output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/items/search", lane: .Worker, compat_post_fallback: true }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "tenant", kind: .Query, output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/tenant", lane: .Worker }),
+        security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }] },
+    })
+    reg
+}
+
+test "AuthPolicy.from_registry rejects ambiguous Inherit and blocking scheme on inline/WS routes" {
+    let routes = probe_routes()
+    routes.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
+    routes.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
+    routes.push(RouteSpec { id: 22u32, method: .Get, path: "/tenant", lane: .Worker, body_plan: .Discard })
+
+    // Blocking scheme attached to Inline route fails startup.
+    let reg = phase1_test_registry()
+    match try AuthPolicy.from_registry(reg, routes.view_of(), ["bearer"]) {
+        .Err(e) => assert e.code() == "blocking_auth_on_inline_route",
+        .Ok(_) => assert false,
+    }
+
+    // Non-probe .Inherit with empty default_security fails startup.
+    let amb = vein.core.Registry.new("amb", "0.1.0")
+    amb.add_type(vein.core.TypeDef.output("Out", [vein.core.FieldDef.str("ok")]))
+    amb.add_op(vein.core.OpDef {
+        name: "open", kind: .Query, output_type: "Out",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/open", lane: .Inline }),
+    })
+    let amb_routes: [RouteSpec] = [RouteSpec { id: 1u32, method: .Get, path: "/open", lane: .Inline, body_plan: .Discard }]
+    match try AuthPolicy.from_registry(amb, amb_routes) {
+        .Err(e) => assert e.code() == "ambiguous_inherit_security",
+        .Ok(_) => assert false,
+    }
+}
+
+test "AuthLayer enforces AuthHint skip, fail-closed Rejected, compat_post_fallback, scheme mismatch, unknown route, and require_tenant" {
+    let reg = phase1_test_registry()
+    let routes = probe_routes()
+    routes.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
+    routes.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
+    routes.push(RouteSpec { id: 22u32, method: .Get, path: "/tenant", lane: .Worker, body_plan: .Discard })
+    let policy = AuthPolicy.from_registry(reg, routes.view_of())?
+
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_layer = lc.share()
+    defer lc_layer.release()
+
+    let ring = log.Ring.Buffer.new(16u64)
+    defer ring.close()
+
+    // 1. Cookie backend outage (503) is skipped on bearer-only route by AuthHint (returns 200).
+    provide {
+        std.sys.Clock.Fixed,
+        std.Log.Null,
+        log.Ring(ring),
+        ServerLifecycle.Live(lc_layer),
+        Authenticator.None,
+        StubSchemeAuth("bearer", 0u8),
+        StubSchemeAuth("cookie", 2u8),
+        Phase1AuthDispatcher,
+        AuthLayer(policy),
+    } {
+        let r = make_raw_req(http.TestReq.get("/bearer-only"))?
+        let ctx = vein.core.Context.new("r1", .Http)
+        assert Dispatcher.dispatch_inline(20u32, mut ctx, mut r)?.status == 200u16
+
+        // Probe clears preexisting principal.
+        let r_p = make_raw_req(http.TestReq.get("/healthz"))?
+        let ctx_p = vein.core.Context.new("rp", .Http)
+        ctx_p.principal = .Some(vein.core.Principal { subject: "stale", scheme: "bearer" })
+        assert Dispatcher.dispatch_inline(PROBE_HEALTH_ID, mut ctx_p, mut r_p)?.status == 200u16
+        assert ctx_p.principal.is_none()
+
+        // compat_post_fallback inherits QUERY route auth policy.
+        let r_fb = make_raw_req(http.TestReq.post("/items/search"))?
+        let ctx_fb = vein.core.Context.new("rfb", .Http)
+        assert Dispatcher.dispatch_worker(FALLBACK_POST_OFFSET + 21u32, mut ctx_fb, mut r_fb)?.status == 200u16
+
+        // Unknown route_id fails closed with 401.
+        let r_u = make_raw_req(http.TestReq.get("/unknown"))?
+        let ctx_u = vein.core.Context.new("ru", .Http)
+        match try Dispatcher.dispatch_inline(999u32, mut ctx_u, mut r_u) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+    }
+
+    // 2. Rejected bearer fails closed (401 + Bearer WWW-Authenticate) without falling through to cookie.
+    provide {
+        std.sys.Clock.Fixed,
+        std.Log.Null,
+        log.Ring(ring),
+        ServerLifecycle.Live(lc_layer),
+        Authenticator.None,
+        StubSchemeAuth("cookie", 0u8),
+        StubSchemeAuth("bearer", 1u8),
+        Phase1AuthDispatcher,
+        AuthLayer(policy),
+    } {
+        let r = make_raw_req(http.TestReq.get("/bearer-only"))?
+        let ctx = vein.core.Context.new("r2", .Http)
+        match try Dispatcher.dispatch_inline(20u32, mut ctx, mut r) {
+            .Err(e) => {
+                assert error_status(e) == 401u16
+                match e {
+                    .Unauthenticated { www_authenticate, .. } => assert www_authenticate == "Bearer",
+                    _ => assert false,
+                }
+            },
+            .Ok(_) => assert false,
+        }
+    }
+
+    // 3. Disallowed scheme principal returns 401 SchemeNotAllowed + route WWW-Authenticate; unknown scheme logs "unknown".
+    let weird_p = vein.core.Principal { subject: "x", scheme: "dynamic_custom_99" }
+    provide {
+        std.sys.Clock.Fixed,
+        std.Log.Null,
+        log.Ring(ring),
+        ServerLifecycle.Live(lc_layer),
+        ForcePrincipalAuth(weird_p),
+        Phase1AuthDispatcher,
+        AuthLayer(policy),
+    } {
+        let _ = ring.drain()
+        let r = make_raw_req(http.TestReq.get("/bearer-only"))?
+        let ctx = vein.core.Context.new("r3", .Http)
+        match try Dispatcher.dispatch_inline(20u32, mut ctx, mut r) {
+            .Err(e) => {
+                assert error_status(e) == 401u16
+                match e {
+                    .Unauthenticated { www_authenticate, .. } => assert www_authenticate == "Bearer",
+                    _ => assert false,
+                }
+            },
+            .Ok(_) => assert false,
+        }
+        let recs = ring.drain()
+        assert recs.len() >= 1u64
+        let saw_norm = for i in 0..recs.len() {
+            let rec = recs[i]
+            if rec.target == "vein.auth" {
+                let s_ok = for j in 0..rec.fields.len() {
+                    let f = rec.fields[j]
+                    if f.key == "vein.auth.scheme" {
+                        match f.value {
+                            .Str(v) if v == "unknown" => break true,
+                            _ => (),
+                        }
+                    }
+                } else {
+                    false
+                }
+                let r_ok = for j in 0..rec.fields.len() {
+                    let f = rec.fields[j]
+                    if f.key == "vein.auth.reason" {
+                        match f.value {
+                            .Str(v) if v == "scheme_not_allowed" => break true,
+                            _ => (),
+                        }
+                    }
+                } else {
+                    false
+                }
+                if s_ok && r_ok {
+                    break true
+                }
+            }
+        } else {
+            false
+        }
+        assert saw_norm
+    }
+
+    // 4. require_tenant returns 403 when tenant_id missing, 200 when present via ProxyAuth.
+    let secret = config.Value.from_config<vein.config.NonEmptySecret>("s1", "proxy_secret", .Default { key: "proxy_secret" })?
+    let p_cfg = ProxyAuthConfig { tenant_header: "x-auth-tenant", proxy_secret_header: "x-vein-proxy-secret", proxy_secret: .Some(secret) }
+    provide {
+        std.sys.Clock.Fixed,
+        std.Log.Null,
+        log.Ring(ring),
+        ServerLifecycle.Live(lc_layer),
+        Authenticator.None,
+        ProxyAuth(p_cfg),
+        Phase1AuthDispatcher,
+        AuthLayer(policy),
+    } {
+        let r_no_t = make_raw_req(http.TestReq.get("/tenant").header("X-Vein-Proxy-Secret", "s1").header("X-Auth-Subject", "alice"))?
+        let ctx_nt = vein.core.Context.new("rnt", .Http)
+        match try Dispatcher.dispatch_worker(22u32, mut ctx_nt, mut r_no_t) {
+            .Err(e) => assert error_status(e) == 403u16,
+            .Ok(_) => assert false,
+        }
+        let r_ok_t = make_raw_req(http.TestReq.get("/tenant").header("X-Vein-Proxy-Secret", "s1").header("X-Auth-Subject", "alice").header("X-Auth-Tenant", "acme"))?
+        let ctx_ot = vein.core.Context.new("rot", .Http)
+        assert Dispatcher.dispatch_worker(22u32, mut ctx_ot, mut r_ok_t)?.status == 200u16
+
+        // Missing secret with spoofed tenant header fails 401 UntrustedProxy.
+        let r_spoof_t = make_raw_req(http.TestReq.get("/tenant").header("X-Auth-Tenant", "acme"))?
+        let ctx_st = vein.core.Context.new("rst", .Http)
+        match try Dispatcher.dispatch_worker(22u32, mut ctx_st, mut r_spoof_t) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "CompiledRoutes and SSE/OPTIONS enforce cors_allow_credentials with explicit origins" {
+    let routes = probe_routes()
+    assert (try CompiledRoutes.compile(routes, [], "Content-Type", true)).is_err()
+    assert (try CompiledRoutes.compile(routes, ["*"], "Content-Type", true)).is_err()
+    let ok = CompiledRoutes.compile(routes, ["https://app.example"], "Content-Type", true)?
+    assert ok.cors_config.allow_credentials
+
+    // apply_cors_to_head attaches Access-Control-Allow-Credentials on matched SSE origin.
+    let cfg = ServerOptions { cors_origins: ["https://app.example"], cors_allow_credentials: true }
+    let req_ok = make_raw_req(http.TestReq.get("/healthz").header("Origin", "https://app.example"))?
+    let head = apply_cors_to_head(req_ok, http.ResponseHead.sse(), cfg)
+    assert head.header("access-control-allow-credentials") == .Some("true")
+    assert head.header("access-control-allow-origin") == .Some("https://app.example")
+
+    let req_bad = make_raw_req(http.TestReq.get("/healthz").header("Origin", "https://evil.example"))?
+    let head_bad = apply_cors_to_head(req_bad, http.ResponseHead.sse(), cfg)
+    assert head_bad.header("access-control-allow-credentials").is_none()
+
+    // OPTIONS preflight through execute_request_compiled:
+    // allowed origin gets Access-Control-Allow-Credentials: true; disallowed origin MUST NOT.
+    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+    defer vein.test.Harness.close(move h)
+    provide { std.sys.Clock.Test, vein.test.Harness.Runtime(h), Phase1AuthDispatcher } {
+        let pre_ok = make_raw_req(
+            http.TestReq.new(.Options, "/healthz")
+                .header("Origin", "https://app.example")
+                .header("Access-Control-Request-Method", "GET"),
+        )?
+        let no_rt: Option<RealtimeHandle> = .None
+        defer RealtimeHandle.release_opt(move no_rt)
+        let meta_ok = http.RequestMeta { route_id: ok.paths[0].options_route_id, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 1u64 }
+        match execute_request_compiled(meta_ok, mut pre_ok, cfg, ok, false, no_rt) {
+            .Reply(res) => {
+                assert res.header("access-control-allow-origin") == .Some("https://app.example")
+                assert res.header("access-control-allow-credentials") == .Some("true")
+            },
+            _ => assert false,
+        }
+
+        let pre_bad = make_raw_req(
+            http.TestReq.new(.Options, "/healthz")
+                .header("Origin", "https://evil.example")
+                .header("Access-Control-Request-Method", "GET"),
+        )?
+        let meta_bad = http.RequestMeta { route_id: ok.paths[0].options_route_id, conn_id: http.ConnId { slot: 2u32, gen: 1u32 }, request_id: 2u64 }
+        let no_rt2: Option<RealtimeHandle> = .None
+        defer RealtimeHandle.release_opt(move no_rt2)
+        match execute_request_compiled(meta_bad, mut pre_bad, cfg, ok, false, no_rt2) {
+            .Reply(res) => {
+                assert res.header("access-control-allow-origin").is_none()
+                assert res.header("access-control-allow-credentials").is_none()
+            },
+            _ => assert false,
+        }
     }
 }

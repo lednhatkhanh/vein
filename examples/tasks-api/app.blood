@@ -135,7 +135,14 @@ pub layer TasksDispatcher(
             },
             ROUTE_SEARCH_TASKS => {
                 let p = vein.http.require_scope(ctx, "tasks:read")?
-                query_cache.get_or_compute(SEARCH_ROUTE, p.subject, req, is_post_fallback) { _acc, raw_body =>
+                let scope_key = match p.tenant_id {
+                    .Some(_) => {
+                        let _ = vein.http.require_tenant(ctx)?
+                        p.cache_scope_key()
+                    },
+                    .None => p.cache_scope_key(),
+                }
+                query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req, is_post_fallback) { _acc, raw_body =>
                     match try parse_search_query(raw_body) {
                         .Err(e) => .Err(e),
                         .Ok(q) => {

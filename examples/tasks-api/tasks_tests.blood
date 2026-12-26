@@ -34,11 +34,11 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
 
         let secret = config.Value.from_config<vein.config.NonEmptySecret>("edge-task-secret", "proxy_secret", .Default { key: "proxy_secret" })?
         let auth_cfg = vein.http.ProxyAuthConfig {
+            tenant_header: "x-auth-tenant",
             proxy_secret_header: "x-vein-proxy-secret",
             proxy_secret: .Some(secret),
-            require_auth_by_default: true,
-            public_paths: ["/healthz", "/readyz"],
         }
+        let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of())?
         let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
         defer h.close()
 
@@ -47,8 +47,10 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
             std.sys.Random.Fixed,
             vein.test.Harness.Runtime(h),
             TaskStore.Sqlite(db_path, db_lock),
-            TasksDispatcher(qc),
+            vein.http.Authenticator.None,
             vein.http.ProxyAuth(auth_cfg),
+            TasksDispatcher(qc),
+            vein.http.AuthLayer(policy),
         } {
             vein.test.with_app(h) { app =>
                 // 1. Public probe works without auth.

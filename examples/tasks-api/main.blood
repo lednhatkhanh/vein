@@ -33,17 +33,22 @@ pub fn main() -> u8 {
         }
         defer { qc.close(); qc.release() }
         let auth_cfg = vein.http.ProxyAuthConfig {
+            tenant_header: "x-auth-tenant",
             proxy_secret_header: if proxy_secret.is_some() { "x-vein-proxy-secret" } else { "" },
             proxy_secret,
-            require_auth_by_default: true,
-            public_paths: ["/healthz", "/readyz"],
+        }
+        let policy = match try vein.http.AuthPolicy.from_registry(tasks_registry(), tasks_routes().view_of()) {
+            .Ok(p) => p,
+            .Err(_) => return 1u8,
         }
         provide {
             vein.http.ServiceRuntime.Runtime(svc),
             http.SseHub.None,
             TaskStore.Sqlite(db_path, db_lock),
-            TasksDispatcher(qc),
+            vein.http.Authenticator.None,
             vein.http.ProxyAuth(auth_cfg),
+            TasksDispatcher(qc),
+            vein.http.AuthLayer(policy),
         } {
             svc.serve()
         }

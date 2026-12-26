@@ -529,7 +529,7 @@ priv fn serve_tcp_core(
             return 1u8
         },
     }
-    let compiled = match try CompiledRoutes.compile(Dispatcher.routes(), config.options.cors_origins, config.options.cors_allow_headers) {
+    let compiled = match try CompiledRoutes.compile(Dispatcher.routes(), config.options.cors_origins, config.options.cors_allow_headers, config.options.cors_allow_credentials) {
         .Ok(c) => c,
         .Err(e) => {
             close_signal_watcher(move sig)
@@ -579,7 +579,7 @@ priv fn serve_unix_core(
             return 1u8
         },
     }
-    let compiled = match try CompiledRoutes.compile(Dispatcher.routes(), config.options.cors_origins, config.options.cors_allow_headers) {
+    let compiled = match try CompiledRoutes.compile(Dispatcher.routes(), config.options.cors_origins, config.options.cors_allow_headers, config.options.cors_allow_credentials) {
         .Ok(c) => c,
         .Err(e) => {
             close_signal_watcher(move sig)

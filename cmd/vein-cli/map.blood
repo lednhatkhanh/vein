@@ -1,5 +1,44 @@
 namespace vein.cli
 
+priv fn format_security_suffix(reg: vein.core.Registry, op: vein.core.OpDef) -> str {
+    let is_probe = match op.http {
+        .Some(hb) => hb.is_probe,
+        .None => false,
+    }
+    if is_probe {
+        return " [public]"
+    }
+    match op.security {
+        .Public => " [public]",
+        .Inherit => {
+            if reg.default_security.len() == 0u64 {
+                ""
+            } else {
+                let names: Vec<str> = []
+                for i in 0..reg.default_security.len() {
+                    let s = reg.default_security[i].scheme
+                    if !names.contains(s) {
+                        names.push(s.clone())
+                    }
+                }
+                let joined = std.text.join(names, ", ")
+                " [auth: $joined]"
+            }
+        },
+        .Require { alternatives } => {
+            let names: Vec<str> = []
+            for i in 0..alternatives.len() {
+                let s = alternatives[i].scheme
+                if !names.contains(s) {
+                    names.push(s.clone())
+                }
+            }
+            let joined = std.text.join(names, ", ")
+            " [auth: $joined]"
+        },
+    }
+}
+
 /// Pure `vein map` command decoding `vein.core.Registry` via `Registry.from_json`
 /// (single source of truth, zero duplicate cursor crawling).
 pub fn cmd_map_parsed(move reg_path: str, filter: str, as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -35,9 +74,10 @@ pub fn cmd_map_parsed(move reg_path: str, filter: str, as_json: bool) -> u8 need
         if !filter.is_empty() && !op.name.contains(filter) {
             continue
         }
+        let sec = format_security_suffix(reg, op)
         match op.http {
-            .Some(hb) => lines.push("${hb.method} ${hb.path} (${hb.lane.as_str()}) -> ${op.name}"),
-            .None => lines.push("op ${op.name}"),
+            .Some(hb) => lines.push("${hb.method} ${hb.path} (${hb.lane.as_str()}) -> ${op.name}$sec"),
+            .None => lines.push("op ${op.name}$sec"),
         }
     }
 

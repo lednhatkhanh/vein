@@ -218,8 +218,16 @@ test "security: CRLF and control-char injection rejected in Request-Id and Proxy
     let auth_cfg = ProxyAuthConfig {
         proxy_secret_header: "x-vein-proxy-secret",
         proxy_secret: .Some(secret),
-        require_auth_by_default: true,
-        public_paths: ["/healthz", "/readyz"],
+    }
+    let sec_policy = AuthPolicy {
+        registered_schemes: ["proxy"],
+        routes: [
+            CompiledRouteAuth { route_id: PROBE_HEALTH_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_INLINE_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_WORKER_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_SSE, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_WS, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+        ],
     }
     let lc = LifecycleHandle.new()
     defer lc.release()
@@ -240,10 +248,13 @@ test "security: CRLF and control-char injection rejected in Request-Id and Proxy
     ]
 
     provide {
+        std.Log.Null,
         http.SseHub.None,
         ServerLifecycle.Live(lc_layer),
-        SecurityTestDispatcher,
+        Authenticator.None,
         ProxyAuth(auth_cfg),
+        SecurityTestDispatcher,
+        AuthLayer(sec_policy),
     } {
         // Public healthz clears any pre-existing/spoofed principal.
         let r_pub = sec_make_req(http.TestReq.get("/healthz").header("X-Auth-Subject", "admin").header("X-Auth-Scopes", "*"))?
@@ -390,8 +401,16 @@ test "security: live TCP ProxyAuth spoofing on SSE/WS, CSWSH origins, frame abus
     let auth_cfg = ProxyAuthConfig {
         proxy_secret_header: "x-vein-proxy-secret",
         proxy_secret: .Some(secret),
-        require_auth_by_default: true,
-        public_paths: ["/healthz", "/readyz"],
+    }
+    let live_policy = AuthPolicy {
+        registered_schemes: ["proxy"],
+        routes: [
+            CompiledRouteAuth { route_id: PROBE_HEALTH_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_INLINE_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_WORKER_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_SSE, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_WS, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
+        ],
     }
     let lc = LifecycleHandle.new()
     defer lc.release()
@@ -429,8 +448,10 @@ test "security: live TCP ProxyAuth spoofing on SSE/WS, CSWSH origins, frame abus
         http.SseHub.MemoryWithKey(std.crypto.SipKey.from_bytes([9u8; 16]), http.SseHubConfig {}),
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
         ServerLifecycle.Live(lc_layer),
-        SecurityTestDispatcher,
+        Authenticator.None,
         ProxyAuth(auth_cfg),
+        SecurityTestDispatcher,
+        AuthLayer(live_policy),
     } {
         let cfg = ServeConfig {
             host: http.LOOPBACK,

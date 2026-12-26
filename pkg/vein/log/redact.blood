@@ -80,7 +80,17 @@ pub fn is_sensitive_key(key: str, extra: [str]) -> bool {
         || std.text.eq_ignore_ascii_case(key, "client_secret")
         || std.text.eq_ignore_ascii_case(key, "private_key")
         || std.text.eq_ignore_ascii_case(key, "session")
-        || std.text.eq_ignore_ascii_case(key, "session_id") {
+        || std.text.eq_ignore_ascii_case(key, "session_id")
+        || std.text.eq_ignore_ascii_case(key, "jwt")
+        || std.text.eq_ignore_ascii_case(key, "session_token")
+        || std.text.eq_ignore_ascii_case(key, "password_hash")
+        || std.text.eq_ignore_ascii_case(key, "signing_key")
+        || std.text.eq_ignore_ascii_case(key, "hmac_key")
+        || std.text.eq_ignore_ascii_case(key, "cookie_key")
+        || std.text.eq_ignore_ascii_case(key, "session_key")
+        || std.text.eq_ignore_ascii_case(key, "csrf_token")
+        || std.text.eq_ignore_ascii_case(key, "pepper")
+        || std.text.eq_ignore_ascii_case(key, "x-vein-proxy-secret") {
         return true
     }
     for i in 0..extra.len() {

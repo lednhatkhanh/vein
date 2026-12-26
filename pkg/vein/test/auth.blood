@@ -1,0 +1,19 @@
+namespace vein.test
+
+/// Deterministic test `Authenticator` layer exercising the real `vein.http.AuthLayer`
+/// and compiled `OpDef.security` rules with zero test bypass branches in production code.
+/// Callers must pass the explicit `scheme_name` declared in the route's `Registry`.
+pub layer StaticAuth(principal: vein.core.Principal, scheme_name: str): vein.http.Authenticator {
+    fn authenticate(_req: http.Request, hint: vein.http.AuthHint) -> vein.http.AuthOutcome {
+        if !hint.allows(scheme_name) {
+            return .Abstain
+        }
+        let p = vein.core.Principal {
+            subject: principal.subject.clone(),
+            scopes: principal.scopes.clone(),
+            scheme: scheme_name.clone(),
+            tenant_id: principal.tenant_id.clone(),
+        }
+        .Authenticated(p)
+    }
+}

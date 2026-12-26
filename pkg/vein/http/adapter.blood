@@ -207,6 +207,7 @@ pub struct ServerOptions {
     pub propagation: vein.trace.PropagationConfig = vein.trace.PropagationConfig {}
     pub cors_origins: Vec<str> = []
     pub cors_allow_headers: str = "Content-Type, Authorization, X-Request-Id, traceparent, tracestate, baggage"
+    pub cors_allow_credentials: bool = false
 }
 
 /// Per-path compiled discovery metadata derived from `http.MethodSet`.
@@ -241,7 +242,27 @@ pub fn CompiledRoutes.compile(
     routes: Vec<RouteSpec>,
     origins: Vec<str>,
     allow_headers: str,
+    allow_credentials: bool = false,
 ) -> CompiledRoutes fails { http.RouteConflict } {
+    if allow_credentials {
+        if origins.len() == 0u64 {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: "cors_allow_credentials requires explicit non-empty cors_origins",
+            }
+        }
+        for oi in 0..origins.len() {
+            let orig = origins[oi].trim()
+            if orig.is_empty() || orig == "*" {
+                fail http.RouteConflict.InvalidPattern {
+                    index: 0u64,
+                    path: "",
+                    reason: "cors_allow_credentials forbids empty or wildcard '*' cors_origins",
+                }
+            }
+        }
+    }
     for i in 0..routes.len() {
         let r = routes[i]
         if r.id >= FALLBACK_POST_OFFSET {
@@ -343,7 +364,7 @@ pub fn CompiledRoutes.compile(
         p.allow_header = format_allow_header(p.methods)
     }
 
-    let cors_config = cors_config_for_routes(origins, allow_headers, routes.view_of())
+    let cors_config = cors_config_for_routes(origins, allow_headers, routes.view_of(), allow_credentials)
     CompiledRoutes { routes: routes.clone(), paths, cors_config }
 }
 
@@ -636,18 +657,50 @@ priv fn apply_cors_to_head(req: http.Request, move head: http.ResponseHead, conf
         .Some(o) => o,
         .None => return head,
     }
-    let matched = for i in 0..config.cors_origins.len() {
-        if std.text.eq_ignore_ascii_case(config.cors_origins[i].trim(), req_orig.trim()) {
-            break true
-        }
-    } else {
-        false
-    }
-    if !matched {
+    if !origin_matches_allowlist(req_orig, config.cors_origins.view_of()) {
         return head
     }
     let h2 = set_head_header_best_effort(move head, "Access-Control-Allow-Origin", req_orig)
-    set_head_header_best_effort(move h2, "Vary", "Origin")
+    let h3 = if config.cors_allow_credentials {
+        set_head_header_best_effort(move h2, "Access-Control-Allow-Credentials", "true")
+    } else {
+        move h2
+    }
+    set_head_header_best_effort(move h3, "Vary", "Origin")
+}
+
+priv fn emit_http_access(
+    ctx: vein.core.Context,
+    method: str,
+    route: str,
+    status: u16,
+    duration_ms: u64,
+    lane: str,
+    error_code: str,
+    bytes_in: u64,
+    bytes_out: u64,
+    is_probe: bool,
+) needs { std.Log } {
+    let (principal_sub, auth_scheme, tenant_id) = match ctx.principal {
+        .Some(p) => (p.subject.clone(), p.scheme.clone(), match p.tenant_id { .Some(t) => t.clone(), .None => "" }),
+        .None => ("", "", ""),
+    }
+    vein.log.emit_access(ctx, vein.log.AccessRecord {
+        protocol: .Http,
+        method: method.clone(),
+        route: route.clone(),
+        status,
+        duration_ms,
+        lane: lane.clone(),
+        principal: principal_sub,
+        auth_scheme,
+        tenant_id,
+        query_cache: "",
+        error_code: error_code.clone(),
+        bytes_in,
+        bytes_out,
+        is_probe,
+    })
 }
 
 priv struct EarlyOutcomeMeta {
@@ -680,24 +733,18 @@ priv fn finish_early_outcome(
         root_span.set_status(.Error, "http_5xx")
     }
     vein.trace.Tracer.finish_span(move root_span)
-    let principal_sub = match ctx.principal {
-        .Some(p) => p.subject.clone(),
-        .None => "",
-    }
-    vein.log.emit_access(ctx, vein.log.AccessRecord {
-        protocol: .Http,
-        method: info.method_name.clone(),
-        route: info.route_path.clone(),
+    emit_http_access(
+        ctx,
+        info.method_name,
+        info.route_path,
         status,
         duration_ms,
-        lane: info.lane_name.clone(),
-        principal: principal_sub,
-        query_cache: "",
-        error_code: info.error_code.clone(),
-        bytes_in: info.bytes_in,
+        info.lane_name,
+        info.error_code,
+        info.bytes_in,
         bytes_out,
-        is_probe: info.is_probe,
-    })
+        info.is_probe,
+    )
     http.Outcome.Reply(move res)
 }
 
@@ -885,24 +932,7 @@ pub fn execute_request_compiled(
                         root_span.set_int("http.response.status_code", start.status.to_i64())
                         root_span.set_str("vein.stream.kind", "sse")
                         vein.trace.Tracer.finish_span(move root_span)
-                        let principal_sub = match ctx.principal {
-                            .Some(p) => p.subject.clone(),
-                            .None => "",
-                        }
-                        vein.log.emit_access(ctx, vein.log.AccessRecord {
-                            protocol: .Http,
-                            method: method_name,
-                            route: route_path,
-                            status: start.status,
-                            duration_ms,
-                            lane: lane_name,
-                            principal: principal_sub,
-                            query_cache: "",
-                            error_code: "",
-                            bytes_in,
-                            bytes_out: 0u64,
-                            is_probe,
-                        })
+                        emit_http_access(ctx, method_name, route_path, start.status, duration_ms, lane_name, "", bytes_in, 0u64, is_probe)
                         let http_sse_cfg = start.config ?? sse_opts.to_http_config()
                         return http.Outcome.Sse {
                             head,
@@ -1004,24 +1034,7 @@ pub fn execute_request_compiled(
                         root_span.set_int("http.response.status_code", 101i64)
                         root_span.set_str("vein.stream.kind", "websocket")
                         vein.trace.Tracer.finish_span(move root_span)
-                        let principal_sub = match ctx.principal {
-                            .Some(p) => p.subject.clone(),
-                            .None => "",
-                        }
-                        vein.log.emit_access(ctx, vein.log.AccessRecord {
-                            protocol: .Http,
-                            method: method_name,
-                            route: route_path,
-                            status: 101u16,
-                            duration_ms,
-                            lane: "inline",
-                            principal: principal_sub,
-                            query_cache: "",
-                            error_code: "",
-                            bytes_in,
-                            bytes_out: 0u64,
-                            is_probe,
-                        })
+                        emit_http_access(ctx, method_name, route_path, 101u16, duration_ms, "inline", "", bytes_in, 0u64, is_probe)
                         return http.Outcome.Upgrade {
                             head,
                             flight: http.FlightId.new(flight_id),
@@ -1050,10 +1063,17 @@ pub fn execute_request_compiled(
         }
         match req.cors_preflight(compiled.cors_config) {
             .Some(pre) => {
-                if acc_q.len() > 0u64 {
-                    pre.with_header("Accept-Query", format_accept_query(acc_q.view_of()))
+                let pre_cred = if config.cors_allow_credentials
+                    && pre.header("access-control-allow-origin").is_some()
+                    && pre.header("access-control-allow-credentials").is_none() {
+                    pre.with_header("Access-Control-Allow-Credentials", "true")
                 } else {
                     move pre
+                }
+                if acc_q.len() > 0u64 {
+                    pre_cred.with_header("Accept-Query", format_accept_query(acc_q.view_of()))
+                } else {
+                    move pre_cred
                 }
             },
             .None => build_discovery_response(allow_hdr, acc_q.view_of(), false),
@@ -1085,26 +1105,7 @@ pub fn execute_request_compiled(
         root_span.set_status(.Error, "http_5xx")
     }
     vein.trace.Tracer.finish_span(move root_span)
-
-    let principal_sub = match ctx.principal {
-        .Some(p) => p.subject.clone(),
-        .None => "",
-    }
-    vein.log.emit_access(ctx, vein.log.AccessRecord {
-        protocol: .Http,
-        method: method_name.clone(),
-        route: route_path.clone(),
-        status,
-        duration_ms,
-        lane: lane_name.clone(),
-        principal: principal_sub,
-        query_cache: "",
-        error_code: error_code.clone(),
-        bytes_in,
-        bytes_out,
-        is_probe,
-    })
-
+    emit_http_access(ctx, method_name, route_path, status, duration_ms, lane_name, error_code, bytes_in, bytes_out, is_probe)
     http.Outcome.Reply(move res3)
 }
 
