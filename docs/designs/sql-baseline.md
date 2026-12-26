@@ -1,7 +1,7 @@
 # Vein SQL Baseline: Blood `pkg/sql` in `tasks-api` & Aligned SQL Strategy
 
 * **Author:** Khanh Le
-* **Status:** Accepted
+* **Status:** Implemented
 * **Date:** 2026-12-26
 * **Linked Issue / Milestone:** [`lednhatkhanh/vein#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`)
 
