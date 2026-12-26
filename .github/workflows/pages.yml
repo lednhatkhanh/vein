@@ -1,0 +1,89 @@
+name: Deploy Docs Site to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  BLOOD_VERSION: "0.0.23"
+  BLOOD_LINUX_X64_SHA256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+  BLOOD_LINUX_X64_URL: "https://anoma.ly/release/blood/files/22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a/blood-0.0.23-linux-x86_64.tar.gz"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Blood v0.0.23 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          INSTALL_ROOT="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          BIN_DIR="$HOME/.blood/bin"
+          TMP_ARCHIVE="/tmp/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          TMP_EXTRACT="/tmp/blood-extract"
+          rm -rf "$INSTALL_ROOT" "$TMP_EXTRACT" "$TMP_ARCHIVE"
+          mkdir -p "$INSTALL_ROOT" "$BIN_DIR" "$TMP_EXTRACT"
+
+          curl -fsSL "$BLOOD_LINUX_X64_URL" -o "$TMP_ARCHIVE"
+          echo "${BLOOD_LINUX_X64_SHA256}  ${TMP_ARCHIVE}" | sha256sum -c -
+
+          tar -xzf "$TMP_ARCHIVE" -C "$TMP_EXTRACT"
+          if [ -x "$TMP_EXTRACT/blood" ]; then
+            cp -a "$TMP_EXTRACT"/. "$INSTALL_ROOT"/
+          else
+            TOP_DIR="$(find "$TMP_EXTRACT" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            cp -a "$TOP_DIR"/. "$INSTALL_ROOT"/
+          fi
+          rm -rf "$TMP_EXTRACT" "$TMP_ARCHIVE"
+
+          ln -sfn "$INSTALL_ROOT" "$HOME/.blood/default"
+          ln -sfn "../default/blood" "$BIN_DIR/blood"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          "$BIN_DIR/blood" --version
+
+      - name: Build and export static Vein docs site
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_PATH="/${GITHUB_REPOSITORY#*/}"
+          blood build --dev site -o /tmp/vein-docs
+          /tmp/vein-docs --export-static ./dist --base-path "$BASE_PATH"
+          test -s ./dist/index.html
+          test -s ./dist/benchmarks/index.html
+          test -s ./dist/docs/http-query/index.html
+          test -s ./dist/llms.txt
+          test -s ./dist/llms-full.txt
+          test -s ./dist/404.html
+          test -f ./dist/.nojekyll
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

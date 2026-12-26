@@ -2,48 +2,60 @@ namespace vein_docs
 
 pub const ROUTE_HOME: u32 = 1u32
 pub const ROUTE_HOME_MD: u32 = 2u32
-pub const ROUTE_LLMS_TXT: u32 = 3u32
-pub const ROUTE_STATIC_CSS: u32 = 4u32
+pub const ROUTE_BENCHMARKS: u32 = 3u32
+pub const ROUTE_BENCHMARKS_MD: u32 = 4u32
+pub const ROUTE_GUIDES: u32 = 5u32
+pub const ROUTE_GUIDES_MD: u32 = 6u32
+pub const ROUTE_PACKAGES: u32 = 7u32
+pub const ROUTE_PACKAGES_MD: u32 = 8u32
+pub const ROUTE_DOCS_INDEX: u32 = 9u32
+pub const ROUTE_DOC_PAGE: u32 = 10u32
+pub const ROUTE_LLMS_TXT: u32 = 11u32
+pub const ROUTE_LLMS_FULL_TXT: u32 = 12u32
+pub const ROUTE_STATIC_FILE: u32 = 13u32
+pub const ROUTE_STATIC_LOGO: u32 = 14u32
+pub const ROUTE_STATIC_ILLUST: u32 = 15u32
 
 pub fn docs_routes() -> Vec<vein.http.RouteSpec> {
     let routes = vein.http.probe_routes()
-    routes.push(vein.http.RouteSpec {
-        id: ROUTE_HOME,
-        method: .Get,
-        path: "/",
-        lane: .Inline,
-        body_plan: .Discard,
-        produced_media_types: ["text/html", "text/markdown"],
-        op_name: "docs_home",
-    })
-    routes.push(vein.http.RouteSpec {
-        id: ROUTE_HOME_MD,
-        method: .Get,
-        path: "/index.md",
-        lane: .Inline,
-        body_plan: .Discard,
-        produced_media_types: ["text/markdown"],
-        op_name: "docs_home_markdown",
-    })
-    routes.push(vein.http.RouteSpec {
-        id: ROUTE_LLMS_TXT,
-        method: .Get,
-        path: "/llms.txt",
-        lane: .Inline,
-        body_plan: .Discard,
-        produced_media_types: ["text/plain"],
-        op_name: "docs_llms_txt",
-    })
-    routes.push(vein.http.RouteSpec {
-        id: ROUTE_STATIC_CSS,
-        method: .Get,
-        path: "/static/site.css",
-        lane: .Inline,
-        body_plan: .Discard,
-        produced_media_types: ["text/css"],
-        op_name: "docs_static_css",
-    })
+    routes.push(vein.http.RouteSpec { id: ROUTE_HOME, method: .Get, path: "/", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_home" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_HOME_MD, method: .Get, path: "/index.md", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/markdown"], op_name: "docs_home_markdown" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_BENCHMARKS, method: .Get, path: "/benchmarks", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_benchmarks" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_BENCHMARKS_MD, method: .Get, path: "/benchmarks.md", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/markdown"], op_name: "docs_benchmarks_markdown" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_GUIDES, method: .Get, path: "/guides", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_guides" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_GUIDES_MD, method: .Get, path: "/guides.md", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/markdown"], op_name: "docs_guides_markdown" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_PACKAGES, method: .Get, path: "/packages", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_packages" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_PACKAGES_MD, method: .Get, path: "/packages.md", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/markdown"], op_name: "docs_packages_markdown" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_DOCS_INDEX, method: .Get, path: "/docs", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_index" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_DOC_PAGE, method: .Get, path: "/docs/{slug}", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_page" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_LLMS_TXT, method: .Get, path: "/llms.txt", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/plain"], op_name: "docs_llms_txt" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_LLMS_FULL_TXT, method: .Get, path: "/llms-full.txt", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/plain"], op_name: "docs_llms_full_txt" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_FILE, method: .Get, path: "/static/{file}", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/css", "application/javascript"], op_name: "docs_static_file" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_LOGO, method: .Get, path: "/static/logo/{file}", lane: .Inline, body_plan: .Discard, produced_media_types: ["image/svg+xml"], op_name: "docs_static_logo" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_ILLUST, method: .Get, path: "/static/illustrations/{file}", lane: .Inline, body_plan: .Discard, produced_media_types: ["image/png"], op_name: "docs_static_illust" })
     routes
+}
+
+priv fn markdown_response(move markdown: str) -> http.Response {
+    http.Response.text(200u16, move markdown)
+        .with_content_type("text/markdown; charset=utf-8")
+        .with_header("Vary", "Accept, HX-Request")
+}
+
+priv fn html_response(move doc: html.Html) -> http.Response {
+    http.Response.html(200u16, move doc)
+        .with_header("Vary", "Accept, HX-Request")
+}
+
+priv fn serve_static_asset(static_root: str, sub: str, req: http.Request) -> http.Response needs { std.sys.Fs } fails { vein.core.Error } {
+    let file = vein.http.path_str(req, 0u64, "file")?
+    let base = if sub.is_empty() { static_root } else { std.path.join(static_root, sub) }
+    http.serve_file(
+        std.path.OsPath.from_str(base),
+        file,
+        req,
+        http.FileOptions { cache_control: .Some("public, max-age=300") },
+    )
 }
 
 pub layer DocsDispatcher(content_root: str, static_root: str): vein.http.Dispatcher needs { vein.http.ServerLifecycle, std.sys.Fs } {
@@ -58,37 +70,120 @@ pub layer DocsDispatcher(content_root: str, static_root: str): vein.http.Dispatc
         match route_id {
             ROUTE_HOME => {
                 let pages = load_pages(content_root)
-                let home = pages[0]
+                let home = find_page(pages.view_of(), "index") ?? pages[0].clone()
                 if wants_markdown(req) {
-                    http.Response.text(200u16, home.markdown.clone())
-                        .with_content_type("text/markdown; charset=utf-8")
-                        .with_header("Vary", "Accept, HX-Request")
+                    markdown_response(home.markdown.clone())
                 } else if is_htmx_request(req) {
-                    http.Response.html(200u16, render_fragment(home))
-                        .with_header("Vary", "Accept, HX-Request")
+                    html_response(render_fragment(home))
                 } else {
-                    http.Response.html(200u16, render_layout(home, pages.view_of()))
-                        .with_header("Vary", "Accept, HX-Request")
+                    html_response(render_home_page(pages.view_of()))
                 }
             },
             ROUTE_HOME_MD => {
                 let pages = load_pages(content_root)
-                http.Response.text(200u16, pages[0].markdown.clone())
+                let home = find_page(pages.view_of(), "index") ?? pages[0].clone()
+                http.Response.text(200u16, home.markdown.clone())
                     .with_content_type("text/markdown; charset=utf-8")
+            },
+            ROUTE_BENCHMARKS => {
+                let pages = load_pages(content_root)
+                let page = find_page(pages.view_of(), "benchmarks") ?? pages[0].clone()
+                if wants_markdown(req) {
+                    markdown_response(page.markdown.clone())
+                } else if is_htmx_request(req) {
+                    html_response(render_fragment(page))
+                } else {
+                    html_response(render_benchmarks_page(pages.view_of()))
+                }
+            },
+            ROUTE_BENCHMARKS_MD => {
+                let pages = load_pages(content_root)
+                let page = find_page(pages.view_of(), "benchmarks") ?? pages[0].clone()
+                http.Response.text(200u16, page.markdown.clone())
+                    .with_content_type("text/markdown; charset=utf-8")
+            },
+            ROUTE_GUIDES => {
+                let pages = load_pages(content_root)
+                let page = find_page(pages.view_of(), "guides") ?? pages[0].clone()
+                if wants_markdown(req) {
+                    markdown_response(page.markdown.clone())
+                } else if is_htmx_request(req) {
+                    html_response(render_fragment(page))
+                } else {
+                    html_response(render_directory_page(page, pages.view_of(), "guides"))
+                }
+            },
+            ROUTE_GUIDES_MD => {
+                let pages = load_pages(content_root)
+                let page = find_page(pages.view_of(), "guides") ?? pages[0].clone()
+                http.Response.text(200u16, page.markdown.clone())
+                    .with_content_type("text/markdown; charset=utf-8")
+            },
+            ROUTE_PACKAGES => {
+                let pages = load_pages(content_root)
+                let page = find_page(pages.view_of(), "packages") ?? pages[0].clone()
+                if wants_markdown(req) {
+                    markdown_response(page.markdown.clone())
+                } else if is_htmx_request(req) {
+                    html_response(render_fragment(page))
+                } else {
+                    html_response(render_directory_page(page, pages.view_of(), "packages"))
+                }
+            },
+            ROUTE_PACKAGES_MD => {
+                let pages = load_pages(content_root)
+                let page = find_page(pages.view_of(), "packages") ?? pages[0].clone()
+                http.Response.text(200u16, page.markdown.clone())
+                    .with_content_type("text/markdown; charset=utf-8")
+            },
+            ROUTE_DOCS_INDEX => {
+                let pages = load_pages(content_root)
+                let page = find_page(pages.view_of(), "http-query") ?? pages[0].clone()
+                if wants_markdown(req) {
+                    markdown_response(page.markdown.clone())
+                } else if is_htmx_request(req) {
+                    html_response(render_fragment(page))
+                } else {
+                    html_response(render_docs_page(page, pages.view_of()))
+                }
+            },
+            ROUTE_DOC_PAGE => {
+                let raw_slug = vein.http.path_str(req, 0u64, "slug")?
+                let wants_raw_md = raw_slug.ends_with(".md")
+                let slug = if wants_raw_md {
+                    raw_slug[0u64..(raw_slug.len() - 3u64)].clone()
+                } else {
+                    raw_slug
+                }
+                let pages = load_pages(content_root)
+                let page = match find_page(pages.view_of(), slug) {
+                    .Some(p) if p.is_doc => p,
+                    _ => fail vein.core.not_found("doc", slug),
+                }
+                if wants_raw_md {
+                    http.Response.text(200u16, page.markdown.clone())
+                        .with_content_type("text/markdown; charset=utf-8")
+                } else if wants_markdown(req) {
+                    markdown_response(page.markdown.clone())
+                } else if is_htmx_request(req) {
+                    html_response(render_fragment(page))
+                } else {
+                    html_response(render_docs_page(page, pages.view_of()))
+                }
             },
             ROUTE_LLMS_TXT => {
                 let pages = load_pages(content_root)
                 http.Response.text(200u16, render_llms_txt(pages.view_of()))
                     .with_content_type("text/plain; charset=utf-8")
             },
-            ROUTE_STATIC_CSS => {
-                http.serve_file(
-                    std.path.OsPath.from_str(static_root),
-                    "site.css",
-                    req,
-                    http.FileOptions { cache_control: .Some("public, max-age=300") },
-                )
+            ROUTE_LLMS_FULL_TXT => {
+                let pages = load_pages(content_root)
+                http.Response.text(200u16, render_llms_full_txt(pages.view_of()))
+                    .with_content_type("text/plain; charset=utf-8")
             },
+            ROUTE_STATIC_FILE => serve_static_asset(static_root, "", req)?,
+            ROUTE_STATIC_LOGO => serve_static_asset(static_root, "logo", req)?,
+            ROUTE_STATIC_ILLUST => serve_static_asset(static_root, "illustrations", req)?,
             _ => fail vein.core.not_found("route", std.text.show(route_id)),
         }
     }

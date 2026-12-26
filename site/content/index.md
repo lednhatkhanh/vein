@@ -1,15 +1,23 @@
 # Vein
 
-Agent-first, human-ergonomic backend framework for Blood `v0.0.23`.
+**Agent-first, human-ergonomic** backend framework for **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30`) with explicit capability ceilings, RFC 10008 HTTP `QUERY`, first-class Server-Sent Events & RFC 6455 WebSockets, OpenAPI `3.2.0`, CRI-safe structured logging, W3C/OTLP tracing, and built-in 5-stage graceful shutdown.
 
-This site is a minimal **Vein + htmx** skeleton (`ADR-020`) powered by pure Blood (`vein.http`, `md`, `html`, and `http.serve_file`). Full documentation guides, syntax highlighting, Mermaid SVGs, fuzzy search, and interactive RFC 10008 `QUERY` / SSE demos will land in `P3-15`–`P3-16` before tagging `v0.1.0`.
+**Status:** `v0.1.0` Ready · MIT License · terminate TLS & edge JWT externally (Caddy, Envoy `v1.40+`, nginx).
 
-## Machine-Readable Endpoints
+## Navigation
 
-- [Raw Markdown](/index.md) — or send `Accept: text/markdown` to `/`
-- [LLM Index (`/llms.txt`)](/llms.txt) — concise index for coding agents
-- [Health Check](/healthz) and [Readiness Check](/readyz)
+- [Quickstart](/docs/quickstart) · [Agent Setup & SKILL.md](/docs/agent-setup) · [Architecture](/docs/architecture)
+- [RFC 10008 HTTP `QUERY`](/docs/http-query) · [Realtime SSE & WebSockets](/docs/realtime) · [OpenAPI `3.2.0`](/docs/openapi)
+- [Security Boundary & `ProxyAuth`](/docs/security) · [Observability](/docs/observability) · [Performance & Benchmarks](/benchmarks)
+- [Guides](/guides) · [Packages](/packages) · [Raw Markdown](/index.md) · [`/llms.txt`](/llms.txt) · [`/llms-full.txt`](/llms-full.txt)
 
-## Dual Hosting Modes
+## Performance Snapshot (`v0.1.0`)
 
-Run live behind Caddy for `hx-boost` fragments, `Accept: text/markdown`, and realtime demos, or export a static bundle with `vein-docs --export-static dist/`.
+Apple M5 Pro (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `VEIN_LOG=error`, zero safety shortcuts disabled):
+
+- **`GET /ping` (Inline):** `107,262` RPS (`0.112 ms` p50, `0.476 ms` p99) vs Go `net/http` `67,973` / Rust Axum `89,832`
+- **`POST /items/{id}`:** `64,342` RPS (`0.615 ms` p99) vs Go `59,027` / Axum `76,604`
+- **`QUERY /search` hit / miss:** `60,237` / `59,764` RPS vs Go `56,718` / `48,669` / Axum `78,004` / `73,964`
+- **RSS:** `11.1 MiB` (vs Go `23.4 MiB`, Axum `9.8 MiB`)
+
+See full methodology and 12-row matrix at [Benchmarks](/benchmarks).

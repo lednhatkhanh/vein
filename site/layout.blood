@@ -1,0 +1,164 @@
+namespace vein_docs
+
+priv const GITHUB_URL: str = "https://github.com/lednhatkhanh/vein"
+
+priv fn nav_class(active: str, item: str) -> str {
+    if active == item { "active" } else { "" }
+}
+
+priv fn build_search_index_json(pages: [DocPage]) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    w.begin_object()
+    w.field_str("title", "Home")
+    w.field_str("group", "SITE")
+    w.field_str("url", "/")
+    w.field_str("summary", "Vein v0.1.0 overview, ServiceRuntime, QUERY, SSE/WS, and benchmarks snapshot.")
+    w.end_object()
+    w.begin_object()
+    w.field_str("title", "Performance & Benchmarks")
+    w.field_str("group", "SITE")
+    w.field_str("url", "/benchmarks")
+    w.field_str("summary", "2x3 benchmarks vs Go net/http and Rust Axum: 107,262 RPS GET /ping, 11.1 MiB RSS.")
+    w.end_object()
+    for i in 0..pages.len() {
+        let p = pages[i]
+        if p.slug != "index" && p.slug != "benchmarks" {
+            let url = if p.is_doc { "/docs/${p.slug}" } else { "/${p.slug}" }
+            w.begin_object()
+            w.field_str("title", p.title)
+            w.field_str("group", p.group)
+            w.field_str("url", url)
+            w.field_str("summary", p.summary)
+            w.end_object()
+        }
+    }
+    w.end_array()
+    w.finish()
+}
+
+pub fn render_dual_fig(base: str, caption: str) -> html.Html {
+    let dark_src = "/static/illustrations/${base}-dark.png"
+    let light_src = "/static/illustrations/${base}-light.png"
+    html"""
+        <figure class="fig-block"><img class="dither-art only-dark" src="$dark_src" alt="$caption" loading="lazy"><img class="dither-art only-light" src="$light_src" alt="$caption" loading="lazy"><figcaption class="fig-caption">$caption</figcaption></figure>
+        """
+}
+
+/// Renders the full dual-theme HTML5 shell shared across Homepage, Docs, Benchmarks, and Directory pages.
+pub fn render_shell(
+    page_title: str,
+    active_nav: str,
+    body_html: html.Html,
+    pages: [DocPage],
+) -> html.Html {
+    let c_docs = nav_class(active_nav, "docs")
+    let c_bench = nav_class(active_nav, "benchmarks")
+    let c_guides = nav_class(active_nav, "guides")
+    let c_pkgs = nav_class(active_nav, "packages")
+    let search_script = html.Html.raw_trusted("<script id=\"vein-search-index\" type=\"application/json\">${build_search_index_json(pages)}</script>")
+    let theme_script = html.Html.raw_trusted("<script>(function(){try{var t=localStorage.getItem('vein-theme');document.documentElement.dataset.theme=t==='light'||t==='dark'?t:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}catch(e){document.documentElement.dataset.theme='dark';}})();</script>")
+    html"""
+        <!DOCTYPE html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>$page_title</title><link rel="icon" type="image/svg+xml" href="/static/logo/vein-favicon.svg"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Anton&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">$theme_script<link rel="stylesheet" href="/static/site.css"></head><body hx-boost="true"><header class="site-header"><div class="container header-inner"><div class="header-left"><a class="brand-link" href="/"><img class="brand-mark-dark" src="/static/logo/vein-mark-dark.svg" alt=""><img class="brand-mark-light" src="/static/logo/vein-mark-light.svg" alt=""><span class="brand-wordmark">VEIN</span></a><nav class="top-nav" aria-label="Primary"><a class="$c_docs" href="/docs/http-query">docs</a><a class="$c_bench" href="/benchmarks">benchmarks</a><a class="$c_guides" href="/guides">guides</a><a class="$c_pkgs" href="/packages">packages</a><a href="$GITHUB_URL" rel="noopener">github</a></nav></div><div class="header-right"><button type="button" class="search-btn" data-search-open aria-label="Search docs"><span>search</span><span class="mono">⌘K</span></button><span class="version-pill">v0.1.0 · blood 0.0.23</span><button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme"><span class="t-ink">ink</span><span class="t-paper">paper</span></button><button type="button" class="mobile-nav-btn" data-mobile-nav-toggle aria-expanded="false" aria-controls="mobile-nav-drawer">menu</button></div></div><div id="mobile-nav-drawer" class="mobile-nav-drawer"><a class="$c_docs" href="/docs/http-query">docs</a><a class="$c_bench" href="/benchmarks">benchmarks</a><a class="$c_guides" href="/guides">guides</a><a class="$c_pkgs" href="/packages">packages</a><a href="$GITHUB_URL" rel="noopener">github</a><span class="mono" style="font-size:11px;color:var(--ink-muted);padding-top:4px;">v0.1.0 · blood 0.0.23</span></div></header><main id="doc-content">$body_html</main><footer class="site-footer"><div class="container footer-inner"><span>vein v0.1.0 · built for Blood v0.0.23 · MIT</span><div class="footer-links"><a href="/docs/http-query">docs</a><a href="/benchmarks">benchmarks</a><a href="/docs/security">security</a><a href="/llms.txt">llms.txt</a><a href="/llms-full.txt">llms-full.txt</a><a href="$GITHUB_URL/blob/main/skills/vein/SKILL.md" rel="noopener">SKILL.md</a></div></div></footer><dialog id="vein-search-dialog" class="search-dialog" aria-label="Search documentation"><div class="search-head"><input id="vein-search-input" class="search-input" type="search" placeholder="Search docs, RFC 10008, ProxyAuth, benchmarks..." autocomplete="off"><button type="button" class="copy-btn" data-search-close>esc</button></div><div id="vein-search-results" class="search-results"></div></dialog>$search_script<script src="/static/site.js" defer></script></body></html>
+        """
+}
+
+priv fn render_sidebar(active_slug: str, pages: [DocPage]) -> html.Html {
+    let groups_buf = html.Buffer.new()
+    for g in 0..DOC_GROUP_ORDER.len() {
+        let group_name = DOC_GROUP_ORDER[g]
+        groups_buf.open("div", [("class", "sidebar-group")])
+        groups_buf.element("div", [("class", "sidebar-group-title")], group_name)
+        for i in 0..pages.len() {
+            let p = pages[i]
+            if p.is_doc && p.group == group_name {
+                let cls = if p.slug == active_slug { "sidebar-link active" } else { "sidebar-link" }
+                groups_buf.element("a", [("class", cls), ("href", "/docs/${p.slug}")], p.title)
+            }
+        }
+        groups_buf.close("div")
+    }
+    let groups_html = groups_buf.finish()
+    html"""
+        <aside class="docs-sidebar"><details class="sidebar-details" open><summary>Docs Navigation</summary><div class="sidebar-groups">$groups_html<div class="sidebar-extensions"><strong>v0.2+ EXTENSIONS</strong><br>vein.grpc · vein.gql · marrow.*</div></div></details></aside>
+        """
+}
+
+priv fn render_doc_pagination(active_slug: str, pages: [DocPage]) -> html.Html {
+    let doc_pages = docs_only(pages)
+    let idx_opt: Option<u64> = .None
+    for i in 0..doc_pages.len() {
+        if doc_pages[i].slug == active_slug {
+            idx_opt = .Some(i)
+        }
+    }
+    let buf = html.Buffer.new()
+    buf.open("nav", [("class", "doc-pagination"), ("aria-label", "Pagination")])
+    match idx_opt {
+        .Some(idx) => {
+            if idx > 0u64 {
+                let prev = doc_pages[idx - 1u64]
+                buf.element("a", [("href", "/docs/${prev.slug}")], "← Previous: ${prev.title}")
+            } else {
+                buf.element("span", [], "")
+            }
+            if idx + 1u64 < doc_pages.len() {
+                let nxt = doc_pages[idx + 1u64]
+                buf.element("a", [("href", "/docs/${nxt.slug}")], "Next: ${nxt.title} →")
+            } else {
+                buf.element("span", [], "")
+            }
+        },
+        .None => {
+            buf.element("span", [], "")
+        },
+    }
+    buf.close("nav")
+    buf.finish()
+}
+
+/// Renders the 3-column Stitch documentation shell for a `/docs/{slug}` page.
+pub fn render_docs_page(page: DocPage, pages: [DocPage]) -> html.Html {
+    let sidebar = render_sidebar(page.slug, pages)
+    let prose = render_fragment(page)
+    let pagination = render_doc_pagination(page.slug, pages)
+    let headings = extract_toc_headings(page.markdown)
+    let toc_buf = html.Buffer.new()
+    toc_buf.open("ul", [("class", "toc-list")])
+    toc_buf.open("li", [])
+    toc_buf.element("a", [("href", "#doc-top")], "Overview")
+    toc_buf.close("li")
+    for i in 0..headings.len() {
+        let h = headings[i].clone()
+        toc_buf.open("li", [])
+        toc_buf.element("a", [("href", "#sec-${i + 1u64}"), ("data-toc-heading", h.clone())], h)
+        toc_buf.close("li")
+    }
+    toc_buf.close("ul")
+    let toc_html = toc_buf.finish()
+    let fig_html = render_dual_fig(page.fig_img_base, "${page.fig_num} · ${page.fig_caption}")
+    let md_href = "/docs/${page.slug}.md"
+    let guide_cmd = "vein guide ${page.guide_topic}"
+    let body = html"""
+        <div class="docs-shell">$sidebar<div class="docs-main" id="doc-top"><div class="breadcrumb">Docs / ${page.group} / ${page.title}</div><div class="docs-title-row"><h1 class="docs-title">${page.title}</h1><span class="badge badge-crimson">${page.badge}</span></div><div class="docs-actions"><a href="$md_href">Raw Markdown ↗</a><a href="$GITHUB_URL/blob/main/skills/vein/SKILL.md" rel="noopener">View SKILL.md ↗</a><a href="/docs/openapi">OpenAPI 3.2.0 schema</a><a href="/benchmarks">Benchmarks ↗</a></div>$prose$pagination</div><aside class="docs-right-rail"><p class="rail-heading">ON THIS PAGE</p>$toc_html<div class="agent-card"><p class="rail-heading" style="margin-bottom:8px;">FOR AGENTS</p><code class="agent-cmd">$guide_cmd</code><code class="agent-cmd">blood map --sig 'vein.http.*'</code><code class="agent-cmd">vein openapi --check --json</code><div class="agent-links"><a href="/llms.txt">llms.txt ↗</a><a href="/llms-full.txt">llms-full.txt ↗</a><a href="$md_href">page markdown ↗</a></div></div>$fig_html</aside></div>
+        """
+    render_shell("${page.title} — VEIN Docs", "docs", body, pages)
+}
+
+/// Renders a clean editorial directory page (`/guides`, `/packages`).
+pub fn render_directory_page(page: DocPage, pages: [DocPage], active_nav: str) -> html.Html {
+    let prose = render_fragment(page)
+    let md_href = "/${page.slug}.md"
+    let body = html"""
+        <div class="container directory-wrap"><div class="breadcrumb">Vein / ${page.title}</div><div class="docs-title-row"><h1 class="docs-title">${page.title}</h1><span class="badge badge-crimson">${page.badge}</span></div><div class="docs-actions"><a href="$md_href">Raw Markdown ↗</a><a href="/docs/quickstart">Quickstart ↗</a><a href="/benchmarks">Benchmarks ↗</a><a href="/llms.txt">llms.txt ↗</a></div><div style="max-width:860px;">$prose</div></div>
+        """
+    render_shell("${page.title} — VEIN", active_nav, body, pages)
+}
+
+/// Renders the branded `404.html` page for static GitHub Pages hosting.
+pub fn render_not_found_page(pages: [DocPage]) -> html.Html {
+    let body = html"""
+        <section class="hero-section" style="border-bottom:none;"><div class="container"><div class="hero-eyebrow">HTTP 404 · NOT FOUND</div><h1 class="hero-display">404</h1><p class="hero-lead">This page does not exist in the Vein <span class="ink-stamp">v0.1.0</span> documentation bundle.</p><div class="hero-cta-row"><a href="/">Home ↗</a><a href="/docs/http-query">Docs ↗</a><a href="/benchmarks">Benchmarks ↗</a><a href="/llms.txt">llms.txt ↗</a></div></div></section>
+        """
+    render_shell("404 Not Found — VEIN", "home", body, pages)
+}

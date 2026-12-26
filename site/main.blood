@@ -20,11 +20,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     let content_root = resolve_env_or("VEIN_DOCS_CONTENT", "site/content")
     let static_root = resolve_env_or("VEIN_DOCS_STATIC", "site/static")
+    let base_path = find_flag_value(args.view_of(), "--base-path") ?? resolve_env_or("VEIN_DOCS_BASE_PATH", "")
 
     match find_flag_value(args.view_of(), "--export-static") {
         .Some(out_dir) => {
             let pages = load_pages(content_root)
-            return match try export_static(out_dir, pages.view_of(), static_root) {
+            return match try export_static(out_dir, pages.view_of(), static_root, base_path) {
                 .Ok(count) => match try std.sys.Stdio.write_out("ok: exported $count static files to $out_dir\n") {
                     .Ok(()) => 0u8,
                     .Err(_) => 1u8,

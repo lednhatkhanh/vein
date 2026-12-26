@@ -40,8 +40,15 @@ blood build --dev site -o "$TMPDIR_BUILD/vein-docs"
 
 "$TMPDIR_BUILD/vein-docs" --export-static "$TMPDIR_BUILD/site-dist" >/dev/null
 test -s "$TMPDIR_BUILD/site-dist/index.html"
+test -s "$TMPDIR_BUILD/site-dist/benchmarks/index.html"
+test -s "$TMPDIR_BUILD/site-dist/docs/http-query/index.html"
 test -s "$TMPDIR_BUILD/site-dist/llms.txt"
+test -s "$TMPDIR_BUILD/site-dist/llms-full.txt"
+test -s "$TMPDIR_BUILD/site-dist/404.html"
+test -f "$TMPDIR_BUILD/site-dist/.nojekyll"
 test -s "$TMPDIR_BUILD/site-dist/static/site.css"
+test -s "$TMPDIR_BUILD/site-dist/static/site.js"
+test -s "$TMPDIR_BUILD/site-dist/static/logo/vein-favicon.svg"
 
 "$TMPDIR_BUILD/vein-cli" doctor --strict --json
 

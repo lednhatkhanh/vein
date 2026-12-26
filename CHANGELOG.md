@@ -3,9 +3,9 @@
 All notable changes to Vein are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-26
 
-Pre-release targeting **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30`); holding release tag until `M3.6` official docs site completes.
+First public pre-alpha release targeting **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30`), including the pure-Blood documentation & benchmarks site published at https://lednhatkhanh.github.io/vein/.
 
 ### Added
 - **`vein.core` (`caps: []`, `deps: []`):** pure `SchemaIR` with concise `FieldDef.*` / `TypeDef.*` builders, `Context` correlation envelope, 13-variant `Error` + `Violations` accumulator, `@derive(std.Json)` `Registry`, and single-source OpenAPI `3.2.0` / JSON Schema `2020-12` export (`openapi_json`) with auto-extracted `{param}` path parameters, `query_params`, SSE `itemSchema`, and WebSocket `101` responses.
@@ -23,7 +23,7 @@ Pre-release targeting **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30
 - **`vein.test`:** socket-free `Harness`/`Harness.Runtime`/`with_app` (both `Inline` and `Worker` lanes), typed `{post,put,patch,query}_json_of<T>`/`expect_json<T>`, and loopback TCP/Unix realtime helpers (`with_live_tcp`/`with_live_unix`, `open_sse_*`, `connect_ws_*`).
 - **`vein-cli`:** fail-closed `std.cli` commands (`new` with standalone `.Git` packaging and `--preset`, `map`, `openapi`, `doctor --strict`, `guide` including `db`/`auth`/`realtime`, `completion`, `--version`) with versioned `--json` envelopes.
 - **Examples:** `examples/notes-api` (HTTP + `QUERY` + `QueryCache` + trace chain), `examples/realtime-chat` (SSE + WebSocket `WsHub` + `SIGTERM` `1001` drain), and `examples/tasks-api` (authenticated `pkg/sql` + `sql.sqlite` CRUD + `ProxyAuth` + scopes + OpenAPI `{id}` & `query_params`).
-- **`vein-docs` (`site/`, `ADR-020`):** dogfooded Vein + htmx documentation site skeleton (`md`, `html`, `http.Response.html`, `http.serve_file`, `HX-Request` partial swaps, `Accept: text/markdown`, `/llms.txt`, and `--export-static <dir>`).
+- **`vein-docs` (`site/`, `ADR-020`):** dogfooded dual-theme (Obsidian Ink & Archival Paper) Vein + htmx documentation & benchmarks site (`md`, `html`, `http.Response.html`, `http.serve_file`, `HX-Request` partial swaps, `Accept: text/markdown`, `/llms.txt`, `/llms-full.txt`, branded `404.html`, `.nojekyll`, `--export-static <dir> --base-path <prefix>`, and `.github/workflows/pages.yml` GitHub Pages deployment).
 - **Security & Benchmarks:** `SECURITY.md`, adversarial HTTP/WS/SSE/`QUERY`/log security tests, `scripts/security-check.sh` (`--asan`, `--ubsan`, VM `--fuzz`), and reproducible 2×3 cross-framework benchmarks (`benchmarks/`, `docs/benchmarks.md`) comparing Vein against Go `net/http` and Rust Axum.
 
 ### Fixed

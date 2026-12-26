@@ -1,0 +1,351 @@
+namespace vein_docs
+
+priv struct BenchRow {
+    pub server: str
+    pub is_vein: bool
+    pub workload: str
+    pub requests: str
+    pub rps: str
+    pub p50: str
+    pub p95: str
+    pub p99: str
+    pub errors: str
+    pub rss: str
+}
+
+priv struct BarEntry {
+    pub label: str
+    pub cls: str
+    pub width_pct: str
+    pub value: str
+}
+
+priv struct BarCard {
+    pub title: str
+    pub tag: str
+    pub bars: Vec<BarEntry>
+}
+
+priv fn benchmark_rows() -> Vec<BenchRow> {
+    [
+        BenchRow { server: "Vein", is_vein: true, workload: "ping (GET /ping)", requests: "323,855", rps: "107,262", p50: "0.112", p95: "0.283", p99: "0.476", errors: "0", rss: "11,360 / 11.1" },
+        BenchRow { server: "Go net/http", is_vein: false, workload: "ping (GET /ping)", requests: "204,896", rps: "67,973", p50: "0.195", p95: "0.525", p99: "0.669", errors: "0", rss: "23,936 / 23.4" },
+        BenchRow { server: "Rust Axum", is_vein: false, workload: "ping (GET /ping)", requests: "271,137", rps: "89,832", p50: "0.144", p95: "0.435", p99: "0.571", errors: "0", rss: "9,984 / 9.8" },
+        BenchRow { server: "Vein", is_vein: true, workload: "item (POST /items/{id})", requests: "193,872", rps: "64,342", p50: "0.198", p95: "0.511", p99: "0.615", errors: "0", rss: "11,360 / 11.1" },
+        BenchRow { server: "Go net/http", is_vein: false, workload: "item (POST /items/{id})", requests: "177,833", rps: "59,027", p50: "0.212", p95: "0.587", p99: "0.740", errors: "0", rss: "23,936 / 23.4" },
+        BenchRow { server: "Rust Axum", is_vein: false, workload: "item (POST /items/{id})", requests: "231,026", rps: "76,604", p50: "0.154", p95: "0.505", p99: "0.624", errors: "0", rss: "9,984 / 9.8" },
+        BenchRow { server: "Vein", is_vein: true, workload: "query-hit (QUERY /search)", requests: "181,487", rps: "60,237", p50: "0.210", p95: "0.536", p99: "0.642", errors: "0", rss: "11,360 / 11.1" },
+        BenchRow { server: "Go net/http", is_vein: false, workload: "query-hit (QUERY /search)", requests: "170,851", rps: "56,718", p50: "0.221", p95: "0.614", p99: "0.769", errors: "0", rss: "23,936 / 23.4" },
+        BenchRow { server: "Rust Axum", is_vein: false, workload: "query-hit (QUERY /search)", requests: "235,454", rps: "78,004", p50: "0.158", p95: "0.496", p99: "0.633", errors: "0", rss: "9,984 / 9.8" },
+        BenchRow { server: "Vein", is_vein: true, workload: "query-miss (QUERY /search)", requests: "180,036", rps: "59,764", p50: "0.217", p95: "0.535", p99: "0.645", errors: "0", rss: "11,360 / 11.1" },
+        BenchRow { server: "Go net/http", is_vein: false, workload: "query-miss (QUERY /search)", requests: "146,545", rps: "48,669", p50: "0.264", p95: "0.682", p99: "0.866", errors: "0", rss: "23,936 / 23.4" },
+        BenchRow { server: "Rust Axum", is_vein: false, workload: "query-miss (QUERY /search)", requests: "223,021", rps: "73,964", p50: "0.158", p95: "0.517", p99: "0.641", errors: "0", rss: "9,984 / 9.8" },
+    ]
+}
+
+priv fn rps_cards() -> Vec<BarCard> {
+    [
+        BarCard {
+            title: "ping (GET /ping)",
+            tag: "INLINE LANE",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "100%", value: "107,262" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "83.8%", value: "89,832" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "63.4%", value: "67,973" },
+            ],
+        },
+        BarCard {
+            title: "item (POST /items/{id})",
+            tag: "WORKER LANE",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "84.0%", value: "64,342" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "100%", value: "76,604" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "77.1%", value: "59,027" },
+            ],
+        },
+        BarCard {
+            title: "query-hit (QUERY /search)",
+            tag: "SIPHASH CACHE HIT",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "77.2%", value: "60,237" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "100%", value: "78,004" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "72.7%", value: "56,718" },
+            ],
+        },
+        BarCard {
+            title: "query-miss (QUERY /search)",
+            tag: "CANONICALIZE + MISS",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "80.8%", value: "59,764" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "100%", value: "73,964" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "65.8%", value: "48,669" },
+            ],
+        },
+    ]
+}
+
+priv fn latency_cards() -> Vec<BarCard> {
+    [
+        BarCard {
+            title: "ping (GET /ping) · p99 ms",
+            tag: "LOWER IS BETTER",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "71.2%", value: "0.476 ms" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "85.4%", value: "0.571 ms" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "100%", value: "0.669 ms" },
+            ],
+        },
+        BarCard {
+            title: "item (POST /items/{id}) · p99 ms",
+            tag: "LOWER IS BETTER",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "83.1%", value: "0.615 ms" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "84.3%", value: "0.624 ms" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "100%", value: "0.740 ms" },
+            ],
+        },
+        BarCard {
+            title: "query-hit (QUERY /search) · p99 ms",
+            tag: "LOWER IS BETTER",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "83.5%", value: "0.642 ms" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "82.3%", value: "0.633 ms" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "100%", value: "0.769 ms" },
+            ],
+        },
+        BarCard {
+            title: "query-miss (QUERY /search) · p99 ms",
+            tag: "LOWER IS BETTER",
+            bars: [
+                BarEntry { label: "Vein", cls: "vein", width_pct: "74.5%", value: "0.645 ms" },
+                BarEntry { label: "Rust Axum", cls: "axum", width_pct: "74.0%", value: "0.641 ms" },
+                BarEntry { label: "Go net/http", cls: "go", width_pct: "100%", value: "0.866 ms" },
+            ],
+        },
+    ]
+}
+
+priv fn render_bar_cards(cards: [BarCard]) -> html.Html {
+    let buf = html.Buffer.new()
+    buf.open("div", [("class", "chart-grid-2")])
+    for i in 0..cards.len() {
+        let c = cards[i]
+        buf.open("div", [("class", "chart-card")])
+        buf.open("div", [("class", "chart-card-head")])
+        buf.element("strong", [], c.title)
+        buf.element("span", [("style", "color:var(--ink-muted);")], c.tag)
+        buf.close("div")
+        for j in 0..c.bars.len() {
+            let b = c.bars[j]
+            buf.open("div", [("class", "bar-row")])
+            buf.element("span", [], b.label)
+            buf.open("div", [("class", "bar-track")])
+            buf.element("span", [("class", "bar-fill ${b.cls}"), ("style", "width:${b.width_pct};")], "")
+            buf.close("div")
+            buf.element("span", [("class", "bar-val")], b.value)
+            buf.close("div")
+        }
+        buf.close("div")
+    }
+    buf.close("div")
+    buf.finish()
+}
+
+priv fn render_matrix_table(rows: [BenchRow]) -> html.Html {
+    let buf = html.Buffer.new()
+    buf.open("div", [("class", "table-scroll")])
+    buf.open("table", [("class", "matrix-table")])
+    buf.open("thead", [])
+    buf.open("tr", [])
+    buf.element("th", [], "Server")
+    buf.element("th", [], "Workload")
+    buf.element("th", [("class", "num")], "Requests")
+    buf.element("th", [("class", "num")], "RPS")
+    buf.element("th", [("class", "num")], "p50 (ms)")
+    buf.element("th", [("class", "num")], "p95 (ms)")
+    buf.element("th", [("class", "num")], "p99 (ms)")
+    buf.element("th", [("class", "num")], "Errors")
+    buf.element("th", [("class", "num")], "RSS (KiB / MiB)")
+    buf.close("tr")
+    buf.close("thead")
+    buf.open("tbody", [])
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let tr_cls = if r.is_vein { "vein-row" } else { "" }
+        buf.open("tr", [("class", tr_cls)])
+        buf.element("td", [], r.server)
+        buf.element("td", [], r.workload)
+        buf.element("td", [("class", "num")], r.requests)
+        buf.element("td", [("class", "num")], r.rps)
+        buf.element("td", [("class", "num")], r.p50)
+        buf.element("td", [("class", "num")], r.p95)
+        buf.element("td", [("class", "num")], r.p99)
+        buf.element("td", [("class", "num")], r.errors)
+        buf.element("td", [("class", "num")], r.rss)
+        buf.close("tr")
+    }
+    buf.close("tbody")
+    buf.close("table")
+    buf.close("div")
+    buf.finish()
+}
+
+/// Renders the Stitch Performance & Benchmarks (`/benchmarks`) page.
+pub fn render_benchmarks_page(pages: [DocPage]) -> html.Html {
+    let rps_html = render_bar_cards(rps_cards().view_of())
+    let lat_html = render_bar_cards(latency_cards().view_of())
+    let table_html = render_matrix_table(benchmark_rows().view_of())
+    let repro_cmd = "./benchmarks/run.sh\nCONCURRENCY=64 WARMUP=2s DURATION=10s ./benchmarks/run.sh"
+    let body = html"""
+        <div class="container">
+            <section class="bench-hero">
+                <div class="bench-hero-top">
+                    <div>
+                        <div class="breadcrumb">Vein / Benchmarks / v0.1.0</div>
+                        <h1 class="bench-title">performance &amp; benchmarks</h1>
+                        <p class="hero-lead" style="font-size:16px;margin:0;color:var(--ink-secondary);max-width:720px;">Reproducible 2×3 HTTP and RFC 10008 <code>QUERY</code> benchmarks on Apple M5 Pro (<code>darwin/arm64</code>) comparing Vein (<code>blood 0.0.23</code>) against Go <code>net/http</code> and Rust Axum — with <strong>zero Vein safety shortcuts disabled</strong>.</p>
+                    </div>
+                    <span class="badge badge-crimson">ERRORS: 0 · ZERO SHORTCUTS</span>
+                </div>
+            </section>
+            <section class="bench-filters" aria-label="Benchmark selectors">
+                <div>
+                    <div class="filter-label">SUITE</div>
+                    <div class="pill-row">
+                        <button type="button" class="filter-pill active">HTTP &amp; QUERY 2×3</button>
+                        <button type="button" class="filter-pill planned" data-filter-msg="Planned for v0.2+: SSE &amp; WebSocket fan-out suite slots directly into this filter bar.">SSE &amp; WS (v0.2+)</button>
+                        <button type="button" class="filter-pill planned" data-filter-msg="Planned for v0.2+: pkg/sql CRUD suite slots directly into this filter bar.">pkg/sql CRUD (v0.2+)</button>
+                    </div>
+                </div>
+                <div>
+                    <div class="filter-label">HARDWARE PROFILE</div>
+                    <div class="pill-row">
+                        <button type="button" class="filter-pill active">Apple M5 Pro · arm64 · 18c · 48 GiB</button>
+                        <button type="button" class="filter-pill planned" data-filter-msg="Planned hardware profile: Linux x86_64 CI run.">Linux x86_64 (planned)</button>
+                    </div>
+                </div>
+                <div>
+                    <div class="filter-label">RELEASE</div>
+                    <div class="pill-row">
+                        <button type="button" class="filter-pill active">v0.1.0 · blood 0.0.23</button>
+                    </div>
+                </div>
+            </section>
+            <p class="env-strip" data-filter-note hidden style="color:var(--accent-bright);"></p>
+            <div class="env-strip"><strong>OS:</strong> darwin/arm64 &nbsp;·&nbsp; <strong>Go:</strong> go1.27.5 &nbsp;·&nbsp; <strong>Rust:</strong> axum 0.8.9 / tokio 1.55.0 / rustc 1.101.0 &nbsp;·&nbsp; <strong>Load:</strong> c=16 keep-alive · warmup=1s · duration=3s &nbsp;·&nbsp; <strong>Transport:</strong> 127.0.0.1 loopback (no TLS) &nbsp;·&nbsp; <strong>Log:</strong> VEIN_LOG=error</div>
+            <div class="kpi-strip">
+                <div class="kpi-cell"><div class="kpi-label">GET /PING · INLINE LANE</div><div class="kpi-value accent">107,262 RPS</div><div class="kpi-sub">+58% vs Go net/http · +19% vs Rust Axum</div></div>
+                <div class="kpi-cell"><div class="kpi-label">GET /PING · P50 LATENCY</div><div class="kpi-value">0.112 ms</div><div class="kpi-sub">0.283 ms p95 · 0.476 ms p99</div></div>
+                <div class="kpi-cell"><div class="kpi-label">RESIDENT MEMORY RSS</div><div class="kpi-value">11.1 MiB</div><div class="kpi-sub">&lt; 0.5× Go 23.4 MiB · vs Axum 9.8 MiB</div></div>
+                <div class="kpi-cell"><div class="kpi-label">SAFETY &amp; RELIABILITY</div><div class="kpi-value">0</div><div class="kpi-sub">0 errors · 0 shortcuts across 879,250 Vein reqs</div></div>
+            </div>
+            <section class="bench-section">
+                <div class="bench-section-head">
+                    <div>
+                        <h2 class="bench-section-title">2×3 Workload Comparison</h2>
+                        <p class="bench-section-sub">Flat hairline comparisons across all 4 benchmark workloads. Higher RPS is better; lower latency and RSS are better.</p>
+                    </div>
+                    <div class="chart-legend">
+                        <span><i class="legend-swatch swatch-vein"></i>Vein (blood 0.0.23)</span>
+                        <span><i class="legend-swatch swatch-axum"></i>Rust Axum 0.8.9</span>
+                        <span><i class="legend-swatch swatch-go"></i>Go net/http 1.27.5</span>
+                    </div>
+                </div>
+                <div class="specimen" data-tab-group>
+                    <div class="tab-bar">
+                        <div class="tab-list" role="tablist">
+                            <button type="button" class="tab-btn" role="tab" aria-selected="true" data-tab-target="chart-rps">Throughput (RPS)</button>
+                            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-target="chart-lat">Latency (p50 / p95 / p99 ms)</button>
+                            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-target="chart-rss">Memory (RSS MiB)</button>
+                        </div>
+                    </div>
+                    <div class="tab-panel" role="tabpanel" id="chart-rps">$rps_html</div>
+                    <div class="tab-panel" role="tabpanel" id="chart-lat" hidden>$lat_html</div>
+                    <div class="tab-panel" role="tabpanel" id="chart-rss" hidden>
+                        <div class="chart-card">
+                            <div class="chart-card-head"><strong>Resident Set Size (ps -o rss= -p &lt;pid&gt; after all 4 runs)</strong><span style="color:var(--ink-muted);">LOWER IS BETTER</span></div>
+                            <div class="bar-row"><span>Rust Axum</span><div class="bar-track"><span class="bar-fill axum" style="width:41.9%;"></span></div><span class="bar-val">9.8 MiB</span></div>
+                            <div class="bar-row"><span>Vein</span><div class="bar-track"><span class="bar-fill vein" style="width:47.4%;"></span></div><span class="bar-val">11.1 MiB</span></div>
+                            <div class="bar-row"><span>Go net/http</span><div class="bar-track"><span class="bar-fill go" style="width:100%;"></span></div><span class="bar-val">23.4 MiB</span></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+            <section class="bench-section">
+                <div class="bench-section-head">
+                    <div>
+                        <h2 class="bench-section-title">Complete 12-Row Verified Results Matrix</h2>
+                        <p class="bench-section-sub">Exact measurements from a single <code>./benchmarks/run.sh</code> invocation (<code>c=16</code>, <code>warmup=1s</code>, <code>duration=3s</code>).</p>
+                    </div>
+                    <a class="mono" style="font-size:12px;color:var(--accent-bright);text-decoration:none;" href="/benchmarks.md">Raw Markdown ↗</a>
+                </div>
+                $table_html
+            </section>
+            <section class="bench-section">
+                <div class="bench-section-head">
+                    <div>
+                        <h2 class="bench-section-title">Fairness &amp; Caveats (&quot;Zero Safety Shortcuts&quot;)</h2>
+                        <p class="bench-section-sub">Every Vein number above runs with full production invariants active rather than stripped-down micro-handler modes.</p>
+                    </div>
+                </div>
+                <div class="audit-grid">
+                    <div class="audit-card">
+                        <div class="audit-card-head"><span>KEPT ON IN VEIN</span><span class="badge badge-crimson">100% ACTIVE</span></div>
+                        <ul>
+                            <li><code>ServiceRuntime</code> &amp; <code>CompiledRoutes</code> — full route compilation, lane enforcement, and lifecycle wiring.</li>
+                            <li><code>vein.log.Redactor</code> &amp; <code>Tracer.BatchWithProbes</code> — ECMA-48 sanitization and W3C trace context propagation.</li>
+                            <li><code>decode_json&lt;T&gt;</code>, <code>path_u64</code>, &amp; <code>Violations</code> — strict typed extraction and RFC 9457 validation.</li>
+                            <li><code>canonicalize_json</code> &amp; keyed SipHash <code>QueryCache.get_or_compute</code> — duplicate-key, depth, and trailing-byte rejection.</li>
+                        </ul>
+                    </div>
+                    <div class="audit-card">
+                        <div class="audit-card-head"><span>TRANSPARENT METHODOLOGY CAVEATS</span><span>AUDIT NOTES</span></div>
+                        <ol>
+                            <li>Loopback <code>127.0.0.1</code> HTTP/1.1 keep-alive without TLS, matching Vein&#39;s external-proxy deployment model.</li>
+                            <li>Single clean <code>./benchmarks/run.sh</code> invocation (<code>c=16</code>, <code>warmup=1s</code>, <code>duration=3s</code>, <code>errors=0</code> required).</li>
+                            <li>Go and Axum baselines do <strong>not</strong> wire structured logging, redaction, tracing, or duplicate-key JSON rejection (<code>serde_json::from_slice</code> / <code>encoding/json</code> accept duplicate keys by default).</li>
+                            <li>Go baseline uses <code>fnv64a</code> + <code>map[string]</code> versus Vein&#39;s keyed <code>std.SipHash</code> + bounded <code>cache.Loading</code>.</li>
+                        </ol>
+                    </div>
+                </div>
+            </section>
+            <section class="bench-section">
+                <div class="bench-section-head">
+                    <div>
+                        <h2 class="bench-section-title">Internal <code>@budget(max_heap_allocs: 0)</code> Gates</h2>
+                        <p class="bench-section-sub">Allocation budgets enforced in <code>pkg/vein/http/bench_tests.blood</code> alongside <code>std.perf.Bencher</code> baselines.</p>
+                    </div>
+                </div>
+                <div class="audit-grid">
+                    <div class="audit-card">
+                        <div class="audit-card-head"><span>ZERO-ALLOC PURE HOT PATHS</span><span>PASS</span></div>
+                        <div class="gate-row"><span>vein.trace.validate_request_id</span><span class="badge badge-crimson">0 allocs · PASS</span></div>
+                        <div class="gate-row"><span>vein.http.has_cache_directive</span><span class="badge badge-crimson">0 allocs · PASS</span></div>
+                        <div class="gate-row"><span>vein.http.matches_if_none_match</span><span class="badge badge-crimson">0 allocs · PASS</span></div>
+                        <div class="gate-row"><span>vein.trace.is_probe_span_name</span><span class="badge badge-crimson">0 allocs · PASS</span></div>
+                    </div>
+                    <div class="audit-card">
+                        <div class="audit-card-head"><span>STD.PERF.BENCHER BASELINES</span><span>BASELINE</span></div>
+                        <div class="gate-row"><span>validate_request_id</span><span style="color:var(--ink-muted);">ASCII/length fast path</span></div>
+                        <div class="gate-row"><span>has_cache_directive</span><span style="color:var(--ink-muted);">Zero-copy header token scan</span></div>
+                        <div class="gate-row"><span>canonicalize_json</span><span style="color:var(--ink-muted);">Strict depth + duplicate-key gate</span></div>
+                        <div class="gate-row"><span>CompiledRoutes.compile</span><span style="color:var(--ink-muted);">Startup radix &amp; lane verification</span></div>
+                    </div>
+                </div>
+            </section>
+            <section class="bench-section" style="border-bottom:none;">
+                <div class="specimen">
+                    <div class="tab-bar">
+                        <span class="mono" style="padding:10px 14px;font-size:12px;color:var(--ink-secondary);">Reproduce locally (<code>benchmarks/run.sh</code>)</span>
+                        <button type="button" class="copy-btn" data-copy="bench-repro-cmd">copy</button>
+                    </div>
+                    <div class="tab-panel">
+                        <pre id="bench-repro-cmd" class="code-block">$repro_cmd</pre>
+                        <p class="band-copy" style="margin:12px 0 0;font-size:12.5px;">Extensible matrix: future baselines (Hono/Bun), Linux <code>x86_64</code> runs, and <code>SSE/WS</code> suites append as new filter pills and matrix rows without layout changes.</p>
+                    </div>
+                </div>
+            </section>
+        </div>
+        """
+    render_shell("Performance & Benchmarks — VEIN", "benchmarks", body, pages)
+}

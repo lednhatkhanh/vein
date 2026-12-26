@@ -10,9 +10,9 @@
 |---|---|
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
 | **Target Release** | **`v0.1.0`** — agent-first HTTP + `QUERY` + SSE/WS + Official Docs Site release at end of Phase 3 (`M3.1`–`M3.6`, `ADR-018`–`ADR-020`); Phase 4 & `marrow.*` / Redis are post-`v0.1.0` (`v0.2+`) |
-| **Last Completed Milestone** | **`M3.5`** (Framework Complete) + **`M3.6` `P3-14`** (`ADR-020` & `site/` skeleton) |
-| **Next Milestone** | **Complete `M3.6` (`P3-15`–`P3-16` full docs, `/llms.txt` & search)** -> **Tag `v0.1.0`** (holding `v0.1.0` release until docs are complete) |
-| **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — passing (`0` lint findings, `0` dead defs, `78/78` tests, `--asan` `75/75`, `--ubsan` `75/75`, `--fuzz 100` `3/3`, `doctor --strict` ok, `0` drift) |
+| **Last Completed Milestone** | **`M3.5` + `M3.6` `P3-14`–`P3-15`** (`v0.1.0` Released — live docs & benchmarks site at https://lednhatkhanh.github.io/vein/) |
+| **Next Milestone** | **Post-`v0.1.0` `M3.6` `P3-16`** (`pkg/syntax`, `pkg/mermaid`, `pkg/fuzzy`, interactive playground) -> **Phase 4 (`vein.grpc` / `vein.gql`)** |
+| **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — passing (`0` lint findings, `0` dead defs, `79/79` tests, `--asan` `76/76`, `--ubsan` `76/76`, `--fuzz 100` `3/3`, `doctor --strict` ok, `0` drift) |
 
 **Tracker Rules:** `[ ]` pending · `[~]` in progress · `[x]` done (**only** after `./scripts/check.sh` passes). Every item uses a stable `P<phase>-<n>` ID. Update `## Current Status`, the `Milestone Summary` table, and the task checkbox whenever starting, adding, scoping, or finishing work. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
 
@@ -56,7 +56,7 @@ flowchart LR
 | **Phase 3** | **M3.3** | **Done** | `1/1` | `vein.test` loopback SSE/WS helpers, proxy blueprints & `examples/realtime-chat` slice | M3.2 | Loopback TCP + Unix SSE/WS tests, proxy configs & `doctor --strict` pass (`63/63` tests) |
 | **Phase 3** | **M3.4** | **Done** | `4/4` | **Agent-first ergonomics & simplification (`ADR-018`, `ADR-019`):** pruned `v0.2+` dead seams/duplicates, OpenAPI `{param}` & `RouteSpec.from_op`, zero-closure `ServiceRuntime` (`.env`/`AsyncDrain`/OTLP), all-4-hook `ProxyAuth`, typed handler/test helpers & standalone `.Git` packaging | M3.3 | `67/67` tests, `0` dead, `.env`/`AsyncDrain`/OTLP e2e, all-hook auth/helper tests, zero-FP `doctor` & out-of-repo `vein new` pass |
 | **Phase 3** | **M3.5** | **Done** | `4/4` | **`v0.1.0` Release Gate (`ADR-018`, `ADR-019`):** adversarial security suite, right-sized 2×3 benchmarks (Go `net/http` + Rust Axum), authenticated `pkg/sql` CRUD example (`tasks-api`) & release hygiene | M3.4 | Security/ASan/UBSan/fuzz suite, reproducible 2×3 benchmarks (`docs/benchmarks.md`), all 3 examples, `LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`--version`, out-of-repo `vein new` & `./scripts/check.sh` pass |
-| **Phase 3** | **M3.6** | **In Progress** | `1/3` | Official Vein + htmx docs site (`site/`), `--export-static` & `/llms.txt` (`ADR-020`) | M3.5 | Full docs, `/llms.txt`, search, static/live checks & `./scripts/check.sh` pass -> tag `v0.1.0` |
+| **Phase 3** | **M3.6** | **In Progress** | `2/3` | Official Vein + htmx docs & benchmarks site (`site/`), `--export-static --base-path`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-020`) | M3.5 | `P3-14`–`P3-15` live on GitHub Pages (`P3-16` syntax/mermaid/fuzzy/playground next) |
 | **Phase 4** | **M4.1** | Post-`v0.1.0` | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | M3.6 | `vein gen proto --check` + dual HTTP/gRPC trace-chain pass |
 | **Phase 4** | **M4.2** | Post-`v0.1.0` | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws` (over Phase 3 SSE/WS), `std.meta` | M3.6 | `vein gen sdl --check` + N+1/span/subscription tests pass |
 | **Later** | **SQL / Redis** | Post-`v0.1.0` | — | Separate `marrow.*` SQL plan (`schema`, `query`, `migrate`, `test`) + optional Redis store | M3.6 | Separate roadmap & plan (`pkg/sql` bridge & example in `v0.1.0`) |
@@ -204,8 +204,8 @@ Holding the `v0.1.0` tag and push until full documentation (`P3-15`–`P3-16`) c
 - [x] **`P3-14` — Settle `ADR-020` (Option A: Vein + htmx + `--export-static` + `/llms.txt`) & scaffold `site/` skeleton**
   - **Deps:** `P3-13` · **Targets:** `docs/DECISIONS.md`, `site/{package,pages,app,main,site_tests}.blood`, `site/content/index.md`, `site/static/site.css`, `workspace.blood`, `scripts/check.sh`
   - **Done when:** `ADR-020` recorded, `site/` builds & passes `vein-docs` HTML/htmx/`Accept: text/markdown`/`/llms.txt`/static/XSS/`--export-static` tests, and `./scripts/check.sh` passes (`0` lint, `0` dead defs).
-- [ ] **`P3-15` — Full documentation content & agent-first machine-readable bundle (`/llms.txt`, `/llms-full.txt`, signature & OpenAPI reference)**
-  - Generate/serve full guides, `/llms.txt`, `/llms-full.txt`, raw `.md` mirrors, `skills/vein/SKILL.md`, `blood map --sig 'vein.*'` index, and OpenAPI `3.2.0` explorer for the 3 reference examples, with CI drift checks.
+- [x] **`P3-15` — Full documentation content, benchmarks page, dual-theme Stitch design, README redesign, GitHub Pages & machine-readable bundle (`/llms.txt`, `/llms-full.txt`)**
+  - Dual-theme Obsidian Ink & Archival Paper docs + `/benchmarks` site (17 Markdown docs, 18 exported HTML pages, 6 SVG logos, 10 dithered PNG illustrations, `⌘K` search, `--base-path`, `404.html`, `.nojekyll`, TOC anchors), `/llms.txt`, `/llms-full.txt`, raw `.md` mirrors, redesigned `README.md`, and `.github/workflows/pages.yml` deployed to GitHub Pages.
 - [ ] **`P3-16` — Docs polish, `pkg/syntax` highlighting, `pkg/mermaid` SVGs, `pkg/fuzzy` instant htmx search, playground & deployment**
   - Add syntax highlighting, server-rendered Mermaid SVGs, instant fuzzy search fragments, interactive RFC 10008 `QUERY` / SSE playground, mobile/dark polish, and deployment pipeline.
 

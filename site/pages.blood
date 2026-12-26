@@ -1,27 +1,327 @@
 namespace vein_docs
 
-priv const DEFAULT_INDEX_MD: str = "# Vein\n\nMinimal **Vein + htmx** documentation skeleton (`ADR-020`). Full docs land in `P3-15`–`P3-16`.\n\n- [Raw Markdown](/index.md)\n- [LLM Index](/llms.txt)\n"
+priv const DEFAULT_INDEX_MD: str = "# Vein\n\nAgent-first, human-ergonomic backend framework for Blood `v0.0.23`.\n\n- [Quickstart](/docs/quickstart)\n- [RFC 10008 HTTP QUERY](/docs/http-query)\n- [Benchmarks](/benchmarks)\n- [Raw Markdown](/index.md)\n- [LLM Index](/llms.txt)\n"
+
+pub const DOC_GROUP_ORDER: [str; 7] = [
+    "GETTING STARTED",
+    "CORE & CONFIG",
+    "HTTP & QUERY",
+    "REALTIME",
+    "SECURITY & AUTH",
+    "OBSERVABILITY",
+    "DATA, CLI & TESTING",
+]
+
+pub const LOGO_FILES: [str; 6] = [
+    "vein-mark-dark.svg",
+    "vein-mark-light.svg",
+    "vein-mark-mono.svg",
+    "vein-favicon.svg",
+    "vein-lockup-dark.svg",
+    "vein-lockup-light.svg",
+]
+
+pub const ILLUST_FILES: [str; 10] = [
+    "band-1-lanes-dark.png",
+    "band-1-lanes-light.png",
+    "band-2-query-dark.png",
+    "band-2-query-light.png",
+    "band-3-traces-dark.png",
+    "band-3-traces-light.png",
+    "band-4-core-dark.png",
+    "band-4-core-light.png",
+    "band-5-cli-dark.png",
+    "band-5-cli-light.png",
+]
 
 pub struct DocPage {
     pub slug: str
+    pub group: str
     pub title: str
     pub summary: str
+    pub badge: str
+    pub guide_topic: str
+    pub fig_num: str
+    pub fig_caption: str
+    pub fig_img_base: str
+    pub is_doc: bool
     pub markdown: str
 }
 
-/// Loads documentation pages from `content_root` (skeleton currently loads `index.md`).
-pub fn load_pages(content_root: str) -> Vec<DocPage> needs { std.sys.Fs } {
-    let index_path = std.path.join(content_root, "index.md")
-    let read_res: Option<str> = try std.sys.Fs.read_text(index_path)
-    let markdown = read_res ?? DEFAULT_INDEX_MD
+priv struct DocSpec {
+    pub slug: str
+    pub group: str
+    pub title: str
+    pub summary: str
+    pub badge: str
+    pub guide_topic: str
+    pub fig_num: str
+    pub fig_caption: str
+    pub fig_img_base: str
+    pub is_doc: bool
+}
+
+priv fn doc_specs() -> Vec<DocSpec> {
     [
-        DocPage {
+        DocSpec {
             slug: "index",
+            group: "SITE",
             title: "Vein Documentation",
             summary: "Agent-first, human-ergonomic backend framework for Blood v0.0.23.",
-            markdown,
+            badge: "v0.1.0 READY",
+            guide_topic: "core",
+            fig_num: "FIG. 01",
+            fig_caption: "HYDRAULIC MANIFOLD",
+            fig_img_base: "band-1-lanes",
+            is_doc: false,
+        },
+        DocSpec {
+            slug: "quickstart",
+            group: "GETTING STARTED",
+            title: "Quickstart",
+            summary: "Scaffold with vein new, wire ServiceRuntime, and run ./scripts/check.sh.",
+            badge: "v0.1.0 READY",
+            guide_topic: "core",
+            fig_num: "FIG. 01",
+            fig_caption: "HYDRAULIC MANIFOLD",
+            fig_img_base: "band-1-lanes",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "agent-setup",
+            group: "GETTING STARTED",
+            title: "Agent Setup / SKILL.md",
+            summary: "Signature queries, /llms.txt, /llms-full.txt, and deterministic agent work-loop.",
+            badge: "ADR-019",
+            guide_topic: "traps",
+            fig_num: "FIG. 05",
+            fig_caption: "PUNCHED-TAPE READER",
+            fig_img_base: "band-5-cli",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "architecture",
+            group: "GETTING STARTED",
+            title: "Architecture",
+            summary: "6-package bottom-up DAG, explicit capability ceilings, and ADR-001 through ADR-020.",
+            badge: "ADR-002",
+            guide_topic: "core",
+            fig_num: "FIG. 04",
+            fig_caption: "VACUUM BELL JAR",
+            fig_img_base: "band-4-core",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "core",
+            group: "CORE & CONFIG",
+            title: "Core (vein.core)",
+            summary: "Zero-cap SchemaIR, Context envelope, 13-variant Error, and Violations.",
+            badge: "CAPS: []",
+            guide_topic: "core",
+            fig_num: "FIG. 04",
+            fig_caption: "VACUUM BELL JAR",
+            fig_img_base: "band-4-core",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "config",
+            group: "CORE & CONFIG",
+            title: "Config & .env (vein.config)",
+            summary: "VEIN_ENV precedence, secret-safe Value decoders, and explain_sources.",
+            badge: "ENV, FS",
+            guide_topic: "config",
+            fig_num: "FIG. 03",
+            fig_caption: "SPLIT-SECOND CHRONOGRAPH",
+            fig_img_base: "band-3-traces",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "http-lanes",
+            group: "HTTP & QUERY",
+            title: "Explicit Lanes & Shutdown",
+            summary: "Dual-lane Inline/Worker runtime, ServiceRuntime, and 5-stage graceful shutdown.",
+            badge: "ADR-006",
+            guide_topic: "deploy",
+            fig_num: "FIG. 01",
+            fig_caption: "HYDRAULIC MANIFOLD",
+            fig_img_base: "band-1-lanes",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "http-query",
+            group: "HTTP & QUERY",
+            title: "RFC 10008 HTTP QUERY",
+            summary: "RouteSpec.from_op, RFC 9651 Accept-Query, QueryCache, and opt-in POST fallback.",
+            badge: "RFC 10008 · IDEMPOTENT",
+            guide_topic: "http-query",
+            fig_num: "FIG. 02",
+            fig_caption: "PNEUMATIC CAPSULE",
+            fig_img_base: "band-2-query",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "openapi",
+            group: "HTTP & QUERY",
+            title: "OpenAPI 3.2.0",
+            summary: "Single-source SchemaIR export with auto-extracted {param}, itemSchema, and 101.",
+            badge: "OPENAPI 3.2.0",
+            guide_topic: "http-query",
+            fig_num: "FIG. 02",
+            fig_caption: "PNEUMATIC CAPSULE",
+            fig_img_base: "band-2-query",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "realtime",
+            group: "REALTIME",
+            title: "SSE & RFC 6455 WebSockets",
+            summary: "OpKind.Stream on GET/QUERY, SseHub, inline 101 upgrade, WsHub, and 1001 drain.",
+            badge: "SSE + RFC 6455",
+            guide_topic: "realtime",
+            fig_num: "FIG. 01",
+            fig_caption: "HYDRAULIC MANIFOLD",
+            fig_img_base: "band-1-lanes",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "security",
+            group: "SECURITY & AUTH",
+            title: "Security Boundary & ProxyAuth",
+            summary: "External TLS/JWT proxy, all-4-hook ProxyAuth, banned crypto, and ASan/UBSan/fuzz.",
+            badge: "ZERO UNAUDITED CRYPTO",
+            guide_topic: "auth",
+            fig_num: "FIG. 04",
+            fig_caption: "VACUUM BELL JAR",
+            fig_img_base: "band-4-core",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "observability",
+            group: "OBSERVABILITY",
+            title: "Logging & OTLP Traces",
+            summary: "CRI-safe <= 14 KiB JSONL, AsyncDrain, ECMA-48 Redactor, W3C traceparent, CSPRNG.",
+            badge: "CRI + W3C OTLP",
+            guide_topic: "logging",
+            fig_num: "FIG. 03",
+            fig_caption: "SPLIT-SECOND CHRONOGRAPH",
+            fig_img_base: "band-3-traces",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "data-sql",
+            group: "DATA, CLI & TESTING",
+            title: "pkg/sql App Pattern",
+            summary: "Wire sql.sqlite / sql.pg as a shareable service (zero SQL deps inside vein.*).",
+            badge: "EXAMPLES/TASKS-API",
+            guide_topic: "db",
+            fig_num: "FIG. 04",
+            fig_caption: "VACUUM BELL JAR",
+            fig_img_base: "band-4-core",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "cli-testing",
+            group: "DATA, CLI & TESTING",
+            title: "vein-cli & vein.test",
+            summary: "Fail-closed --json CLI envelopes, Harness, typed JSON, and live SSE/WS tests.",
+            badge: "EXIT 0/1/2/3",
+            guide_topic: "testing",
+            fig_num: "FIG. 05",
+            fig_caption: "PUNCHED-TAPE READER",
+            fig_img_base: "band-5-cli",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "guides",
+            group: "SITE",
+            title: "Guides",
+            summary: "Task-oriented guides mirrored offline in vein guide <topic>.",
+            badge: "12 TOPICS",
+            guide_topic: "list",
+            fig_num: "FIG. 05",
+            fig_caption: "PUNCHED-TAPE READER",
+            fig_img_base: "band-5-cli",
+            is_doc: false,
+        },
+        DocSpec {
+            slug: "packages",
+            group: "SITE",
+            title: "Packages",
+            summary: "6 core packages, explicit capability ceilings, CLI, docs site, and v0.2+ slots.",
+            badge: "BLOOD 0.0.23",
+            guide_topic: "core",
+            fig_num: "FIG. 04",
+            fig_caption: "VACUUM BELL JAR",
+            fig_img_base: "band-4-core",
+            is_doc: false,
+        },
+        DocSpec {
+            slug: "benchmarks",
+            group: "SITE",
+            title: "Performance & Benchmarks",
+            summary: "Reproducible 2x3 HTTP and QUERY benchmarks vs Go net/http and Rust Axum.",
+            badge: "ERRORS: 0",
+            guide_topic: "http-query",
+            fig_num: "FIG. 02",
+            fig_caption: "PNEUMATIC CAPSULE",
+            fig_img_base: "band-2-query",
+            is_doc: false,
         },
     ]
+}
+
+priv fn fallback_markdown(spec: DocSpec) -> str {
+    if spec.slug == "index" {
+        return DEFAULT_INDEX_MD.clone()
+    }
+    "# ${spec.title}\n\n${spec.summary}\n"
+}
+
+/// Loads all registered site and documentation pages from `content_root`.
+pub fn load_pages(content_root: str) -> Vec<DocPage> needs { std.sys.Fs } {
+    let specs = doc_specs()
+    let pages: Vec<DocPage> = []
+    for i in 0..specs.len() {
+        let s = specs[i]
+        let path = std.path.join(content_root, "${s.slug}.md")
+        let read_res: Option<str> = try std.sys.Fs.read_text(path)
+        let markdown = read_res ?? fallback_markdown(s)
+        pages.push(DocPage {
+            slug: s.slug,
+            group: s.group,
+            title: s.title,
+            summary: s.summary,
+            badge: s.badge,
+            guide_topic: s.guide_topic,
+            fig_num: s.fig_num,
+            fig_caption: s.fig_caption,
+            fig_img_base: s.fig_img_base,
+            is_doc: s.is_doc,
+            markdown,
+        })
+    }
+    pages
+}
+
+/// Looks up a page by slug.
+pub fn find_page(pages: [DocPage], slug: str) -> Option<DocPage> {
+    for i in 0..pages.len() {
+        if pages[i].slug == slug {
+            return .Some(pages[i].clone())
+        }
+    }
+    .None
+}
+
+/// Returns only sidebar documentation pages (excluding top-level mirrors).
+pub fn docs_only(pages: [DocPage]) -> Vec<DocPage> {
+    let out: Vec<DocPage> = []
+    for i in 0..pages.len() {
+        if pages[i].is_doc {
+            out.push(pages[i].clone())
+        }
+    }
+    out
 }
 
 /// Renders Markdown to sanitized HTML (`md.to_html` escapes raw HTML and validates link URLs).
@@ -35,30 +335,58 @@ pub fn render_fragment(page: DocPage) -> html.Html {
     html"<article class=\"prose\">$body</article>"
 }
 
-/// Renders the full HTML5 document shell with `hx-boost="true"` progressive enhancement.
-pub fn render_layout(page: DocPage, pages: [DocPage]) -> html.Html {
-    let fragment = render_fragment(page)
-    let nav_buf = html.Buffer.new()
-    for i in 0..pages.len() {
-        let p = pages[i]
-        let href = if p.slug == "index" { "/" } else { "/${p.slug}" }
-        nav_buf.element("a", [("href", href)], p.title)
+/// Extracts `## ` section headings from Markdown for the right-rail TOC.
+pub fn extract_toc_headings(markdown: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = markdown.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.starts_with("## ") {
+            let heading = line[3u64..line.len()].trim()
+            if !heading.is_empty() {
+                out.push(heading)
+            }
+        }
     }
-    nav_buf.element("a", [("href", "/llms.txt")], "llms.txt")
-    let nav_html = nav_buf.finish()
-    let title = page.title
-    html"""
-        <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>$title</title><link rel="stylesheet" href="/static/site.css"></head><body hx-boost="true"><header class="site-header"><a class="brand" href="/">Vein Docs</a><a href="/index.md">Markdown</a></header><div class="site-shell"><aside class="sidebar"><nav>$nav_html</nav></aside><main id="doc-content">$fragment</main></div><footer class="site-footer">Powered by Vein + htmx (pure Blood v0.0.23)</footer></body></html>
-        """
+    out
 }
 
 /// Builds the concise `/llms.txt` index for coding agents.
 pub fn render_llms_txt(pages: [DocPage]) -> str {
     let buf = std.bytes.Bytes.new()
-    buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.23.\n\n## Docs\n\n")
+    buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.23 (v0.1.0 Ready).\n\n")
+    buf.push_str("## Top-Level Endpoints\n\n")
+    buf.push_str("- [Home](/index.md): Overview, dual-lane runtime, RFC 10008 QUERY, realtime SSE/WS, and performance snapshot.\n")
+    buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (107,262 RPS GET /ping).\n")
+    buf.push_str("- [Guides](/guides.md): Task-oriented guides index mirrored in `vein guide <topic>`.\n")
+    buf.push_str("- [Packages](/packages.md): 6 core packages, capability ceilings, CLI, and v0.2+ slots.\n")
+    buf.push_str("- [Full Documentation Bundle](/llms-full.txt): Combined Markdown corpus for coding agents.\n\n")
+    buf.push_str("## Docs\n\n")
     for i in 0..pages.len() {
         let p = pages[i]
-        buf.push_str("- [${p.title}](/${p.slug}.md): ${p.summary}\n")
+        if p.is_doc {
+            buf.push_str("- [${p.title}](/docs/${p.slug}.md): ${p.summary}\n")
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+/// Builds the combined `/llms-full.txt` Markdown bundle for coding agents.
+pub fn render_llms_full_txt(pages: [DocPage]) -> str {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("# Vein v0.1.0 — Full Documentation Bundle\n\n")
+    buf.push_str("> Blood v0.0.23 (#d1b78d0b) · OpenAPI 3.2.0 · RFC 10008 QUERY · SSE & RFC 6455 WS\n\n")
+    for i in 0..pages.len() {
+        let p = pages[i]
+        buf.push_str("---\n\n## ${p.title}\n\n")
+        if p.is_doc {
+            buf.push_str("URL: /docs/${p.slug} · Markdown: /docs/${p.slug}.md · Group: ${p.group}\n\n")
+        } else {
+            let url = if p.slug == "index" { "/" } else { "/${p.slug}" }
+            buf.push_str("URL: $url · Markdown: /${p.slug}.md\n\n")
+        }
+        buf.push_str(p.markdown)
+        buf.push_str("\n\n")
     }
     buf.to_str() ?? ""
 }
@@ -79,6 +407,13 @@ pub fn is_htmx_request(req: http.Request) -> bool {
     }
 }
 
+priv fn make_dir_ok(path: str) needs { std.sys.Fs } fails { vein.core.Error } {
+    match try std.sys.Fs.make_dir_all(path) {
+        .Ok(()) => (),
+        .Err(_) => fail vein.core.internal("mkdir_failed:$path"),
+    }
+}
+
 priv fn write_doc_file(path: str, content: str) needs { std.sys.Fs } fails { vein.core.Error } {
     match try std.sys.write_text(path, content) {
         .Ok(()) => (),
@@ -86,25 +421,182 @@ priv fn write_doc_file(path: str, content: str) needs { std.sys.Fs } fails { vei
     }
 }
 
-/// Exports the static site bundle (`index.html`, `index.md`, `llms.txt`, `static/site.css`).
+priv fn copy_optional_file(src: str, dst: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.copy_file(src, dst) {
+        .Ok(_) => 1u64,
+        .Err(_) => 0u64,
+    }
+}
+
+/// Normalizes a static hosting subpath (e.g. `"/vein/"` -> `"/vein"`, `"/"` -> `""`).
+pub fn normalize_base_path(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "/" {
+        return ""
+    }
+    let end = trimmed.len()
+    while end > 0u64 && trimmed[0u64..end].ends_with("/") {
+        end = end - 1u64
+    }
+    if end == 0u64 {
+        return ""
+    }
+    let core = trimmed[0u64..end]
+    if core.starts_with("/") {
+        core.clone()
+    } else {
+        "/$core"
+    }
+}
+
+priv fn match_at(bytes: [u8], pos: u64, needle: [u8]) -> bool {
+    if pos + needle.len() > bytes.len() {
+        return false
+    }
+    for j in 0..needle.len() {
+        if bytes[pos + j] != needle[j] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn rewrite_root_prefixes(src: str, base_path: str, prefixes: [str]) -> str {
+    if base_path.is_empty() {
+        return src.clone()
+    }
+    let bytes_vec = std.bytes.of_str(src)
+    let bytes = bytes_vec.view_of()
+    let base_no_slash = if base_path.starts_with("/") { base_path[1u64..base_path.len()] } else { base_path[0u64..base_path.len()] }
+    let base_vec = std.bytes.of_str(base_no_slash)
+    let base_bytes = base_vec.view_of()
+    let buf = std.bytes.Bytes.with_capacity(bytes.len() + 256u64)
+    let i = 0u64
+    while i < bytes.len() {
+        let matched = false
+        for p in 0..prefixes.len() {
+            let pat_vec = std.bytes.of_str(prefixes[p])
+            let pat = pat_vec.view_of()
+            if !matched && match_at(bytes, i, pat) {
+                let after = i + pat.len()
+                let is_proto_rel = after < bytes.len() && bytes[after] == 47u8
+                let next_idx = after + base_bytes.len()
+                let already = match_at(bytes, after, base_bytes)
+                    && (next_idx == bytes.len()
+                        || bytes[next_idx] == 47u8
+                        || bytes[next_idx] == 34u8
+                        || bytes[next_idx] == 41u8
+                        || bytes[next_idx] == 32u8)
+                if !is_proto_rel && !already {
+                    let prefix_str = prefixes[p]
+                    buf.push_str(prefix_str[0u64..(prefix_str.len() - 1u64)])
+                    buf.push_str(base_path)
+                    buf.push_byte(47u8)
+                    i = after
+                    matched = true
+                }
+            }
+        }
+        if !matched {
+            buf.push_byte(bytes[i])
+            i = i + 1u64
+        }
+    }
+    buf.to_str() ?? src.clone()
+}
+
+/// Prefixes root-relative HTML URLs (`href="/`, `src="/`, `"url":"/`) with `base_path`.
+pub fn apply_html_base_path(src: str, base_path: str) -> str {
+    let bp = normalize_base_path(base_path)
+    rewrite_root_prefixes(src, bp, ["href=\"/", "src=\"/", "\"url\":\"/"])
+}
+
+/// Prefixes root-relative Markdown/index URLs (`](/`, `URL: /`, `Markdown: /`) with `base_path`.
+pub fn apply_text_base_path(src: str, base_path: str) -> str {
+    let bp = normalize_base_path(base_path)
+    rewrite_root_prefixes(src, bp, ["](/", "URL: /", "Markdown: /"])
+}
+
+/// Exports the full static documentation and benchmarks bundle.
 pub fn export_static(
     out_dir: str,
     pages: [DocPage],
     static_root: str,
+    base_path: str = "",
 ) -> u64 needs { std.sys.Fs } fails { vein.core.Error } {
     if pages.len() == 0u64 {
         fail vein.core.internal("empty_docs")
     }
+    let bp = normalize_base_path(base_path)
     let static_out = std.path.join(out_dir, "static")
-    match try std.sys.Fs.make_dir_all(static_out) {
-        .Ok(()) => (),
-        .Err(_) => fail vein.core.internal("mkdir_failed:$static_out"),
+    let logo_out = std.path.join(static_out, "logo")
+    let illust_out = std.path.join(static_out, "illustrations")
+    let docs_out = std.path.join(out_dir, "docs")
+    let bench_out = std.path.join(out_dir, "benchmarks")
+    let guides_out = std.path.join(out_dir, "guides")
+    let pkgs_out = std.path.join(out_dir, "packages")
+    make_dir_ok(static_out)?
+    make_dir_ok(logo_out)?
+    make_dir_ok(illust_out)?
+    make_dir_ok(docs_out)?
+    make_dir_ok(bench_out)?
+    make_dir_ok(guides_out)?
+    make_dir_ok(pkgs_out)?
+
+    let written = 0u64
+    let home = find_page(pages, "index") ?? pages[0].clone()
+    write_doc_file(std.path.join(out_dir, "index.html"), apply_html_base_path(render_home_page(pages).into_str(), bp))?
+    write_doc_file(std.path.join(out_dir, "index.md"), apply_text_base_path(home.markdown, bp))?
+    write_doc_file(std.path.join(out_dir, "404.html"), apply_html_base_path(render_not_found_page(pages).into_str(), bp))?
+    write_doc_file(std.path.join(out_dir, ".nojekyll"), "")?
+    written = written + 4u64
+
+    write_doc_file(std.path.join(bench_out, "index.html"), apply_html_base_path(render_benchmarks_page(pages).into_str(), bp))?
+    match find_page(pages, "benchmarks") {
+        .Some(bp_page) => {
+            write_doc_file(std.path.join(out_dir, "benchmarks.md"), apply_text_base_path(bp_page.markdown, bp))?
+            written = written + 1u64
+        },
+        .None => (),
     }
-    let home = pages[0]
-    let html_doc = render_layout(home, pages)
-    write_doc_file(std.path.join(out_dir, "index.html"), html_doc.into_str())?
-    write_doc_file(std.path.join(out_dir, "index.md"), home.markdown)?
-    write_doc_file(std.path.join(out_dir, "llms.txt"), render_llms_txt(pages))?
+    written = written + 1u64
+
+    match find_page(pages, "guides") {
+        .Some(gp) => {
+            write_doc_file(std.path.join(guides_out, "index.html"), apply_html_base_path(render_directory_page(gp, pages, "guides").into_str(), bp))?
+            write_doc_file(std.path.join(out_dir, "guides.md"), apply_text_base_path(gp.markdown, bp))?
+            written = written + 2u64
+        },
+        .None => (),
+    }
+    match find_page(pages, "packages") {
+        .Some(pp) => {
+            write_doc_file(std.path.join(pkgs_out, "index.html"), apply_html_base_path(render_directory_page(pp, pages, "packages").into_str(), bp))?
+            write_doc_file(std.path.join(out_dir, "packages.md"), apply_text_base_path(pp.markdown, bp))?
+            written = written + 2u64
+        },
+        .None => (),
+    }
+
+    let doc_pages = docs_only(pages)
+    if doc_pages.len() > 0u64 {
+        let first_doc = find_page(pages, "http-query") ?? doc_pages[0].clone()
+        write_doc_file(std.path.join(docs_out, "index.html"), apply_html_base_path(render_docs_page(first_doc, pages).into_str(), bp))?
+        written = written + 1u64
+    }
+    for i in 0..doc_pages.len() {
+        let p = doc_pages[i]
+        let slug_dir = std.path.join(docs_out, p.slug)
+        make_dir_ok(slug_dir)?
+        write_doc_file(std.path.join(slug_dir, "index.html"), apply_html_base_path(render_docs_page(p, pages).into_str(), bp))?
+        write_doc_file(std.path.join(docs_out, "${p.slug}.md"), apply_text_base_path(p.markdown, bp))?
+        written = written + 2u64
+    }
+
+    write_doc_file(std.path.join(out_dir, "llms.txt"), apply_text_base_path(render_llms_txt(pages), bp))?
+    write_doc_file(std.path.join(out_dir, "llms-full.txt"), apply_text_base_path(render_llms_full_txt(pages), bp))?
+    written = written + 2u64
+
     let css_src = std.path.join(static_root, "site.css")
     let css_opt: Option<str> = try std.sys.Fs.read_text(css_src)
     let css = match css_opt {
@@ -112,5 +604,18 @@ pub fn export_static(
         .None => fail vein.core.internal("read_failed:$css_src"),
     }
     write_doc_file(std.path.join(static_out, "site.css"), css)?
-    4u64
+    written = written + 1u64
+
+    written = written + copy_optional_file(std.path.join(static_root, "site.js"), std.path.join(static_out, "site.js"))
+    let logo_src = std.path.join(static_root, "logo")
+    for i in 0..LOGO_FILES.len() {
+        let name = LOGO_FILES[i]
+        written = written + copy_optional_file(std.path.join(logo_src, name), std.path.join(logo_out, name))
+    }
+    let illust_src = std.path.join(static_root, "illustrations")
+    for i in 0..ILLUST_FILES.len() {
+        let name = ILLUST_FILES[i]
+        written = written + copy_optional_file(std.path.join(illust_src, name), std.path.join(illust_out, name))
+    }
+    written
 }
