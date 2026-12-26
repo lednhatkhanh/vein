@@ -200,10 +200,16 @@ pub struct QueryCache {
     priv epoch_map: std.sync.Shared<std.sync.Mutex<std.SecureMap<u32, u64>>>
 }
 
+/// Creates a bounded pod-local `QueryCache`. Rejects `max_bytes == 0` (which would disable
+/// `cache.Loading`'s weight cap) and `max_bytes == u64::MAX` (which would break bypass sentinel
+/// weight math). Note: `ttl_secs` truncates sub-second `config.ttl.ms` toward zero for `max-age`.
 pub fn QueryCache.new(
     sip_key: std.crypto.SipKey,
     config: vein.config.QueryCacheConfig,
 ) -> QueryCache fails { cache.Error } {
+    if config.max_bytes.bytes == 0u64 || config.max_bytes.bytes == 0xffff_ffff_ffff_ffffu64 {
+        fail cache.Error.InvalidConfig
+    }
     let ttl_ns = config.ttl.ms.saturating_mul(1_000_000u64)
     let inner = cache.Loading.new<QueryCacheKey, CachedQueryResponse, vein.core.Error>(cache.Loading.Config {
         max_entries: config.max_entries,
@@ -264,7 +270,7 @@ pub fn QueryCache.compute_key(
 ) -> QueryCacheKey fails { vein.core.Error } {
     let payload: Vec<u8> = if no_transform {
         raw_body.to_vec()
-    } else if content_type == "application/json" {
+    } else if parse_media_type(content_type) == "application/json" {
         canonicalize_json(raw_body)?
     } else {
         raw_body.to_vec()
@@ -314,6 +320,8 @@ pub fn QueryCache.get_or_compute(
         match compute(acc, raw_body) {
             .Ok((status, body)) => {
                 let raw_weight = body.len().saturating_add(acc.len()).saturating_add(64u64)
+                let est_etag_len = 21u64.saturating_add(std.text.show(body.len()).len())
+                let est_weight = raw_weight.saturating_add(est_etag_len)
                 if status != 200u16 {
                     // Bypass cache insertion cleanly without error-channel smuggling or ETag hashing.
                     .Ok((CachedQueryResponse {
@@ -322,14 +330,14 @@ pub fn QueryCache.get_or_compute(
                         body,
                         etag: "",
                     }, max_bytes.saturating_add(1u64)))
-                } else if raw_weight > max_bytes {
+                } else if est_weight > max_bytes {
                     // Oversized 200 bypasses cache insertion and speculative weak ETag hashing.
                     .Ok((CachedQueryResponse {
                         status,
                         content_type: acc.clone(),
                         body,
                         etag: "",
-                    }, raw_weight))
+                    }, max_bytes.saturating_add(1u64)))
                 } else {
                     let etag = compute_weak_etag(status, acc, body.view_of())
                     let weight = raw_weight.saturating_add(etag.len())
@@ -360,11 +368,12 @@ pub fn QueryCache.get_or_compute(
         let res_304 = http.Response.empty(304u16)
             .with_header("ETag", etag)
             .with_header("Cache-Control", cache_ctrl)
-        return if route.produced_media_types.len() > 1u64 {
+        let res_304_v = if route.produced_media_types.len() > 1u64 {
             merge_vary_header(move res_304, "Accept")
         } else {
             res_304
         }
+        return apply_deprecation_headers(move res_304_v, route, is_post_fallback)
     }
     let etag_opt: Option<str> = if etag.is_empty() { .None } else { .Some(etag) }
     build_query_response(QueryResult {

@@ -160,6 +160,22 @@ priv fn query_cache_control(route: RouteSpec, sensitive: bool, ttl_secs: u64, sc
     }
 }
 
+/// Applies RFC 9745 `Deprecation: @<unix-epoch>` and `Sunset` headers when served via opt-in
+/// `POST` fallback or when `route.deprecation_at` is set.
+pub fn apply_deprecation_headers(move res: http.Response, route: RouteSpec, is_post_fallback: bool) -> http.Response {
+    if is_post_fallback || route.deprecation_at.is_some() {
+        let dep_ts = route.deprecation_at ?? 0i64
+        let res_dep = res.with_header("Deprecation", "@$dep_ts")
+        if !route.sunset.is_empty() {
+            res_dep.with_header("Sunset", route.sunset)
+        } else {
+            res_dep
+        }
+    } else {
+        res
+    }
+}
+
 /// Builds an RFC 10008 `QUERY` response preserving binary payloads (`http.Body.Bytes`),
 /// safe `Cache-Control` defaults, optional weak `ETag`, merged `Vary: Accept` when multiple
 /// media types are produced, and RFC 9745 `Deprecation: @<unix-epoch>` + `Sunset` headers
@@ -193,17 +209,7 @@ pub fn build_query_response(
         .Some(tag) if !tag.is_empty() => res2b.with_header("ETag", tag),
         _ => res2b,
     }
-    if is_post_fallback || route.deprecation_at.is_some() {
-        let dep_ts = route.deprecation_at ?? 0i64
-        let res4 = res3.with_header("Deprecation", "@$dep_ts")
-        if !route.sunset.is_empty() {
-            res4.with_header("Sunset", route.sunset)
-        } else {
-            res4
-        }
-    } else {
-        res3
-    }
+    apply_deprecation_headers(move res3, route, is_post_fallback)
 }
 
 /// Builds `OPTIONS` / `HEAD` advertisement emitting `Allow` and `Accept-Query`.

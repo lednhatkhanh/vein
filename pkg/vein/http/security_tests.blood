@@ -435,15 +435,62 @@ test "security: QUERY parser differentials, duplicate/unicode keys, nesting, tra
         }?
         assert sec_body_text(_r_big2) == "recomputed"
 
+        // Direct QueryCache.new rejects max_bytes == 0 and u64::MAX (fail-closed bounds).
+        match try QueryCache.new(k1, vein.config.QueryCacheConfig { max_entries: 4u64, max_bytes: vein.config.ByteSize { bytes: 0u64 }, ttl: vein.config.DurationMs { ms: 1_000u64 } }) {
+            .Ok(bad) => { bad.close(); bad.release(); assert false },
+            .Err(_) => (),
+        }
+        match try QueryCache.new(k1, vein.config.QueryCacheConfig { max_entries: 4u64, max_bytes: vein.config.ByteSize { bytes: 0xffff_ffff_ffff_ffffu64 }, ttl: vein.config.DurationMs { ms: 1_000u64 } }) {
+            .Ok(bad) => { bad.close(); bad.release(); assert false },
+            .Err(_) => (),
+        }
+
         // trust_body_keyed_shared_cache is public only for scope_key == "public"; private otherwise.
         let r_pub = qc1.get_or_compute(route_pub.clone(), "public", req_q) { _acc, _b =>
             .Ok((200u16, std.bytes.of_str("{}")))
         }?
         assert r_pub.header("cache-control") == .Some("public, max-age=60")
+        let pub_etag = r_pub.header("etag") ?? ""
+        let req_pub_inm = sec_make_req(http.TestReq.new(.Query, "/pub-search").header("Content-Type", "application/json").header("If-None-Match", pub_etag).body_json("{\"q\":\"x\"}"))?
+        let r_pub_304 = qc2.get_or_compute(route_pub.clone(), "public", req_pub_inm) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{}")))
+        }?
+        assert r_pub_304.status == 304u16
+        assert r_pub_304.header("cache-control") == .Some("public, max-age=60")
         let r_pub_priv = qc1.get_or_compute(route_pub, "tenant-a", req_q) { _acc, _b =>
             .Ok((200u16, std.bytes.of_str("{}")))
         }?
         assert r_pub_priv.header("cache-control") == .Some("private")
+
+        // Deprecation/Sunset parity on 304 Not Modified via POST fallback.
+        let route_dep = RouteSpec { id: 11u32, method: .Query, path: "/dep-search", lane: .Worker, accepted_media_types: ["application/json"], produced_media_types: ["application/json"], compat_post_fallback: true, deprecation_at: .Some(1_700_000_000i64), sunset: "Wed, 01 Jan 2027 00:00:00 GMT" }
+        let req_post_dep = sec_make_req(http.TestReq.post("/dep-search").header("Content-Type", "application/json").body_json("{\"q\":\"d\"}"))?
+        let r_dep_200 = qc1.get_or_compute(route_dep.clone(), "tenant-a", req_post_dep) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"ok\":1}")))
+        }?
+        assert r_dep_200.header("deprecation") == .Some("@1700000000")
+        let dep_etag = r_dep_200.header("etag") ?? ""
+        let req_post_dep_inm = sec_make_req(http.TestReq.post("/dep-search").header("Content-Type", "application/json").header("If-None-Match", dep_etag).body_json("{\"q\":\"d\"}"))?
+        let r_dep_304 = qc1.get_or_compute(route_dep, "tenant-a", req_post_dep_inm) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"ok\":1}")))
+        }?
+        assert r_dep_304.status == 304u16
+        assert r_dep_304.header("deprecation") == .Some("@1700000000")
+        assert r_dep_304.header("sunset") == .Some("Wed, 01 Jan 2027 00:00:00 GMT")
+
+        // max_weight multi-entry eviction: three ~450-byte entries under max_bytes=1024 evict oldest.
+        let body_450 = Vec.with_capacity<u8>(450u64)
+        for _ in 0..450 { body_450.push(0x42u8) }
+        let body_450_new = Vec.with_capacity<u8>(450u64)
+        for _ in 0..450 { body_450_new.push(0x43u8) }
+        let _e1 = qc1.get_or_compute(route_priv.clone(), "ev1", req_q) { _acc, _b => .Ok((200u16, body_450.clone())) }?
+        let _e2 = qc1.get_or_compute(route_priv.clone(), "ev2", req_q) { _acc, _b => .Ok((200u16, body_450.clone())) }?
+        let _e3 = qc1.get_or_compute(route_priv.clone(), "ev3", req_q) { _acc, _b => .Ok((200u16, body_450.clone())) }?
+        let r_ev1_again = qc1.get_or_compute(route_priv.clone(), "ev1", req_q) { _acc, _b => .Ok((200u16, body_450_new.clone())) }?
+        match r_ev1_again.body {
+            .Bytes(b) => assert b[0] == 0x43u8,
+            _ => assert false,
+        }
 
         // invalidate_route rejects 0 and bumps epoch on non-zero route_id.
         assert (try qc1.invalidate_route(0u32)).is_err()
