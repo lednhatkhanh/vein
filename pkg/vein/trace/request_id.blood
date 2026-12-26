@@ -33,23 +33,3 @@ pub fn generate_request_id_from_ids(mut gen: otel.IdGenerator) -> str {
     let tid = gen.next_trace_id()
     "req_${tid.to_hex()}"
 }
-
-pub fn resolve_request_id(policy: RequestIdPolicy, incoming: Option<str>) -> str needs { std.sys.Random } fails { std.os.Errno } {
-    match policy {
-        .AlwaysGenerate => generate_request_id()?,
-        .TrustIncoming => match incoming {
-            .Some(raw) if validate_request_id(raw) => raw.clone(),
-            _ => generate_request_id()?,
-        },
-    }
-}
-
-pub fn resolve_request_id_seeded(policy: RequestIdPolicy, incoming: Option<str>, mut gen: otel.IdGenerator) -> str {
-    match policy {
-        .AlwaysGenerate => generate_request_id_from_ids(mut gen),
-        .TrustIncoming => match incoming {
-            .Some(raw) if validate_request_id(raw) => raw.clone(),
-            _ => generate_request_id_from_ids(mut gen),
-        },
-    }
-}

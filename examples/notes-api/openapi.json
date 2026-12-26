@@ -302,18 +302,6 @@
                   "type": "string"
                 }
               },
-              "Location": {
-                "schema": {
-                  "type": "string",
-                  "format": "uri-reference"
-                }
-              },
-              "Content-Location": {
-                "schema": {
-                  "type": "string",
-                  "format": "uri-reference"
-                }
-              },
               "Deprecation": {
                 "schema": {
                   "type": "string"
@@ -418,18 +406,6 @@
               "Accept-Query": {
                 "schema": {
                   "type": "string"
-                }
-              },
-              "Location": {
-                "schema": {
-                  "type": "string",
-                  "format": "uri-reference"
-                }
-              },
-              "Content-Location": {
-                "schema": {
-                  "type": "string",
-                  "format": "uri-reference"
                 }
               },
               "Deprecation": {

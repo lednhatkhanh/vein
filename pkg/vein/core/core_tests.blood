@@ -1,6 +1,6 @@
 namespace vein.core
 
-test "all 13 Error variants construct, code, message, and with_path" {
+test "all 13 Error variants construct, code, and message" {
     let errs: Vec<Error> = [
         invalid_input("bad_json", "malformed", [FieldViolation { path: "$.title", code: "required", message: "missing" }]),
         unsupported_media_type("bad ct", ["application/json"]),
@@ -22,19 +22,13 @@ test "all 13 Error variants construct, code, message, and with_path" {
     assert errs[6].message() == "note 'n1' not found"
     assert errs[9].message() == "rate limited; retry after 5s"
     assert errs[12].message() == "internal error"
-
-    let pathed = errs[6].clone().with_path(["notes", "0", "author"])
-    match pathed {
-        .NotFound { path, .. } => assert path.len() == 3u64,
-        _ => assert false,
-    }
 }
 
 test "Error JSON round-trip property" {
     verify.property(verify.TrialOptions { seed: 42u64, trials: 100u64 }) { mut t =>
         let choice = t.pick(13u64)
         let fv: Vec<FieldViolation> = [FieldViolation { path: "$.q", code: "required", message: "missing" }]
-        let base_err: Error = match choice {
+        let err: Error = match choice {
             0u64 => invalid_input("bad_input", "malformed", fv),
             1u64 => unsupported_media_type("bad ct", ["application/json", "application/graphql"]),
             2u64 => unprocessable("bad_note", "too short", fv),
@@ -48,11 +42,6 @@ test "Error JSON round-trip property" {
             10u64 => timeout("deadline"),
             11u64 => unavailable("overloaded"),
             _ => internal("trace_1"),
-        }
-        let err = if t.pick(2u64) == 1u64 {
-            base_err.with_path(["notes", "0", "title"])
-        } else {
-            move base_err
         }
         let encoded = std.json.encode<Error>(err)
         let decoded = try std.json.decode<Error>(encoded)
@@ -89,55 +78,56 @@ test "Context correlation envelope and defaults" {
     }
 }
 
-test "SchemaIR list nullability property and SDL formatting" {
+test "SchemaIR list nullability property and FieldDef/TypeDef builders" {
     verify.property(verify.TrialOptions { seed: 7u64, trials: 40u64 }) { mut t =>
         let item_nn = t.pick(2u64) == 1u64
         let list_nn = t.pick(2u64) == 1u64
         let tr = list_ref(scalar_ref(.Str, item_nn), ListNullability { item_non_null: item_nn, list_non_null: list_nn })
-        let sdl = tr.format_sdl()
-        let ok_non_null = tr.is_non_null() == list_nn
-        let ok_sdl = match (item_nn, list_nn) {
-            (false, false) => sdl == "[String]",
-            (true, false) => sdl == "[String!]",
-            (false, true) => sdl == "[String]!",
-            (true, true) => sdl == "[String!]!",
-        }
-        ok_non_null && ok_sdl
+        tr.is_non_null() == list_nn
+    }
+    let out = TypeDef.output("User", [
+        FieldDef.id("id"),
+        FieldDef.str("name"),
+        FieldDef.opt_str("bio"),
+        FieldDef.int64("age"),
+        FieldDef.bool("active"),
+        FieldDef.list_of("roles", "Role"),
+    ], "User record")
+    match out.kind {
+        .OutputObject { fields } => {
+            assert fields.len() == 6u64
+            assert fields[0].kind.is_non_null()
+            assert !fields[2].kind.is_non_null()
+        },
+        _ => assert false,
+    }
+    let inp = TypeDef.input("CreateUser", [FieldDef.str("name")])
+    match inp.kind {
+        .InputObject { fields } => assert fields.len() == 1u64,
+        _ => assert false,
     }
 }
 
 test "Registry validation rejects OutputObject used as input and serializes deterministically" {
     let reg = Registry.new("notes-api", "0.1.0")
-    reg.add_type(TypeDef {
-        name: "Note",
-        doc: "A note entity",
-        kind: .OutputObject {
-            fields: [
-                FieldDef { name: "id", kind: scalar_ref(.Id, true), entity_key: .Some(EntityKeyRef { type_name: "Note", key_field: "id" }) },
-                FieldDef { name: "tags", kind: list_ref(scalar_ref(.Str, true), ListNullability {}) },
-            ],
-        },
-    })
-    reg.add_type(TypeDef {
-        name: "SearchNotesInput",
-        kind: .InputObject {
-            fields: [FieldDef { name: "q", kind: scalar_ref(.Str, true) }],
-        },
-    })
+    reg.add_type(TypeDef.output("Note", [
+        FieldDef.id("id"),
+        FieldDef { name: "tags", kind: list_ref(scalar_ref(.Str, true), ListNullability {}) },
+    ], "A note entity"))
+    reg.add_type(TypeDef.input("SearchNotesInput", [
+        FieldDef.str("q"),
+    ]))
     reg.add_op(OpDef {
         name: "search_notes",
         kind: .Query,
         input_type: .Some("SearchNotesInput"),
         output_type: "Note",
-        cost_weight: 5u32,
         idempotent: true,
         http: .Some(HttpBinding {
             method: "QUERY",
             path: "/notes/search",
             lane: .Worker,
             compat_post_fallback: true,
-            supports_equivalent_uri: true,
-            supports_snapshot_uri: true,
             sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
         }),
     })
@@ -167,19 +157,6 @@ test "Registry validation rejects OutputObject used as input and serializes dete
     assert oa.contains("\"errors\":")
     assert oa.contains("\"tags\":")
     assert !oa.contains("\"format\": \"id\"")
-
-    // 2D nested list SDL formatting preserves both inner and outer list nullability.
-    let matrix_nn_in_null_out = list_ref(
-        list_ref(scalar_ref(.Str, true), ListNullability { item_non_null: true, list_non_null: true }),
-        ListNullability { item_non_null: true, list_non_null: false },
-    )
-    assert matrix_nn_in_null_out.format_sdl() == "[[String!]!]"
-
-    let matrix_null_in_nn_out = list_ref(
-        list_ref(scalar_ref(.Str, true), ListNullability { item_non_null: true, list_non_null: true }),
-        ListNullability { item_non_null: false, list_non_null: true },
-    )
-    assert matrix_null_in_nn_out.format_sdl() == "[[String!]]!"
 
     let bad = Registry.new("bad", "0.1.0")
     bad.add_type(TypeDef { name: "Note", kind: .OutputObject { fields: [] } })
@@ -287,7 +264,7 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
     assert s2020_oa.contains("\"null\"")
     assert s2020_oa.contains("\"any_json\": {}")
 
-    // Valid Enum used as both input and output + nested list + field args + deprecated metadata.
+    // Valid Enum used as both input and output + nested list + deprecated metadata.
     let valid = Registry.new("svc", "2.0.0")
     valid.add_type(TypeDef { name: "Mode", kind: .Enum { values: ["FAST", "SAFE"] } })
     valid.add_type(TypeDef {
@@ -298,7 +275,6 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
                     name: "related",
                     kind: list_ref(named_ref("Mode", false), ListNullability { item_non_null: false, list_non_null: false }),
                     deprecated: .Some("use tags"),
-                    args: [ArgDef { name: "limit", kind: scalar_ref(.Int32, false), doc: "max items" }],
                 },
             ],
         },
@@ -318,11 +294,104 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
     assert cur.field("service_name")?.as_str()? == "svc"
     assert cur.field("version")?.as_str()? == "2.0.0"
     assert raw_json.contains("\"deprecated\": \"old\"")
-    assert raw_json.contains("\"name\": \"limit\"")
+}
+
+test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malformed templates" {
+    assert extract_path_params("/users/{org_id}/notes/{note_id}") == ["org_id", "note_id"]
+
+    let reg = Registry.new("crud", "1.0.0")
+    reg.add_type(TypeDef.output("Item", [FieldDef.id("id")]))
+    reg.add_op(OpDef {
+        name: "get_item",
+        kind: .Stream,
+        output_type: "Item",
+        http: .Some(HttpBinding {
+            method: "GET",
+            path: "/tenants/{tenant_id}/items/{id}",
+            lane: .Inline,
+            query_params: [
+                QueryParamDef { name: "limit", kind: .Int64, required: false, doc: "max items" },
+            ],
+        }),
+    })
+    reg.validate()?
+    let oa = openapi_json(reg)
+    let cur = std.json.Cursor.new(std.bytes.of_str(oa).view_of())
+    let params = cur.field("paths")?.field("/tenants/{tenant_id}/items/{id}")?.field("get")?.field("parameters")?
+    let saw_tenant = false
+    let saw_id = false
+    let saw_limit = false
+    let saw_lei = false
+    loop {
+        match params.next_elem()? {
+            .Some(el) => {
+                let n = el.field("name")?.as_str()?
+                let loc = el.field("in")?.as_str()?
+                if n == "tenant_id" && loc == "path" {
+                    assert el.field("required")?.as_bool()?
+                    saw_tenant = true
+                } else if n == "id" && loc == "path" {
+                    assert el.field("required")?.as_bool()?
+                    saw_id = true
+                } else if n == "limit" && loc == "query" {
+                    assert !el.field("required")?.as_bool()?
+                    saw_limit = true
+                } else if n == "Last-Event-ID" && loc == "header" {
+                    saw_lei = true
+                }
+            },
+            .None => break,
+        }
+    }
+    assert saw_tenant && saw_id && saw_limit && saw_lei
+
+    let bad_open = Registry.new("bad", "1.0.0")
+    bad_open.add_type(TypeDef.output("Item", []))
+    bad_open.add_op(OpDef {
+        name: "op",
+        kind: .Query,
+        output_type: "Item",
+        http: .Some(HttpBinding { method: "GET", path: "/items/{id" }),
+    })
+    assert_validate_code(bad_open, "invalid_path_param")
+
+    let bad_empty = Registry.new("bad", "1.0.0")
+    bad_empty.add_type(TypeDef.output("Item", []))
+    bad_empty.add_op(OpDef {
+        name: "op",
+        kind: .Query,
+        output_type: "Item",
+        http: .Some(HttpBinding { method: "GET", path: "/items/{}" }),
+    })
+    assert_validate_code(bad_empty, "invalid_path_param")
+
+    let bad_dup = Registry.new("bad", "1.0.0")
+    bad_dup.add_type(TypeDef.output("Item", []))
+    bad_dup.add_op(OpDef {
+        name: "op",
+        kind: .Query,
+        output_type: "Item",
+        http: .Some(HttpBinding { method: "GET", path: "/items/{id}/sub/{id}" }),
+    })
+    assert_validate_code(bad_dup, "duplicate_path_param")
+
+    let bad_qp = Registry.new("bad", "1.0.0")
+    bad_qp.add_type(TypeDef.output("Item", []))
+    bad_qp.add_op(OpDef {
+        name: "op",
+        kind: .Query,
+        output_type: "Item",
+        http: .Some(HttpBinding {
+            method: "GET",
+            path: "/items",
+            query_params: [QueryParamDef { name: "q" }, QueryParamDef { name: "q" }],
+        }),
+    })
+    assert_validate_code(bad_qp, "duplicate_query_param")
 }
 
 test "Context.with_principal preserves correlation envelope" {
-    let ctx = Context.new("req_priv", .Grpc)
+    let ctx = Context.new("req_priv", .Loopback)
     let tid = std.log.TraceId.from_u64s(1u64, 2u64)
     let sid = std.log.SpanId.from_u64(3u64)
     match (tid, sid) {
@@ -339,7 +408,7 @@ test "Context.with_principal preserves correlation envelope" {
 
     let authed = ctx.with_principal(Principal { subject: "alice", scopes: ["read"] })
     assert authed.request_id == "req_priv"
-    assert authed.protocol == .Grpc
+    assert authed.protocol == .Loopback
     assert authed.trace_state == "vendor=1"
     assert authed.baggage_get("tenant") == .Some("acme")
     assert authed.deadline_ns == 999u64
@@ -348,5 +417,98 @@ test "Context.with_principal preserves correlation envelope" {
     match authed.principal {
         .Some(p) => assert p.subject == "alice",
         .None => assert false,
+    }
+}
+
+test "Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation" {
+    let reg = Registry.new("realtime-svc", "1.0.0")
+    reg.add_type(TypeDef {
+        name: "Event",
+        kind: .OutputObject { fields: [FieldDef { name: "msg", kind: scalar_ref(.Str, true) }] },
+    })
+    reg.add_type(TypeDef {
+        name: "FeedFilter",
+        kind: .InputObject { fields: [FieldDef { name: "topic", kind: scalar_ref(.Str, true) }] },
+    })
+    reg.add_op(OpDef {
+        name: "events_get",
+        kind: .Stream,
+        doc: "SSE event stream",
+        output_type: "Event",
+        http: .Some(HttpBinding { method: "GET", path: "/events", lane: .Inline }),
+    })
+    reg.add_op(OpDef {
+        name: "events_query",
+        kind: .Stream,
+        doc: "Filtered SSE event stream via QUERY",
+        input_type: .Some("FeedFilter"),
+        output_type: "Event",
+        http: .Some(HttpBinding { method: "QUERY", path: "/events", lane: .Inline }),
+    })
+    reg.add_op(OpDef {
+        name: "chat_ws",
+        kind: .BidiStream,
+        doc: "WebSocket chat",
+        output_type: "Event",
+        http: .Some(HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
+    })
+    reg.validate()?
+    let oa = openapi_json(reg)
+    assert oa.contains("\"text/event-stream\":")
+    assert oa.contains("\"itemSchema\":")
+    assert oa.contains("\"Last-Event-ID\"")
+    assert oa.contains("\"X-Accel-Buffering\"")
+    assert oa.contains("\"406\":")
+    assert oa.contains("\"101\":")
+    assert oa.contains("\"Sec-WebSocket-Accept\"")
+    assert oa.contains("\"Sec-WebSocket-Version\"")
+    assert oa.contains("\"426\":")
+    assert oa.contains("\"403\":")
+    assert oa.contains("\"query\":")
+
+    // BidiStream rejects Worker lane and non-GET method.
+    let bad_lane = Registry.new("bad", "1.0.0")
+    bad_lane.add_type(TypeDef { name: "Event", kind: .OutputObject { fields: [] } })
+    bad_lane.add_op(OpDef {
+        name: "ws",
+        kind: .BidiStream,
+        output_type: "Event",
+        http: .Some(HttpBinding { method: "GET", path: "/ws", lane: .Worker, success_status: 101u16 }),
+    })
+    assert_validate_code(bad_lane, "invalid_ws_binding")
+
+    let bad_method = Registry.new("bad", "1.0.0")
+    bad_method.add_type(TypeDef { name: "Event", kind: .OutputObject { fields: [] } })
+    bad_method.add_op(OpDef {
+        name: "ws",
+        kind: .BidiStream,
+        output_type: "Event",
+        http: .Some(HttpBinding { method: "POST", path: "/ws", lane: .Inline, success_status: 101u16 }),
+    })
+    assert_validate_code(bad_method, "invalid_ws_binding")
+}
+
+test "Violations accumulates field errors into a single 422 Unprocessable" {
+    let ok_v = Violations.new()
+    ok_v.require_non_empty("$.title", "hello")
+    ok_v.require_max_len("$.title", "hello", 10u64)
+    assert ok_v.is_empty()
+    ok_v.finish()?
+
+    let bad_v = Violations.new()
+    bad_v.require_non_empty("$.title", "   ")
+    bad_v.require_max_len("$.body", "abcdef", 3u64)
+    assert !bad_v.is_empty()
+    match try bad_v.finish("invalid_note", "note fields invalid") {
+        .Err(.Unprocessable { code, message, fields }) => {
+            assert code == "invalid_note"
+            assert message == "note fields invalid"
+            assert fields.len() == 2u64
+            assert fields[0].path == "$.title"
+            assert fields[0].code == "required"
+            assert fields[1].path == "$.body"
+            assert fields[1].code == "max_length"
+        },
+        _ => assert false,
     }
 }

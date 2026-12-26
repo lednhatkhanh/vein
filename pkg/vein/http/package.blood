@@ -5,7 +5,10 @@ Package {
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "cache", source: .Blood }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "vein.core" }
+        Dep { name: "vein.config", caps: [.Env, .Fs] }
         Dep { name: "vein.log", caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
         Dep { name: "vein.trace", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     ]

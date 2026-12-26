@@ -7,7 +7,6 @@ priv struct CliCmds {
     pub openapi_id: cli.CmdId
     pub doctor_id: cli.CmdId
     pub guide_id: cli.CmdId
-    pub db_id: cli.CmdId
     pub completion_id: cli.CmdId
 }
 
@@ -72,7 +71,6 @@ priv fn build_cli_spec(as_json_errors: bool) -> (cli.Spec, CliCmds) {
     let map_id = cli.sub(mut spec3, cli.ROOT_CMD, "map", "Dump routes, SchemaIR, and lanes")
     let _ = cli.arg(mut spec3, map_id, "registry_json", .Maybe, opt_attrs("registry-json", "PATH", "Path to registry.json", .Some("registry.json")))
     let _ = cli.arg(mut spec3, map_id, "filter", .Maybe, opt_attrs("filter", "TEXT", "Substring filter on operation name"))
-    let _ = cli.arg(mut spec3, map_id, "protocol", .Maybe, opt_attrs("protocol", "PROTO", "Filter by protocol (e.g. http)"))
     add_json_flag(mut spec3, map_id)
 
     let openapi_id = cli.sub(mut spec3, cli.ROOT_CMD, "openapi", "Export or drift-check OpenAPI 3.2 spec")
@@ -91,14 +89,11 @@ priv fn build_cli_spec(as_json_errors: bool) -> (cli.Spec, CliCmds) {
     let _ = cli.arg(mut spec3, guide_id, "topic", .Maybe, pos_attrs("TOPIC", "Guide topic name", .Some("list")))
     add_json_flag(mut spec3, guide_id)
 
-    let db_id = cli.sub(mut spec3, cli.ROOT_CMD, "db", "Reserved slot for deferred marrow.* SQL stack")
-    add_json_flag(mut spec3, db_id)
-
     let completion_id = cli.sub(mut spec3, cli.ROOT_CMD, "completion", "Emit shell completions (bash|zsh|fish)")
     let _ = cli.arg(mut spec3, completion_id, "shell", .Maybe, pos_attrs("SHELL", "Shell name", .Some("bash"), ["bash", "zsh", "fish"]))
     add_json_flag(mut spec3, completion_id)
 
-    (spec3, CliCmds { new_id, map_id, openapi_id, doctor_id, guide_id, db_id, completion_id })
+    (spec3, CliCmds { new_id, map_id, openapi_id, doctor_id, guide_id, completion_id })
 }
 
 priv fn wants_json_errors(args: [str]) -> bool {
@@ -131,7 +126,6 @@ priv fn is_known_flag(s: str) -> bool {
         || s == "--preset"
         || s == "--registry-json"
         || s == "--filter"
-        || s == "--protocol"
         || s == "--out"
         || s == "--root"
 }
@@ -214,7 +208,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
             return emit_result(Envelope {
                 ok: false,
                 command: "",
-                diagnostics: [Diagnostic { severity: "error", code: "missing_subcommand", message: "pass a subcommand: new, map, openapi, doctor, guide, db, completion" }],
+                diagnostics: [Diagnostic { severity: "error", code: "missing_subcommand", message: "pass a subcommand: new, map, openapi, doctor, guide, completion" }],
             }, true, EXIT_USAGE_OR_DRIFT)
         }
         write_out_best_effort(cli.help(hspec, cli.ROOT_CMD, .Short))
@@ -230,8 +224,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if chosen == ids.map_id {
         let reg_path = (match checked_opt(m, ids.map_id, "registry_json", "--registry-json", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "registry.json"
         let filter = (match checked_opt(m, ids.map_id, "filter", "--filter", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? ""
-        let proto = (match checked_opt(m, ids.map_id, "protocol", "--protocol", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? ""
-        return cmd_map_parsed(move reg_path, filter, proto, as_json)
+        return cmd_map_parsed(move reg_path, filter, as_json)
     }
     if chosen == ids.openapi_id {
         let reg_path = (match checked_opt(m, ids.openapi_id, "registry_json", "--registry-json", as_json) { .Ok(v) => v, .Err(rc) => return rc }) ?? "registry.json"
@@ -245,17 +238,6 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if chosen == ids.guide_id {
         let topic = first_text(m, ids.guide_id, "topic") ?? "list"
         return cmd_guide_parsed(topic, as_json)
-    }
-    if chosen == ids.db_id {
-        return emit_result(Envelope {
-            ok: false,
-            command: "db",
-            diagnostics: [Diagnostic {
-                severity: "info",
-                code: "deferred",
-                message: "SQL stack (marrow.*) is deferred to a separate track; vein db is reserved",
-            }],
-        }, as_json, EXIT_USAGE_OR_DRIFT)
     }
     if chosen == ids.completion_id {
         let sh = first_text(m, ids.completion_id, "shell") ?? "bash"

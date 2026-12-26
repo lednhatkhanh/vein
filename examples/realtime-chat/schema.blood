@@ -1,0 +1,105 @@
+namespace realtime_chat
+
+@derive(Eq, Show, std.Json)
+pub struct HealthOutput {
+    pub status: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ChatMessage {
+    pub room: str
+    pub text: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PostMessageInput {
+    pub room: str
+    pub text: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FeedFilterInput {
+    pub room: str
+}
+
+/// Authoritative `vein.core.Registry` for `realtime-chat` exporting OpenAPI 3.2.0
+/// `itemSchema` for SSE (`GET` + `QUERY`) and `101` upgrade metadata for WebSocket chat.
+pub fn chat_registry() -> vein.core.Registry {
+    let reg = vein.core.Registry.new("realtime-chat", "0.1.0")
+    reg.add_type(vein.core.TypeDef {
+        name: "HealthOutput",
+        kind: .OutputObject { fields: [vein.core.FieldDef { name: "status", kind: vein.core.scalar_ref(.Str, true) }] },
+    })
+    reg.add_type(vein.core.TypeDef {
+        name: "ChatMessage",
+        doc: "Realtime chat message payload",
+        kind: .OutputObject {
+            fields: [
+                vein.core.FieldDef { name: "room", kind: vein.core.scalar_ref(.Str, true) },
+                vein.core.FieldDef { name: "text", kind: vein.core.scalar_ref(.Str, true) },
+            ],
+        },
+    })
+    reg.add_type(vein.core.TypeDef {
+        name: "PostMessageInput",
+        kind: .InputObject {
+            fields: [
+                vein.core.FieldDef { name: "room", kind: vein.core.scalar_ref(.Str, true) },
+                vein.core.FieldDef { name: "text", kind: vein.core.scalar_ref(.Str, true) },
+            ],
+        },
+    })
+    reg.add_type(vein.core.TypeDef {
+        name: "FeedFilterInput",
+        kind: .InputObject {
+            fields: [vein.core.FieldDef { name: "room", kind: vein.core.scalar_ref(.Str, true) }],
+        },
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "health",
+        kind: .Query,
+        doc: "Liveness probe",
+        output_type: "HealthOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "ready",
+        kind: .Query,
+        doc: "Readiness probe wired to ServerLifecycle",
+        output_type: "HealthOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "post_message",
+        kind: .Mutation,
+        doc: "Publish a chat message to SSE and WebSocket subscribers",
+        input_type: .Some("PostMessageInput"),
+        output_type: "ChatMessage",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/messages", lane: .Worker, success_status: 201u16 }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "stream_feed",
+        kind: .Stream,
+        doc: "Live SSE message feed",
+        output_type: "ChatMessage",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/events/feed", lane: .Inline }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "query_feed",
+        kind: .Stream,
+        doc: "Filtered SSE message feed via RFC 10008 QUERY",
+        input_type: .Some("FeedFilterInput"),
+        output_type: "ChatMessage",
+        http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/events/feed", lane: .Inline }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "chat_ws",
+        kind: .BidiStream,
+        doc: "Bidirectional WebSocket chat room",
+        output_type: "ChatMessage",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/ws/chat", lane: .Inline, success_status: 101u16 }),
+    })
+    reg
+}

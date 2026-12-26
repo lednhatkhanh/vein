@@ -8,8 +8,8 @@ pub enum Output {
 
 @derive(Copy, Eq, Show)
 pub enum Format {
-    OtelJson
-    PrettyDev
+    Jsonl
+    Pretty
     Auto
 }
 
@@ -19,7 +19,7 @@ pub const DEFAULT_MAX_LINE_BYTES: u64 = 14_336u64
 @derive(Copy, Eq, Show)
 pub struct Config {
     pub output: Output = .Stdout
-    pub format: Format = .OtelJson
+    pub format: Format = .Jsonl
     pub min_level: std.log.Level = .Info
     pub max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES
 }
@@ -200,12 +200,20 @@ pub fn format_pretty_line(rec: log.OwnedRecord) -> str {
 
 priv fn should_use_pretty(config: Config) -> bool needs { std.sys.Stdio } {
     match config.format {
-        .OtelJson => false,
-        .PrettyDev => true,
+        .Jsonl => false,
+        .Pretty => true,
         .Auto => {
             let fd = match config.output { .Stdout => 1i32, .Stderr => 2i32 }
             std.sys.Stdio.is_tty(fd)
         },
+    }
+}
+
+priv fn format_record_for_config(config: Config, rec: log.OwnedRecord) -> str needs { std.sys.Stdio } {
+    if should_use_pretty(config) {
+        format_pretty_line(rec)
+    } else {
+        format_jsonl_line(rec, config.max_line_bytes)
     }
 }
 
@@ -275,11 +283,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             duration_ns: 0u64,
             status: .Unset,
         }
-        let line = if should_use_pretty(config) {
-            format_pretty_line(rec)
-        } else {
-            format_jsonl_line(rec, config.max_line_bytes)
-        }
+        let line = format_record_for_config(config, rec)
         write_line_atomic(config, state, line)
     }
     fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
@@ -301,11 +305,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             duration_ns: 0u64,
             status: .Unset,
         }
-        let line = if should_use_pretty(config) {
-            format_pretty_line(rec)
-        } else {
-            format_jsonl_line(rec, config.max_line_bytes)
-        }
+        let line = format_record_for_config(config, rec)
         write_line_atomic(config, state, line)
         .Some(std.log.SpanOpen.new(child_sc, parent_id, now_ns))
     }
@@ -325,11 +325,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             duration_ns: dur,
             status,
         }
-        let line = if should_use_pretty(config) {
-            format_pretty_line(rec)
-        } else {
-            format_jsonl_line(rec, config.max_line_bytes)
-        }
+        let line = format_record_for_config(config, rec)
         write_line_atomic(config, state, line)
     }
 }

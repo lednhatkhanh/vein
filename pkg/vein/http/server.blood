@@ -12,7 +12,121 @@ pub struct ServeConfig {
     pub pre_stop_ms: u64 = 0u64
     /// Safely removes a stale non-listening Unix domain socket file before `bind_unix`.
     pub unlink_stale_socket: bool = true
+    pub max_ws_connections: u64 = 1_024u64
+    pub ws_handover_queue: u64 = 64u64
     pub options: ServerOptions = ServerOptions {}
+}
+
+priv linear struct WsTaskEntry {
+    id: u64
+    task: std.tasks.Task<(), std.tasks.NoError>
+}
+
+priv fn join_ws_entry(move entry: WsTaskEntry) needs { std.tasks.Tasks } {
+    let WsTaskEntry { id: _, task } = move entry
+    std.tasks.Task.join_ok(move task)
+}
+
+priv fn reap_finished_ws(
+    done_ch: std.sync.Channel<u64>,
+    move active: Vec<WsTaskEntry>,
+) -> Vec<WsTaskEntry> needs { std.tasks.Tasks } {
+    loop {
+        match done_ch.try_recv() {
+            .Ok(done_id) => {
+                let kept: Vec<WsTaskEntry> = Vec.new_linear<WsTaskEntry>()
+                loop {
+                    match try active.pop_linear() {
+                        .Ok(entry) => {
+                            if entry.id == done_id {
+                                join_ws_entry(move entry)
+                            } else {
+                                kept.push_linear(move entry)
+                            }
+                        },
+                        .Err(_) => break,
+                    }
+                }
+                active.drain_with { move entry => join_ws_entry(move entry) }
+                active = move kept
+            },
+            .Err(_) => break,
+        }
+    }
+    active
+}
+
+priv linear struct WsDispatchJob {
+    handover: WsHandover
+    done_sink: std.sync.Sink<u64>
+    rt: RealtimeHandle
+    lc: LifecycleHandle
+}
+
+priv fn abort_ws_job(move job: WsDispatchJob) needs { std.sys.Net } {
+    let WsDispatchJob { handover, done_sink, rt, lc } = move job
+    handover.abort_close()
+    rt.release_ws_permit()
+    done_sink.release()
+    lc.release()
+    rt.release()
+}
+
+priv fn run_ws_supervisor(
+    ws_ch: std.sync.Channel<WsHandover>,
+    rt: RealtimeHandle,
+    lc: LifecycleHandle,
+) needs { Dispatcher, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let done_ch = std.sync.Channel.unbounded<u64>()
+    let jobs_ch = std.sync.Channel.unbounded<WsDispatchJob>()
+    let active: Vec<WsTaskEntry> = Vec.new_linear<WsTaskEntry>()
+    scope {
+        loop {
+            active = reap_finished_ws(done_ch, move active)
+            match try ws_ch.recv() {
+                .Ok(handover) => {
+                    let sid = handover.pending.flight_id
+                    let job = WsDispatchJob {
+                        handover: move handover,
+                        done_sink: done_ch.sink(),
+                        rt: rt.share(),
+                        lc: lc.share(),
+                    }
+                    match jobs_ch.try_send(move job) {
+                        .Ok(()) => (),
+                        .Err(.Full { item }) => {
+                            abort_ws_job(move item)
+                            continue
+                        },
+                        .Err(.Closed { item }) => {
+                            abort_ws_job(move item)
+                            continue
+                        },
+                    }
+                    let t = fork {
+                        match try jobs_ch.recv() {
+                            .Ok(j) => {
+                                let WsDispatchJob { handover: hw, done_sink: ds, rt: rt_s, lc: lc_s } = move j
+                                let job_id = hw.pending.flight_id
+                                run_ws_session(move hw, rt_s, lc_s)
+                                let _ = ds.try_send(job_id)
+                                ds.release()
+                                lc_s.release()
+                                rt_s.release()
+                            },
+                            .Err(_) => (),
+                        }
+                    }
+                    active.push_linear(WsTaskEntry { id: sid, task: move t })
+                },
+                .Err(_) => break,
+            }
+        }
+        std.sync.Channel.close(jobs_ch)
+        active.drain_with { move entry => join_ws_entry(move entry) }
+    }
+    std.sync.Channel.close_drain(move jobs_ch) { move j => abort_ws_job(move j) }
+    std.sync.Channel.close_drain(move done_ch) { move _ => () }
 }
 
 priv fn make_pool(config: ServeConfig) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
@@ -88,6 +202,168 @@ priv fn finish_shutdown(
     if outcome.ok { 0u8 } else { 1u8 }
 }
 
+priv fn run_pre_stop_watcher(
+    transport: str,
+    move sw: std.sys.SignalWatcher,
+    lc_sig: LifecycleHandle,
+    stop_watch_task: std.sync.Shared<std.sync.Atomic<bool>>,
+    pre_stop_ms: u64,
+) needs { std.Log, std.sys.Signals, std.sys.Stdio } {
+    let wait_slice_ns: u64 = 25_000_000u64
+    let triggered: bool = false
+    loop {
+        let exiting = std.sync.Shared.with(stop_watch_task) { f => f.load(.Acquire) }
+        if exiting || lc_sig.is_shutting_down() {
+            break
+        }
+        match try std.sys.Signals.wait(sw, .Some(wait_slice_ns)) {
+            .Ok(.Some(s)) => {
+                triggered = true
+                let sig_name = "$s"
+                std.Log.info("vein.http.shutdown.begin", [
+                    std.log.Field.Str("transport", transport),
+                    std.log.Field.Str("signal", sig_name),
+                    std.log.Field.Uint("pre_stop_ms", pre_stop_ms),
+                ])
+                lc_sig.mark_shutting_down()
+                break
+            },
+            .Ok(.None) => continue,
+            .Err(_) => break,
+        }
+    }
+    if triggered {
+        let pre_ns = pre_stop_ms * 1_000_000u64
+        match try std.sys.Signals.wait(sw, .Some(pre_ns)) {
+            .Ok(_) => (),
+            .Err(e) => {
+                let err_text = "$e"
+                std.Log.warn("vein.http.shutdown.pre_stop_wait_failed", [
+                    std.log.Field.Str("error", err_text),
+                ])
+            },
+        }
+        lc_sig.request_shutdown()
+    }
+    close_signal_watcher(move sw)
+}
+
+priv fn report_route_conflict(err: http.RouteConflict) needs { std.Log, std.sys.Stdio } {
+    match err {
+        http.RouteConflict.Duplicate { method, path, .. } => {
+            report_startup_error("duplicate route conflict: ${http.method_name(method)} $path")
+        },
+        http.RouteConflict.DuplicateRouteId { id } => {
+            report_startup_error("duplicate route id: $id")
+        },
+        http.RouteConflict.InvalidPattern { path, reason, .. } => {
+            report_startup_error("invalid route pattern '$path': $reason")
+        },
+        _ => report_startup_error("route conflict during startup"),
+    }
+}
+
+priv fn spawn_pool_runner(pool_ch: std.sync.Channel<http.WorkerPool>) needs { http.WorkerHandler, http.SseHub, std.tasks.Tasks } {
+    match try pool_ch.recv() {
+        .Ok(pp) => {
+            let ps = pp.share()
+            ps.run()
+            ps.release()
+            pp.release()
+        },
+        .Err(_) => (),
+    }
+}
+
+priv struct ServerRuntime {
+    lc_sig: LifecycleHandle
+    realtime: RealtimeHandle
+    rt_ex_opt: Option<RealtimeHandle>
+    rt_wk_opt: Option<RealtimeHandle>
+    rt_sup: RealtimeHandle
+    lc_sup: LifecycleHandle
+    ws_ch: std.sync.Channel<WsHandover>
+    stop_watch: std.sync.Shared<std.sync.Atomic<bool>>
+    stop_watch_task: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+priv fn init_server_runtime(lc: LifecycleHandle, handle: http.ServerHandle, config: ServeConfig) -> ServerRuntime {
+    lc.attach_server(handle.share())
+    let realtime = RealtimeHandle.new(config.max_ws_connections)
+    let ws_ch = std.sync.Channel.new<WsHandover>(if config.ws_handover_queue == 0u64 { 64u64 } else { config.ws_handover_queue })
+    realtime.attach_ws_sink(ws_ch.sink())
+    let stop_watch = std.sync.Shared.new_atomic<bool>(false)
+    ServerRuntime {
+        lc_sig: lc.share(),
+        rt_ex_opt: .Some(realtime.share()),
+        rt_wk_opt: .Some(realtime.share()),
+        rt_sup: realtime.share(),
+        lc_sup: lc.share(),
+        realtime,
+        ws_ch,
+        stop_watch_task: stop_watch.share(),
+        stop_watch,
+    }
+}
+
+priv fn release_server_runtime(
+    move rt: ServerRuntime,
+    lc: LifecycleHandle,
+    move handle: http.ServerHandle,
+    move pool: http.WorkerPool,
+) needs { std.sys.Net } {
+    std.sync.Shared.release_atomic(move rt.stop_watch_task)
+    std.sync.Shared.release_atomic(move rt.stop_watch)
+    RealtimeHandle.release_opt(move rt.rt_ex_opt)
+    RealtimeHandle.release_opt(move rt.rt_wk_opt)
+    rt.rt_sup.release()
+    rt.realtime.release()
+    rt.lc_sup.release()
+    lc.detach_server()
+    rt.lc_sig.release()
+    std.sync.Channel.close_drain(move rt.ws_ch) { move h => h.abort_close() }
+    handle.release()
+    pool.release()
+}
+
+priv fn send_pool_to_channel(pool_ch: std.sync.Channel<http.WorkerPool>, move pool_run: http.WorkerPool) {
+    match pool_ch.try_send(move pool_run) {
+        .Ok(()) => (),
+        .Err(.Full { item }) => item.release(),
+        .Err(.Closed { item }) => item.release(),
+    }
+    std.sync.Channel.close(pool_ch)
+}
+
+priv fn send_sig_to_channel(sig_ch: std.sync.Channel<std.sys.SignalWatcher>, move sig: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    match sig_ch.try_send(move sig) {
+        .Ok(()) => (),
+        .Err(.Full { item }) => close_signal_watcher(move item),
+        .Err(.Closed { item }) => close_signal_watcher(move item),
+    }
+    std.sync.Channel.close(sig_ch)
+}
+
+priv fn log_server_listening(transport: str, port: u16, sock_path: str, config: ServeConfig) needs { std.Log } {
+    if transport == "unix" {
+        std.Log.info("vein.http listening", [
+            std.log.Field.Str("transport", "unix"),
+            std.log.Field.Str("socket", sock_path),
+            std.log.Field.Uint("workers", config.workers),
+            std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
+            std.log.Field.Uint("drain_ms", config.drain_ms),
+        ])
+    } else {
+        std.Log.info("vein.http listening", [
+            std.log.Field.Str("transport", "tcp"),
+            std.log.Field.Uint("port", port.to_u64()),
+            std.log.Field.Uint("workers", config.workers),
+            std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
+            std.log.Field.Uint("drain_ms", config.drain_ms),
+        ])
+    }
+}
+
 priv fn run_bound_tcp(
     move server: http.BoundServer,
     move handle: http.ServerHandle,
@@ -97,160 +373,48 @@ priv fn run_bound_tcp(
     config: ServeConfig,
     lc: LifecycleHandle,
     on_ready: (http.ServerHandle) -> (),
-) -> RunOutcome needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> RunOutcome needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let pool_run = pool.share()
-    lc.attach_server(handle.share())
-    let lc_sig = lc.share()
-    let stop_watch = std.sync.Shared.new_atomic<bool>(false)
-    let stop_watch_task = stop_watch.share()
+    let rt = init_server_runtime(lc, handle, config)
     let run_done_ok: bool = false
     let shutdown_start_ns: u64 = 0u64
-
-    let port = handle.port()
-    std.Log.info("vein.http listening", [
-        std.log.Field.Str("transport", "tcp"),
-        std.log.Field.Uint("port", port.to_u64()),
-        std.log.Field.Uint("workers", config.workers),
-        std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
-        std.log.Field.Uint("drain_ms", config.drain_ms),
-    ])
+    log_server_listening("tcp", handle.port(), "", config)
 
     let ok: bool = provide {
         http.Ticker.None,
         http.PipeLane.None,
-        http.SseHub.None,
-        AdapterExchangeCompiled(config.options, compiled),
-        AdapterWorkerCompiled(config.options, compiled),
+        AdapterExchangeCompiled(config.options, compiled, rt.rt_ex_opt),
+        AdapterWorkerCompiled(config.options, compiled, rt.rt_wk_opt),
         http.WorkerLane.FromPool(pool),
     } {
         scope {
             let pool_ch = std.sync.Channel.new<http.WorkerPool>(1u64)
-            match pool_ch.try_send(move pool_run) {
-                .Ok(()) => (),
-                .Err(.Full { item }) => item.release(),
-                .Err(.Closed { item }) => item.release(),
-            }
-            std.sync.Channel.close(pool_ch)
-            let wt = fork {
-                match try pool_ch.recv() {
-                    .Ok(pp) => {
-                        let ps = pp.share()
-                        ps.run()
-                        ps.release()
-                        pp.release()
-                    },
-                    .Err(_) => (),
-                }
-            }
-
+            send_pool_to_channel(pool_ch, move pool_run)
+            let wt = fork { spawn_pool_runner(pool_ch) }
+            let ws_task = fork { run_ws_supervisor(rt.ws_ch, rt.rt_sup, rt.lc_sup) }
             on_ready(handle)
 
             let ran_ok: bool = if config.pre_stop_ms == 0u64 {
-                let r_ok = try {
-                    server.run_on_signals(sig)?
-                    true
-                } catch {
-                    std.sys.IoError { kind, path, .. } => {
-                        report_startup_error("tcp server io error ($kind, path='$path')")
-                        false
-                    },
-                    http.RouteConflict.Duplicate { method, path, .. } => {
-                        report_startup_error("duplicate route conflict: ${http.method_name(method)} $path")
-                        false
-                    },
-                    http.RouteConflict.DuplicateRouteId { id } => {
-                        report_startup_error("duplicate route id: $id")
-                        false
-                    },
-                    http.RouteConflict.InvalidPattern { path, reason, .. } => {
-                        report_startup_error("invalid route pattern '$path': $reason")
-                        false
-                    },
-                    _ => {
-                        report_startup_error("route conflict during startup")
-                        false
-                    },
+                let r_ok = try { server.run_on_signals(sig)?; true } catch {
+                    std.sys.IoError { kind, path, .. } => { report_startup_error("tcp server io error ($kind, path='$path')"); false },
+                    rc_err => { report_route_conflict(rc_err); false },
                 }
                 close_signal_watcher(move sig)
                 r_ok
             } else {
                 let sig_ch = std.sync.Channel.new<std.sys.SignalWatcher>(1u64)
-                match sig_ch.try_send(move sig) {
-                    .Ok(()) => (),
-                    .Err(.Full { item }) => close_signal_watcher(move item),
-                    .Err(.Closed { item }) => close_signal_watcher(move item),
-                }
-                std.sync.Channel.close(sig_ch)
+                send_sig_to_channel(sig_ch, move sig)
                 let sig_task = fork {
                     match try sig_ch.recv() {
-                        .Ok(sw) => {
-                            let wait_slice_ns: u64 = 25_000_000u64
-                            let triggered: bool = false
-                            loop {
-                                let exiting = std.sync.Shared.with(stop_watch_task) { f => f.load(.Acquire) }
-                                if exiting || lc_sig.is_shutting_down() {
-                                    break
-                                }
-                                match try std.sys.Signals.wait(sw, .Some(wait_slice_ns)) {
-                                    .Ok(.Some(s)) => {
-                                        triggered = true
-                                        let sig_name = "$s"
-                                        std.Log.info("vein.http.shutdown.begin", [
-                                            std.log.Field.Str("transport", "tcp"),
-                                            std.log.Field.Str("signal", sig_name),
-                                            std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
-                                        ])
-                                        lc_sig.mark_shutting_down()
-                                        break
-                                    },
-                                    .Ok(.None) => continue,
-                                    .Err(_) => break,
-                                }
-                            }
-                            if triggered {
-                                let pre_ns = config.pre_stop_ms * 1_000_000u64
-                                match try std.sys.Signals.wait(sw, .Some(pre_ns)) {
-                                    .Ok(_) => (),
-                                    .Err(e) => {
-                                        let err_text = "$e"
-                                        std.Log.warn("vein.http.shutdown.pre_stop_wait_failed", [
-                                            std.log.Field.Str("error", err_text),
-                                        ])
-                                    },
-                                }
-                                lc_sig.request_shutdown()
-                            }
-                            close_signal_watcher(move sw)
-                        },
+                        .Ok(sw) => run_pre_stop_watcher("tcp", move sw, rt.lc_sig, rt.stop_watch_task, config.pre_stop_ms),
                         .Err(_) => (),
                     }
                 }
-                let srv_ok = try {
-                    server.run()?
-                    true
-                } catch {
-                    std.sys.IoError { kind, path, .. } => {
-                        report_startup_error("tcp server io error ($kind, path='$path')")
-                        false
-                    },
-                    http.RouteConflict.Duplicate { method, path, .. } => {
-                        report_startup_error("duplicate route conflict: ${http.method_name(method)} $path")
-                        false
-                    },
-                    http.RouteConflict.DuplicateRouteId { id } => {
-                        report_startup_error("duplicate route id: $id")
-                        false
-                    },
-                    http.RouteConflict.InvalidPattern { path, reason, .. } => {
-                        report_startup_error("invalid route pattern '$path': $reason")
-                        false
-                    },
-                    _ => {
-                        report_startup_error("route conflict during startup")
-                        false
-                    },
+                let srv_ok = try { server.run()?; true } catch {
+                    std.sys.IoError { kind, path, .. } => { report_startup_error("tcp server io error ($kind, path='$path')"); false },
+                    rc_err => { report_route_conflict(rc_err); false },
                 }
-                std.sync.Shared.with(stop_watch) { f => f.store(true, .Release) }
+                std.sync.Shared.with(rt.stop_watch) { f => f.store(true, .Release) }
                 std.tasks.Task.join_ok(move sig_task)
                 std.sync.Channel.close_drain(move sig_ch) { move sw => close_signal_watcher(move sw) }
                 srv_ok
@@ -259,6 +423,10 @@ priv fn run_bound_tcp(
             shutdown_start_ns = std.sys.Clock.now()
             lc.mark_shutting_down()
             lc.cancel_workers()
+            rt.realtime.wake_all_ws()
+            rt.realtime.detach_ws_sink()
+            std.sync.Channel.close(rt.ws_ch)
+            std.tasks.Task.join_ok(move ws_task)
             pool.close()
             std.tasks.Task.join_ok(move wt)
             std.sync.Channel.close_drain(move pool_ch) { move p => p.release() }
@@ -267,12 +435,7 @@ priv fn run_bound_tcp(
         }
     }
 
-    std.sync.Shared.release_atomic(move stop_watch_task)
-    std.sync.Shared.release_atomic(move stop_watch)
-    lc.detach_server()
-    lc_sig.release()
-    handle.release()
-    pool.release()
+    release_server_runtime(move rt, lc, move handle, move pool)
     RunOutcome { ok: ok && run_done_ok, shutdown_start_ns: shutdown_start_ns }
 }
 
@@ -286,159 +449,48 @@ priv fn run_bound_unix(
     lc: LifecycleHandle,
     sock_path: str,
     on_ready: (http.ServerHandle) -> (),
-) -> RunOutcome needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> RunOutcome needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let pool_run = pool.share()
-    lc.attach_server(handle.share())
-    let lc_sig = lc.share()
-    let stop_watch = std.sync.Shared.new_atomic<bool>(false)
-    let stop_watch_task = stop_watch.share()
+    let rt = init_server_runtime(lc, handle, config)
     let run_done_ok: bool = false
     let shutdown_start_ns: u64 = 0u64
-
-    std.Log.info("vein.http listening", [
-        std.log.Field.Str("transport", "unix"),
-        std.log.Field.Str("socket", sock_path),
-        std.log.Field.Uint("workers", config.workers),
-        std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
-        std.log.Field.Uint("drain_ms", config.drain_ms),
-    ])
+    log_server_listening("unix", 0u16, sock_path, config)
 
     let ok: bool = provide {
         http.Ticker.None,
         http.PipeLane.None,
-        http.SseHub.None,
-        AdapterExchangeCompiled(config.options, compiled),
-        AdapterWorkerCompiled(config.options, compiled),
+        AdapterExchangeCompiled(config.options, compiled, rt.rt_ex_opt),
+        AdapterWorkerCompiled(config.options, compiled, rt.rt_wk_opt),
         http.WorkerLane.FromPool(pool),
     } {
         scope {
             let pool_ch = std.sync.Channel.new<http.WorkerPool>(1u64)
-            match pool_ch.try_send(move pool_run) {
-                .Ok(()) => (),
-                .Err(.Full { item }) => item.release(),
-                .Err(.Closed { item }) => item.release(),
-            }
-            std.sync.Channel.close(pool_ch)
-            let wt = fork {
-                match try pool_ch.recv() {
-                    .Ok(pp) => {
-                        let ps = pp.share()
-                        ps.run()
-                        ps.release()
-                        pp.release()
-                    },
-                    .Err(_) => (),
-                }
-            }
-
+            send_pool_to_channel(pool_ch, move pool_run)
+            let wt = fork { spawn_pool_runner(pool_ch) }
+            let ws_task = fork { run_ws_supervisor(rt.ws_ch, rt.rt_sup, rt.lc_sup) }
             on_ready(handle)
 
             let ran_ok: bool = if config.pre_stop_ms == 0u64 {
-                let r_ok = try {
-                    server.run_unix_on_signals(sig)?
-                    true
-                } catch {
-                    std.sys.IoError { kind, path, .. } => {
-                        report_startup_error("unix server io error ($kind, path='$path')")
-                        false
-                    },
-                    http.RouteConflict.Duplicate { method, path, .. } => {
-                        report_startup_error("duplicate route conflict: ${http.method_name(method)} $path")
-                        false
-                    },
-                    http.RouteConflict.DuplicateRouteId { id } => {
-                        report_startup_error("duplicate route id: $id")
-                        false
-                    },
-                    http.RouteConflict.InvalidPattern { path, reason, .. } => {
-                        report_startup_error("invalid route pattern '$path': $reason")
-                        false
-                    },
-                    _ => {
-                        report_startup_error("route conflict during startup")
-                        false
-                    },
+                let r_ok = try { server.run_unix_on_signals(sig)?; true } catch {
+                    std.sys.IoError { kind, path, .. } => { report_startup_error("unix server io error ($kind, path='$path')"); false },
+                    rc_err => { report_route_conflict(rc_err); false },
                 }
                 close_signal_watcher(move sig)
                 r_ok
             } else {
                 let sig_ch = std.sync.Channel.new<std.sys.SignalWatcher>(1u64)
-                match sig_ch.try_send(move sig) {
-                    .Ok(()) => (),
-                    .Err(.Full { item }) => close_signal_watcher(move item),
-                    .Err(.Closed { item }) => close_signal_watcher(move item),
-                }
-                std.sync.Channel.close(sig_ch)
+                send_sig_to_channel(sig_ch, move sig)
                 let sig_task = fork {
                     match try sig_ch.recv() {
-                        .Ok(sw) => {
-                            let wait_slice_ns: u64 = 25_000_000u64
-                            let triggered: bool = false
-                            loop {
-                                let exiting = std.sync.Shared.with(stop_watch_task) { f => f.load(.Acquire) }
-                                if exiting || lc_sig.is_shutting_down() {
-                                    break
-                                }
-                                match try std.sys.Signals.wait(sw, .Some(wait_slice_ns)) {
-                                    .Ok(.Some(s)) => {
-                                        triggered = true
-                                        let sig_name = "$s"
-                                        std.Log.info("vein.http.shutdown.begin", [
-                                            std.log.Field.Str("transport", "unix"),
-                                            std.log.Field.Str("signal", sig_name),
-                                            std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
-                                        ])
-                                        lc_sig.mark_shutting_down()
-                                        break
-                                    },
-                                    .Ok(.None) => continue,
-                                    .Err(_) => break,
-                                }
-                            }
-                            if triggered {
-                                let pre_ns = config.pre_stop_ms * 1_000_000u64
-                                match try std.sys.Signals.wait(sw, .Some(pre_ns)) {
-                                    .Ok(_) => (),
-                                    .Err(e) => {
-                                        let err_text = "$e"
-                                        std.Log.warn("vein.http.shutdown.pre_stop_wait_failed", [
-                                            std.log.Field.Str("error", err_text),
-                                        ])
-                                    },
-                                }
-                                lc_sig.request_shutdown()
-                            }
-                            close_signal_watcher(move sw)
-                        },
+                        .Ok(sw) => run_pre_stop_watcher("unix", move sw, rt.lc_sig, rt.stop_watch_task, config.pre_stop_ms),
                         .Err(_) => (),
                     }
                 }
-                let srv_ok = try {
-                    server.run_unix()?
-                    true
-                } catch {
-                    std.sys.IoError { kind, path, .. } => {
-                        report_startup_error("unix server io error ($kind, path='$path')")
-                        false
-                    },
-                    http.RouteConflict.Duplicate { method, path, .. } => {
-                        report_startup_error("duplicate route conflict: ${http.method_name(method)} $path")
-                        false
-                    },
-                    http.RouteConflict.DuplicateRouteId { id } => {
-                        report_startup_error("duplicate route id: $id")
-                        false
-                    },
-                    http.RouteConflict.InvalidPattern { path, reason, .. } => {
-                        report_startup_error("invalid route pattern '$path': $reason")
-                        false
-                    },
-                    _ => {
-                        report_startup_error("route conflict during startup")
-                        false
-                    },
+                let srv_ok = try { server.run_unix()?; true } catch {
+                    std.sys.IoError { kind, path, .. } => { report_startup_error("unix server io error ($kind, path='$path')"); false },
+                    rc_err => { report_route_conflict(rc_err); false },
                 }
-                std.sync.Shared.with(stop_watch) { f => f.store(true, .Release) }
+                std.sync.Shared.with(rt.stop_watch) { f => f.store(true, .Release) }
                 std.tasks.Task.join_ok(move sig_task)
                 std.sync.Channel.close_drain(move sig_ch) { move sw => close_signal_watcher(move sw) }
                 srv_ok
@@ -447,6 +499,10 @@ priv fn run_bound_unix(
             shutdown_start_ns = std.sys.Clock.now()
             lc.mark_shutting_down()
             lc.cancel_workers()
+            rt.realtime.wake_all_ws()
+            rt.realtime.detach_ws_sink()
+            std.sync.Channel.close(rt.ws_ch)
+            std.tasks.Task.join_ok(move ws_task)
             pool.close()
             std.tasks.Task.join_ok(move wt)
             std.sync.Channel.close_drain(move pool_ch) { move p => p.release() }
@@ -455,17 +511,7 @@ priv fn run_bound_unix(
         }
     }
 
-    match cleanup_unix_socket(sock_path, false) {
-        .Ok(()) => (),
-        .Err(msg) => std.Log.warn("vein.http.socket_cleanup_failed", [std.log.Field.Str("error", msg)]),
-    }
-
-    std.sync.Shared.release_atomic(move stop_watch_task)
-    std.sync.Shared.release_atomic(move stop_watch)
-    lc.detach_server()
-    lc_sig.release()
-    handle.release()
-    pool.release()
+    release_server_runtime(move rt, lc, move handle, move pool)
     RunOutcome { ok: ok && run_done_ok, shutdown_start_ns: shutdown_start_ns }
 }
 
@@ -474,7 +520,7 @@ priv fn serve_tcp_core(
     lc: LifecycleHandle,
     on_ready: (http.ServerHandle) -> (),
     on_shutdown: () -> (),
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     // Stage 0: open signal watcher BEFORE WorkerPool/PoolTasks threads spawn (Linux sigprocmask invariant).
     let sig = match try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) {
         .Ok(s) => s,
@@ -524,7 +570,7 @@ priv fn serve_unix_core(
     lc: LifecycleHandle,
     on_ready: (http.ServerHandle) -> (),
     on_shutdown: () -> (),
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     // Stage 0: open signal watcher BEFORE WorkerPool/PoolTasks threads spawn (Linux sigprocmask invariant).
     let sig = match try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) {
         .Ok(s) => s,
@@ -569,20 +615,13 @@ priv fn serve_unix_core(
         },
         .Ok((server, handle)) => {
             let outcome = run_bound_unix(move server, move handle, move pool, move sig, compiled, config, lc, sock_path, on_ready)
+            match cleanup_unix_socket(sock_path, false) {
+                .Ok(()) => (),
+                .Err(msg) => std.Log.warn("vein.http.socket_cleanup_failed", [std.log.Field.Str("error", msg)]),
+            }
             finish_shutdown("unix", outcome, on_shutdown)
         },
     }
-}
-
-/// Serves `Dispatcher` over TCP with explicit `on_ready` and ordered `on_shutdown` flush hooks.
-pub fn serve_tcp_with_hooks(
-    config: ServeConfig,
-    on_ready: (http.ServerHandle) -> (),
-    on_shutdown: () -> (),
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    let lc = LifecycleHandle.new()
-    defer lc.release()
-    serve_tcp_core(config, lc, on_ready, on_shutdown)
 }
 
 /// Serves `Dispatcher` over TCP wired to a caller-created `LifecycleHandle` so `provide { ServerLifecycle.Live(lc), MyDispatcher }`
@@ -592,20 +631,8 @@ pub fn serve_tcp_with_lifecycle(
     lc: LifecycleHandle,
     on_ready: (http.ServerHandle) -> (),
     on_shutdown: () -> (),
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     serve_tcp_core(config, lc, on_ready, on_shutdown)
-}
-
-/// Serves `Dispatcher` over a Unix domain socket with explicit `on_ready` and ordered `on_shutdown` flush hooks.
-pub fn serve_unix_with_hooks(
-    sock_path: str,
-    config: ServeConfig,
-    on_ready: (http.ServerHandle) -> (),
-    on_shutdown: () -> (),
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
-    let lc = LifecycleHandle.new()
-    defer lc.release()
-    serve_unix_core(sock_path, config, lc, on_ready, on_shutdown)
 }
 
 /// Serves `Dispatcher` over a Unix domain socket wired to a caller-created `LifecycleHandle`.
@@ -615,6 +642,6 @@ pub fn serve_unix_with_lifecycle(
     lc: LifecycleHandle,
     on_ready: (http.ServerHandle) -> (),
     on_shutdown: () -> (),
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     serve_unix_core(sock_path, config, lc, on_ready, on_shutdown)
 }

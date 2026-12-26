@@ -16,6 +16,17 @@ pub fn expect_status(res: http.TestRes, want: u16) fails { Failure } {
     }
 }
 
+/// Asserts HTTP status and decodes the response body as `@derive(std.Json)` type `T`.
+pub fn expect_json<T: std.Json>(res: http.TestRes, want_status: u16) -> T fails { Failure } {
+    expect_status(res, want_status)?
+    let txt = try { res.body_text()? } catch {
+        std.Malformed { .. } => fail Failure { message: "response body is not valid UTF-8" },
+    }
+    try { std.json.decode<T>(txt)? } catch {
+        std.json.Bad { .. } => fail Failure { message: "response body failed JSON decode: '$txt'" },
+    }
+}
+
 pub fn expect_header(res: http.TestRes, name: str, want: str) fails { Failure } {
     match res.header(name) {
         .Some(v) => {
@@ -73,20 +84,6 @@ pub fn expect_private_cache(res: http.TestRes) fails { Failure } {
         },
         .None => fail_assert("missing Cache-Control header on QUERY response")?,
     }
-}
-
-/// Follows the `Location` URI on a `QUERY` response with a companion `GET` and asserts `200 OK`.
-pub fn expect_location_roundtrip(client: Client, query_res: http.TestRes) -> http.TestRes needs { http.Exchange } fails { Failure } {
-    let loc = match query_res.header("location") {
-        .Some(v) => v.to_owned(),
-        .None => {
-            fail_assert("missing Location header for round-trip")?
-            ""
-        },
-    }
-    let follow = client.get(loc)
-    expect_status(follow, 200u16)?
-    follow
 }
 
 pub fn expect_log(records: [log.OwnedRecord], needle: str) fails { Failure } {

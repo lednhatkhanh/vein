@@ -1,0 +1,402 @@
+namespace vein.test
+
+priv fn build_sse_req(method: http.Method, url: str, json_body: Option<str>, last_event_id: Option<str>, timeout_ms: u64) -> http.ClientRequest fails { http.InvalidHeader } {
+    let r = http.ClientRequest.new(method, url).with_header("Accept", "text/event-stream")?
+    let r2 = match json_body {
+        .Some(body) => r.with_header("Content-Type", "application/json")?.with_json_body(body),
+        .None => move r,
+    }
+    let r3 = match last_event_id {
+        .Some(lid) => r2.with_header("Last-Event-ID", lid)?,
+        .None => move r2,
+    }
+    r3.with_timeout(http.ClientTimeout {
+        connect_ms: timeout_ms,
+        headers_ms: timeout_ms,
+        total_ms: timeout_ms * 2u64,
+        idle_ms: timeout_ms,
+    })
+}
+
+/// Opens a loopback TCP SSE `GET` stream backed by `http.HttpStream`.
+pub fn open_sse_tcp(
+    port: u16,
+    path: str,
+    last_event_id: Option<str> = .None,
+    timeout_ms: u64 = 2_000u64,
+) -> http.HttpStream needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    try {
+        let req = build_sse_req(.Get, "http://127.0.0.1:$port$path", .None, last_event_id, timeout_ms)?
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+        http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+    } catch {
+        http.InvalidHeader.EmptyName
+        | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. }
+        | http.InvalidHeader.EmptyBearerToken => fail Failure { message: "open_sse_tcp: invalid header" },
+        std.sys.IoError { kind, .. } => fail Failure { message: "open_sse_tcp: connect failed ($kind)" },
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => fail Failure { message: "open_sse_tcp: HTTP stream open failed" },
+    }
+}
+
+/// Opens a loopback TCP RFC 10008 `QUERY` SSE stream with a JSON body.
+pub fn open_sse_query_tcp(
+    port: u16,
+    path: str,
+    json_body: str,
+    last_event_id: Option<str> = .None,
+    timeout_ms: u64 = 2_000u64,
+) -> http.HttpStream needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    try {
+        let req = build_sse_req(.Query, "http://127.0.0.1:$port$path", .Some(json_body.clone()), last_event_id, timeout_ms)?
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+        http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+    } catch {
+        http.InvalidHeader.EmptyName
+        | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. }
+        | http.InvalidHeader.EmptyBearerToken => fail Failure { message: "open_sse_query_tcp: invalid header" },
+        std.sys.IoError { kind, .. } => fail Failure { message: "open_sse_query_tcp: connect failed ($kind)" },
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => fail Failure { message: "open_sse_query_tcp: HTTP stream open failed" },
+    }
+}
+
+/// Opens a `/tmp` Unix-domain SSE `GET` stream backed by `http.HttpStream`.
+pub fn open_sse_unix(
+    sock_path: str,
+    path: str,
+    last_event_id: Option<str> = .None,
+    timeout_ms: u64 = 2_000u64,
+) -> http.HttpStream needs { http.Tls, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    try {
+        let req = build_sse_req(.Get, "http://localhost$path", .None, last_event_id, timeout_ms)?
+        let fd = std.sys.Unix.connect(sock_path)?
+        http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+    } catch {
+        http.InvalidHeader.EmptyName
+        | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. }
+        | http.InvalidHeader.EmptyBearerToken => fail Failure { message: "open_sse_unix: invalid header" },
+        std.sys.IoError { kind, .. } => fail Failure { message: "open_sse_unix: connect failed ($kind)" },
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => fail Failure { message: "open_sse_unix: HTTP stream open failed" },
+    }
+}
+
+/// Opens a `/tmp` Unix-domain RFC 10008 `QUERY` SSE stream with a JSON body.
+pub fn open_sse_query_unix(
+    sock_path: str,
+    path: str,
+    json_body: str,
+    last_event_id: Option<str> = .None,
+    timeout_ms: u64 = 2_000u64,
+) -> http.HttpStream needs { http.Tls, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    try {
+        let req = build_sse_req(.Query, "http://localhost$path", .Some(json_body.clone()), last_event_id, timeout_ms)?
+        let fd = std.sys.Unix.connect(sock_path)?
+        http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+    } catch {
+        http.InvalidHeader.EmptyName
+        | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. }
+        | http.InvalidHeader.EmptyBearerToken => fail Failure { message: "open_sse_query_unix: invalid header" },
+        std.sys.IoError { kind, .. } => fail Failure { message: "open_sse_query_unix: connect failed ($kind)" },
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => fail Failure { message: "open_sse_query_unix: HTTP stream open failed" },
+    }
+}
+
+/// Pulls the next SSE event from an open `http.HttpStream`.
+pub fn next_sse_event(
+    mut stream: http.HttpStream,
+    mut parser: http.SseParser,
+) -> Option<http.SseEvent> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { http.ClientError } {
+    stream.next_sse(mut parser)?
+}
+
+/// Closes and zeroizes an open `http.HttpStream`.
+pub fn close_sse_stream(move stream: http.HttpStream) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    stream.close()
+}
+
+/// Pulls the next SSE event and asserts its `event` name and substring inside `data`.
+pub fn expect_sse_event(
+    mut stream: http.HttpStream,
+    mut parser: http.SseParser,
+    want_event: str,
+    data_contains: str,
+) -> http.SseEvent needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Failure } {
+    let ev_opt = try {
+        stream.next_sse(mut parser)?
+    } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+            fail Failure { message: "SSE read failed while waiting for '$want_event'" }
+        },
+    }
+    let ev = match ev_opt {
+        .Some(e) => e,
+        .None => fail Failure { message: "expected SSE event '$want_event', got EOF" },
+    }
+    if ev.event != want_event {
+        fail Failure { message: "SSE event name: expected '$want_event', got '${ev.event}'" }
+    }
+    if !data_contains.is_empty() && !ev.data.contains(data_contains) {
+        fail Failure { message: "SSE event data '${ev.data}' does not contain '$data_contains'" }
+    }
+    ev
+}
+
+priv fn ws_nonce_16() -> [u8; 16] needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(16u64)?
+    [
+        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+        raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+    ]
+}
+
+/// Connects a loopback TCP WebSocket client using `http.WsConn.from_socket`.
+pub fn connect_ws_tcp(
+    port: u16,
+    path: str,
+    origin: str,
+    protocol: Option<str> = .None,
+    timeout_ms: u64 = 2_000u64,
+    config: http.WsClientConfig = http.WsClientConfig {},
+) -> http.WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    try {
+        let nonce = ws_nonce_16()?
+        let client = http.WsClient.connect("127.0.0.1:$port", path, nonce, [("Origin", origin.clone())], protocol, config)?
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+        let sock = http.Socket.from_fd(move fd)?
+        let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+        http.WsConn.from_socket(move sock, move client, deadline)?
+    } catch {
+        std.os.Errno { .. } => fail Failure { message: "connect_ws_tcp: random nonce failed" },
+        std.sys.IoError { kind, .. } => fail Failure { message: "connect_ws_tcp: connect failed ($kind)" },
+        http.WsError.BadUrl { .. }
+        | http.WsError.BadHeader { .. }
+        | http.WsError.BadUpgrade { .. }
+        | http.WsError.BadAcceptKey
+        | http.WsError.HeaderTooLarge { .. }
+        | http.WsError.MaskedServerFrame
+        | http.WsError.FragmentedControl
+        | http.WsError.ControlTooLarge { .. }
+        | http.WsError.UnexpectedContinuation
+        | http.WsError.InterleavedDataFrame
+        | http.WsError.InvalidUtf8
+        | http.WsError.TooLarge { .. }
+        | http.WsError.MalformedFrame
+        | http.WsError.InvalidState => fail Failure { message: "connect_ws_tcp: invalid WS handshake" },
+        http.WsConnError.Protocol(_) | http.WsConnError.Transport(_) => fail Failure { message: "connect_ws_tcp: WS upgrade failed" },
+    }
+}
+
+/// Connects a `/tmp` Unix-domain WebSocket client using `http.WsConn.from_socket`.
+pub fn connect_ws_unix(
+    sock_path: str,
+    path: str,
+    origin: str,
+    protocol: Option<str> = .None,
+    timeout_ms: u64 = 2_000u64,
+    config: http.WsClientConfig = http.WsClientConfig {},
+) -> http.WsConn needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    try {
+        let nonce = ws_nonce_16()?
+        let client = http.WsClient.connect("localhost", path, nonce, [("Origin", origin.clone())], protocol, config)?
+        let fd = std.sys.Unix.connect(sock_path)?
+        let sock = http.Socket.from_fd(move fd)?
+        let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+        http.WsConn.from_socket(move sock, move client, deadline)?
+    } catch {
+        std.os.Errno { .. } => fail Failure { message: "connect_ws_unix: random nonce failed" },
+        std.sys.IoError { kind, .. } => fail Failure { message: "connect_ws_unix: connect failed ($kind)" },
+        http.WsError.BadUrl { .. }
+        | http.WsError.BadHeader { .. }
+        | http.WsError.BadUpgrade { .. }
+        | http.WsError.BadAcceptKey
+        | http.WsError.HeaderTooLarge { .. }
+        | http.WsError.MaskedServerFrame
+        | http.WsError.FragmentedControl
+        | http.WsError.ControlTooLarge { .. }
+        | http.WsError.UnexpectedContinuation
+        | http.WsError.InterleavedDataFrame
+        | http.WsError.InvalidUtf8
+        | http.WsError.TooLarge { .. }
+        | http.WsError.MalformedFrame
+        | http.WsError.InvalidState => fail Failure { message: "connect_ws_unix: invalid WS handshake" },
+        http.WsConnError.Protocol(_) | http.WsConnError.Transport(_) => fail Failure { message: "connect_ws_unix: WS upgrade failed" },
+    }
+}
+
+/// Waits for the next WebSocket event (skipping Ping/Pong/Opened) and asserts a matching `Text` message.
+pub fn expect_ws_text(
+    mut conn: http.WsConn,
+    want: str,
+    deadline_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    loop {
+        let ev_opt = try {
+            conn.next_event(deadline_ns)?
+        } catch {
+            http.WsConnError.Protocol(_) | http.WsConnError.Transport(_) => {
+                fail Failure { message: "WS read failed while expecting text '$want'" }
+            },
+        }
+        match ev_opt {
+            .None => fail Failure { message: "expected WS text '$want', got EOF" },
+            .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => continue,
+            .Some(.Message(.Text(got))) => {
+                if got != want {
+                    fail Failure { message: "WS text: expected '$want', got '$got'" }
+                }
+                return
+            },
+            .Some(.Message(.Binary(_))) => fail Failure { message: "expected WS text '$want', got binary message" },
+            .Some(.Closed(_)) => fail Failure { message: "expected WS text '$want', got Close frame" },
+        }
+    }
+}
+
+/// Waits for the next WebSocket event (skipping Ping/Pong/Opened) and asserts a matching `Binary` message.
+pub fn expect_ws_binary(
+    mut conn: http.WsConn,
+    want: [u8],
+    deadline_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    loop {
+        let ev_opt = try {
+            conn.next_event(deadline_ns)?
+        } catch {
+            http.WsConnError.Protocol(_) | http.WsConnError.Transport(_) => {
+                fail Failure { message: "WS read failed while expecting binary message" }
+            },
+        }
+        match ev_opt {
+            .None => fail Failure { message: "expected WS binary message, got EOF" },
+            .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => continue,
+            .Some(.Message(.Binary(got))) => {
+                if got.view_of() != want {
+                    fail Failure { message: "WS binary payload mismatch (got ${got.len()} bytes, expected ${want.len()} bytes)" }
+                }
+                return
+            },
+            .Some(.Message(.Text(txt))) => fail Failure { message: "expected WS binary message, got text '$txt'" },
+            .Some(.Closed(_)) => fail Failure { message: "expected WS binary message, got Close frame" },
+        }
+    }
+}
+
+/// Waits for a clean peer WebSocket Close frame matching `want_code`.
+pub fn expect_ws_closed(
+    mut conn: http.WsConn,
+    want_code: u16,
+    deadline_ns: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+    loop {
+        let ev_opt = try {
+            conn.next_event(deadline_ns)?
+        } catch {
+            http.WsConnError.Protocol(_) | http.WsConnError.Transport(_) => {
+                fail Failure { message: "WS read failed while expecting Close($want_code)" }
+            },
+        }
+        match ev_opt {
+            .None => fail Failure { message: "expected WS Close($want_code), got EOF" },
+            .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) | .Some(.Message(_)) => continue,
+            .Some(.Closed(.Clean(.Status { code, .. }))) => {
+                if code != want_code {
+                    fail Failure { message: "WS Close code: expected $want_code, got $code" }
+                }
+                return
+            },
+            .Some(.Closed(.Clean(.NoStatus))) => fail Failure { message: "expected WS Close($want_code), got NoStatus" },
+            .Some(.Closed(.Abnormal)) => fail Failure { message: "expected WS Close($want_code), got Abnormal close" },
+        }
+    }
+}
+
+/// Starts a live ephemeral loopback TCP server (`port: 0`), invokes `body(port)`,
+/// and deterministically shuts down and joins the server task.
+@inline
+pub fn with_live_tcp<R: ?Discard>(
+    config: vein.http.ServeConfig = vein.http.ServeConfig { port: 0u16, workers: 1u64, max_in_flight: 16u64, drain_ms: 300u64 },
+    body: u16 -> R,
+) -> (R, u8) needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let port_ch = std.sync.Channel.new<u16>(1u64)
+    let lc = vein.http.LifecycleHandle.new()
+    let lc_srv = lc.share()
+    let srv_cfg = vein.http.ServeConfig {
+        host: config.host,
+        port: 0u16,
+        workers: config.workers,
+        max_in_flight: config.max_in_flight,
+        retry_after_secs: config.retry_after_secs,
+        drain_ms: config.drain_ms,
+        pre_stop_ms: config.pre_stop_ms,
+        unlink_stale_socket: config.unlink_stale_socket,
+        max_ws_connections: config.max_ws_connections,
+        ws_handover_queue: config.ws_handover_queue,
+        options: config.options.clone(),
+    }
+    let (res, rc) = scope {
+        let srv = fork {
+            vein.http.serve_tcp_with_lifecycle(
+                srv_cfg,
+                lc_srv,
+                { handle => let _ = port_ch.try_send(handle.port()) },
+                { => () },
+            )
+        }
+        let port: u16 = match try port_ch.recv() {
+            .Ok(p) => p,
+            .Err(_) => 0u16,
+        }
+        let out = body(port)
+        lc.request_shutdown()
+        let exit_code = std.tasks.Task.join_ok(move srv)
+        (out, exit_code)
+    }
+    std.sync.Channel.close_drain(move port_ch) { move _ => () }
+    lc_srv.release()
+    lc.release()
+    (res, rc)
+}
+
+/// Starts a live Unix domain socket server under `/tmp`, invokes `body(sock_path)`,
+/// and deterministically shuts down, joins the server task, and removes the temp directory.
+@inline
+pub fn with_live_unix<R: ?Discard>(
+    config: vein.http.ServeConfig = vein.http.ServeConfig { workers: 1u64, max_in_flight: 16u64, drain_ms: 300u64 },
+    body: str -> R,
+) -> (R, u8) needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.new_in("/tmp", "vs")?
+    let sock_path = std.path.join(tmp.path(), "rt.sock")
+    let ready_ch = std.sync.Channel.new<bool>(1u64)
+    let lc = vein.http.LifecycleHandle.new()
+    let lc_srv = lc.share()
+    let (res, rc) = scope {
+        let srv = fork {
+            vein.http.serve_unix_with_lifecycle(
+                sock_path,
+                config,
+                lc_srv,
+                { _handle => let _ = ready_ch.try_send(true) },
+                { => () },
+            )
+        }
+        match try ready_ch.recv() {
+            .Ok(_) => (),
+            .Err(_) => (),
+        }
+        let out = body(sock_path.clone())
+        lc.request_shutdown()
+        let exit_code = std.tasks.Task.join_ok(move srv)
+        (out, exit_code)
+    }
+    std.sync.Channel.close_drain(move ready_ch) { move _ => () }
+    lc_srv.release()
+    lc.release()
+    match try tmp.close() {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+    (res, rc)
+}

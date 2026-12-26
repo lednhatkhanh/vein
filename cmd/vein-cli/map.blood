@@ -2,7 +2,7 @@ namespace vein.cli
 
 /// Pure `vein map` command decoding `vein.core.Registry` via `Registry.from_json`
 /// (single source of truth, zero duplicate cursor crawling).
-pub fn cmd_map_parsed(move reg_path: str, filter: str, proto: str, as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn cmd_map_parsed(move reg_path: str, filter: str, as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let content = match read_text_opt(reg_path) {
         .Some(s) => s,
         .None => {
@@ -36,17 +36,8 @@ pub fn cmd_map_parsed(move reg_path: str, filter: str, proto: str, as_json: bool
             continue
         }
         match op.http {
-            .Some(hb) => {
-                if !proto.is_empty() && !std.text.eq_ignore_ascii_case(proto, "http") {
-                    continue
-                }
-                lines.push("${hb.method} ${hb.path} (${hb.lane.as_str()}) -> ${op.name}")
-            },
-            .None => {
-                if proto.is_empty() {
-                    lines.push("op ${op.name}")
-                }
-            },
+            .Some(hb) => lines.push("${hb.method} ${hb.path} (${hb.lane.as_str()}) -> ${op.name}"),
+            .None => lines.push("op ${op.name}"),
         }
     }
 

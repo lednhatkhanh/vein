@@ -57,9 +57,10 @@ pub fn Harness.clear(h: Harness) {
     h.collector.clear()
 }
 
-/// Combined observability & lifecycle layer providing redacted `log.Ring` logging,
-/// deterministic `MemoryCollector`-backed `vein.trace.Tracer`, and configurable `ServerLifecycle`.
-pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer, vein.http.ServerLifecycle needs { std.sys.Clock } {
+/// Combined observability, lifecycle & default no-op `http.SseHub` layer providing redacted
+/// `log.Ring` logging, deterministic `MemoryCollector`-backed `vein.trace.Tracer`, and configurable `ServerLifecycle`.
+/// Mount `http.SseHub.MemoryWithKey(...)` after `Harness.Runtime(h)` to enable live SSE fan-out.
+pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer, vein.http.ServerLifecycle, http.SseHub needs { std.sys.Clock } {
     fn enabled(level: std.log.Level, target: str) -> bool {
         provide { std.Log.Null, log.Ring(h.ring), vein.log.Redactor(h.config.redact) } {
             std.Log.enabled(level, target)
@@ -115,6 +116,19 @@ pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer, vein.http.Ser
         }
         src
     }
+    fn is_active() -> bool { false }
+    fn subscribe(_conn: http.ConnId, _topic: str) -> bool { false }
+    fn unsubscribe(_conn: http.ConnId, _topic: str) {}
+    fn unsubscribe_all(_conn: http.ConnId) {}
+    fn publish(_topic: str, _frame: http.SseFrame) -> u64 { 0u64 }
+    fn push_to(_conn: http.ConnId, _frame: http.SseFrame) -> bool { false }
+    fn drain_pending() -> Vec<http.SseDelivery> { [] }
+    fn subscriber_count(_topic: str) -> u64 { 0u64 }
+    fn claim_reactor(_reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        wake.release()
+        true
+    }
+    fn release_reactor(_reactor_id: u64) {}
 }
 
 /// Socket-free application client bound to a `Harness`'s `TestExchange`.
@@ -123,33 +137,69 @@ pub struct App {
     priv client: Client
 }
 
-pub fn App.call(app: App, req: http.TestReq) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+pub fn App.call(app: App, req: http.TestReq) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     provide { TestExchange(app.config.server) } {
         app.client.call(req)
     }
 }
 
-pub fn App.get(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+pub fn App.get(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     provide { TestExchange(app.config.server) } {
         app.client.get(target)
     }
 }
 
-pub fn App.post_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+pub fn App.post_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     provide { TestExchange(app.config.server) } {
         app.client.post_json(target, body)
     }
 }
 
-pub fn App.query_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+pub fn App.post_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+    provide { TestExchange(app.config.server) } {
+        app.client.post_json_of<T>(target, payload)
+    }
+}
+
+pub fn App.put_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+    provide { TestExchange(app.config.server) } {
+        app.client.put_json(target, body)
+    }
+}
+
+pub fn App.put_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+    provide { TestExchange(app.config.server) } {
+        app.client.put_json_of<T>(target, payload)
+    }
+}
+
+pub fn App.patch_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+    provide { TestExchange(app.config.server) } {
+        app.client.patch_json(target, body)
+    }
+}
+
+pub fn App.patch_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+    provide { TestExchange(app.config.server) } {
+        app.client.patch_json_of<T>(target, payload)
+    }
+}
+
+pub fn App.delete(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+    provide { TestExchange(app.config.server) } {
+        app.client.delete(target)
+    }
+}
+
+pub fn App.query_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     provide { TestExchange(app.config.server) } {
         app.client.query_json(target, body)
     }
 }
 
-pub fn App.expect_location_roundtrip(app: App, query_res: http.TestRes) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } fails { Failure } {
+pub fn App.query_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     provide { TestExchange(app.config.server) } {
-        expect_location_roundtrip(app.client, query_res)?
+        app.client.query_json_of<T>(target, payload)
     }
 }
 
@@ -157,7 +207,7 @@ pub fn App.expect_location_roundtrip(app: App, query_res: http.TestRes) -> http.
 pub fn with_app<R: ?Discard>(
     h: Harness,
     body: App -> R fails E,
-) -> R needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } fails { http.RouteConflict, E } {
+) -> R needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } fails { http.RouteConflict, E } {
     let client = provide { TestExchange(h.config.server) } {
         Client.new()?
     }

@@ -112,10 +112,6 @@ priv fn child_context_for_span(ctx: vein.core.Context, span: otel.Span, parent_s
         baggage: ctx.baggage.clone(),
         deadline_ns: ctx.deadline_ns,
         cancelled: ctx.cancelled,
-        selection: ctx.selection.clone(),
-        max_depth: ctx.max_depth,
-        max_cost: ctx.max_cost,
-        loaders: ctx.loaders,
     }
 }
 
@@ -150,36 +146,8 @@ pub fn send_traced(
     move req: http.ClientRequest,
     allowlist: [str] = [],
 ) -> http.ClientResponse needs { http.Client, Tracer } fails { http.ClientError } {
-    let parent_sc = match ctx.trace {
-        .Some(sc) => from_log_span_context(sc, ctx.trace_state),
-        .None => otel.SpanContext.invalid(),
-    }
-    let method_s = http.method_name(req.method)
-    let span = Tracer.start_span(method_s, .Client, parent_sc)
-    span.set_str("vein.request_id", ctx.request_id)
-    span.set_str("http.request.method", method_s)
-    span.set_str("url.full", sanitize_url_credentials(req.url))
-
-    let child_ctx = child_context_for_span(ctx, span, parent_sc)
-    inject_http(child_ctx, mut req.headers, allowlist)
-
-    try {
-        let res = http.Client.execute(req)?
-        span.set_int("http.response.status_code", res.status.to_i64())
-        if res.status >= 400u16 {
-            let status_s = std.text.show(res.status)
-            span.set_str("error.type", status_s)
-            span.set_status(.Error, "http_$status_s")
-        }
-        Tracer.finish_span(move span)
-        res
-    } catch {
-        err => {
-            span.set_str("error.type", "client_error")
-            span.set_status(.Error, err.describe())
-            Tracer.finish_span(move span)
-            fail err
-        },
+    provide { ClientPropagator(ctx, allowlist.to_vec()) } {
+        http.Client.execute(req)?
     }
 }
 

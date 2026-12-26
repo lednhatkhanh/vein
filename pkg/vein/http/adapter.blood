@@ -9,20 +9,181 @@ pub struct RouteSpec {
     pub body_plan: http.BodyPlan = http.BodyPlan.Worker {}
     pub max_body: u64 = 1_048_576u64
     pub accepted_media_types: Vec<str> = ["application/json"]
+    pub produced_media_types: Vec<str> = ["application/json"]
     pub op_name: str = ""
     pub is_probe: bool = false
     pub compat_post_fallback: bool = false
     pub deprecation_at: Option<i64> = .None
     pub sunset: str = ""
-    pub handle_prefix: Option<str> = .None
+    pub trust_body_keyed_shared_cache: bool = false
+    pub sensitive: bool = false
+    pub sse: Option<SseOptions> = .None
+    pub ws: Option<WsOptions> = .None
 }
 
 /// Companion route ID offset for opt-in `compat_post_fallback` POST bindings.
 pub const FALLBACK_POST_OFFSET: u32 = 100_000u32
-/// Companion route ID offset for auto-registered `GET <handle_prefix>/{id}` routes.
-pub const HANDLE_GET_OFFSET: u32 = 200_000u32
 /// Companion route ID offset for auto-registered per-path `OPTIONS` discovery/preflight routes.
 pub const OPTIONS_OFFSET: u32 = 300_000u32
+/// Canonical route IDs for built-in liveness/readiness probe routes.
+pub const PROBE_HEALTH_ID: u32 = 90_001u32
+pub const PROBE_READY_ID: u32 = 90_002u32
+
+/// Classified route ID separating primary routes from opt-in `compat_post_fallback` `POST` routes.
+@derive(Copy, Eq, Show)
+pub enum RouteMatch {
+    Primary(u32)
+    PostFallback(u32)
+}
+
+pub fn classify_route_id(route_id: u32) -> RouteMatch {
+    if route_id >= FALLBACK_POST_OFFSET && route_id < OPTIONS_OFFSET {
+        .PostFallback(route_id - FALLBACK_POST_OFFSET)
+    } else {
+        .Primary(route_id)
+    }
+}
+
+/// Opt-in standard `/healthz` and `/readyz` inline probe routes.
+pub fn probe_routes(health_id: u32 = PROBE_HEALTH_ID, ready_id: u32 = PROBE_READY_ID) -> Vec<RouteSpec> {
+    [
+        RouteSpec { id: health_id, method: .Get, path: "/healthz", lane: .Inline, body_plan: .Discard, op_name: "health", is_probe: true },
+        RouteSpec { id: ready_id, method: .Get, path: "/readyz", lane: .Inline, body_plan: .Discard, op_name: "ready", is_probe: true },
+    ]
+}
+
+/// Opt-in standard `/healthz` and `/readyz` handler wired to `ServerLifecycle.is_ready()`.
+pub fn dispatch_probe(
+    route_id: u32,
+    health_id: u32 = PROBE_HEALTH_ID,
+    ready_id: u32 = PROBE_READY_ID,
+) -> Option<http.Response> needs { ServerLifecycle } {
+    if route_id == health_id {
+        return .Some(http.Response.json(200u16, "{\"status\":\"ok\"}"))
+    }
+    if route_id == ready_id {
+        return if ServerLifecycle.is_ready() {
+            .Some(http.Response.json(200u16, "{\"status\":\"ready\"}"))
+        } else {
+            .Some(http.Response.json(503u16, "{\"status\":\"draining\"}"))
+        }
+    }
+    .None
+}
+
+/// Parses an HTTP method name (uppercase ASCII) into `http.Method`.
+pub fn parse_http_method(raw: str) -> http.Method fails { vein.core.Error } {
+    match raw.trim().upper() {
+        "GET" => .Get,
+        "HEAD" => .Head,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "DELETE" => .Delete,
+        "PATCH" => .Patch,
+        "OPTIONS" => .Options,
+        "QUERY" => .Query,
+        other => fail vein.core.invalid_input("invalid_http_method", "unsupported HTTP method '$other'"),
+    }
+}
+
+/// Derives a `RouteSpec` directly from a `vein.core.OpDef` so `Registry` and
+/// `Dispatcher.routes()` share a single source of truth.
+pub fn RouteSpec.from_op(
+    id: u32,
+    op: vein.core.OpDef,
+    sse: Option<SseOptions> = .None,
+    ws: Option<WsOptions> = .None,
+) -> RouteSpec fails { vein.core.Error } {
+    let hb = match op.http {
+        .Some(b) => b,
+        .None => fail vein.core.invalid_input("missing_http_binding", "operation '${op.name}' has no HTTP binding"),
+    }
+    let method = parse_http_method(hb.method)?
+    let eff_sse: Option<SseOptions> = if op.kind == .Stream {
+        match sse {
+            .Some(s) => .Some(s),
+            .None => .Some(SseOptions {}),
+        }
+    } else {
+        sse
+    }
+    if op.kind == .BidiStream && ws.is_none() {
+        fail vein.core.invalid_input("missing_ws_options", "BidiStream operation '${op.name}' requires explicit WsOptions")
+    }
+    let is_bodyless = method == .Get || method == .Head || method == .Delete || method == .Options
+    let body_plan: http.BodyPlan = if ws.is_some() || (is_bodyless && op.input_type.is_none()) {
+        .Discard
+    } else if hb.lane == .Inline {
+        .Buffer { max_bytes: .Some(hb.max_body) }
+    } else {
+        .Worker { max_bytes: .Some(hb.max_body) }
+    }
+    RouteSpec {
+        id,
+        method,
+        path: hb.path.clone(),
+        lane: hb.lane,
+        body_plan,
+        max_body: hb.max_body,
+        accepted_media_types: hb.accepted_media_types.clone(),
+        produced_media_types: ["application/json"],
+        op_name: op.name.clone(),
+        is_probe: hb.is_probe,
+        compat_post_fallback: hb.compat_post_fallback,
+        deprecation_at: hb.deprecation_at,
+        sunset: hb.sunset.clone(),
+        sse: eff_sse,
+        ws: ws.clone(),
+    }
+}
+
+/// Verifies 1-to-1 parity between every HTTP-bound `OpDef` in `reg` and `routes`.
+pub fn verify_registry_routes(reg: vein.core.Registry, routes: [RouteSpec]) fails { vein.core.Error } {
+    let matched_indices: Vec<u64> = []
+    for i in 0..reg.ops.len() {
+        let op = reg.ops[i]
+        let hb = match op.http {
+            .Some(b) => b,
+            .None => continue,
+        }
+        let want_method = parse_http_method(hb.method)?
+        let found_idx: Option<u64> = .None
+        for j in 0..routes.len() {
+            let r = routes[j]
+            if r.method == want_method && r.path == hb.path {
+                found_idx = .Some(j)
+                break
+            }
+        }
+        let r_idx = match found_idx {
+            .Some(idx) => idx,
+            .None => fail vein.core.conflict("route_missing", "registry op '${op.name}' (${hb.method} ${hb.path}) is missing from Dispatcher.routes()"),
+        }
+        let r = routes[r_idx]
+        if r.lane != hb.lane {
+            fail vein.core.conflict("route_lane_mismatch", "route '${hb.method} ${hb.path}' lane mismatch between Registry and RouteSpec")
+        }
+        if r.compat_post_fallback != hb.compat_post_fallback {
+            fail vein.core.conflict("route_fallback_mismatch", "route '${hb.method} ${hb.path}' compat_post_fallback mismatch")
+        }
+        if r.is_probe != hb.is_probe {
+            fail vein.core.conflict("route_probe_mismatch", "route '${hb.method} ${hb.path}' is_probe mismatch")
+        }
+        if (op.kind == .Stream) != r.sse.is_some() {
+            fail vein.core.conflict("route_sse_mismatch", "route '${hb.method} ${hb.path}' SSE stream kind mismatch")
+        }
+        if (op.kind == .BidiStream) != r.ws.is_some() {
+            fail vein.core.conflict("route_ws_mismatch", "route '${hb.method} ${hb.path}' WebSocket kind mismatch")
+        }
+        matched_indices.push(r_idx)
+    }
+    for j in 0..routes.len() {
+        if !matched_indices.contains(j) {
+            let r = routes[j]
+            fail vein.core.conflict("extra_route", "Dispatcher route '${http.method_name(r.method)} ${r.path}' is missing from Registry")
+        }
+    }
+}
 
 pub struct ServerOptions {
     pub problem_policy: http.ProblemPolicy = .Redact
@@ -79,6 +240,35 @@ pub fn CompiledRoutes.compile(
             if routes[j].id == r.id {
                 fail http.RouteConflict.DuplicateRouteId { id: r.id }
             }
+        }
+        if r.sse.is_some() && r.ws.is_some() {
+            fail http.RouteConflict.InvalidPattern {
+                index: i,
+                path: r.path.clone(),
+                reason: "route cannot enable both sse and ws",
+            }
+        }
+        match r.ws {
+            .Some(ws_opts) => {
+                if r.method != .Get || r.lane != .Inline {
+                    fail http.RouteConflict.InvalidPattern {
+                        index: i,
+                        path: r.path.clone(),
+                        reason: "WebSocket route must use GET on Inline lane",
+                    }
+                }
+                for oi in 0..ws_opts.allowed_origins.len() {
+                    let orig = ws_opts.allowed_origins[oi].trim()
+                    if orig.is_empty() || orig == "*" {
+                        fail http.RouteConflict.InvalidPattern {
+                            index: i,
+                            path: r.path.clone(),
+                            reason: "WebSocket allowed_origins forbids empty or wildcard '*' entries",
+                        }
+                    }
+                }
+            },
+            .None => (),
         }
     }
 
@@ -163,43 +353,48 @@ pub fn CompiledRoutes.find_path(compiled: CompiledRoutes, path: str) -> Option<P
     .None
 }
 
-/// Application-implemented, shareable route dispatcher consumed by `AdapterExchange`,
+/// Application-implemented, shareable route dispatcher consumed by `AdapterExchangeCompiled`,
 /// `AdapterWorkerCompiled`, and `vein.test.TestExchange`.
 pub shareable service Dispatcher {
     fn routes() -> Vec<RouteSpec>
-    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error }
-    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request, _sse: SseRequest) -> SseStart fails { vein.core.Error } {
+        fail vein.core.not_found("sse_route", std.text.show(route_id))
+    }
+    fn on_ws_upgrade(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request, _info: WsUpgradeInfo) -> WsAccept fails { vein.core.Error } {
+        WsAccept {}
+    }
+    fn on_ws_open(_route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, _sender: WsSender) {}
+    fn on_ws_message(_route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, _msg: http.WsMessage, _sender: WsSender) {}
+    fn on_ws_close(_route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, _close: WsCloseSummary) {}
 }
 
-/// Registers every `RouteSpec` onto `http.RouterBuilder` with fail-fast `RouteConflict` checks.
+/// Registers every precompiled `RouteSpec` onto `http.RouterBuilder` with fail-fast `RouteConflict` checks.
 /// Validates route IDs `< FALLBACK_POST_OFFSET` and automatically registers:
 /// - Opt-in `POST` fallback route (identical `max_body` and `BodyPlan`) when `compat_post_fallback: true` on `.Query`.
-/// - Companion `GET <handle_prefix>/{id}` route when `handle_prefix` is set so advertised URIs never return `405`.
 /// - Per-path `OPTIONS` discovery/preflight route when not explicitly registered.
-pub fn register_routes(mut b: http.RouterBuilder, routes: [RouteSpec]) fails { http.RouteConflict } {
-    let compiled = CompiledRoutes.compile(routes.to_vec(), [], "")?
-    register_compiled_routes(mut b, compiled)?
-}
-
 pub fn register_compiled_routes(mut b: http.RouterBuilder, compiled: CompiledRoutes) fails { http.RouteConflict } {
     for i in 0..compiled.routes.len() {
         let r = compiled.routes[i]
-        let eff_plan: http.BodyPlan = match r.body_plan {
-            .Discard => .Discard,
-            .Buffer { .. } => .Buffer { max_bytes: .Some(r.max_body) },
-            .Spool { .. } => .Spool { max_bytes: r.max_body },
-            .Pipe => .Pipe,
-            .Worker { .. } => .Worker { max_bytes: .Some(r.max_body) },
+        let eff_plan: http.BodyPlan = if r.ws.is_some() {
+            .Discard
+        } else {
+            match r.body_plan {
+                .Discard => .Discard,
+                .Buffer { .. } => .Buffer { max_bytes: .Some(r.max_body) },
+                .Spool { .. } => .Spool { max_bytes: r.max_body },
+                .Pipe => .Pipe,
+                .Worker { .. } => .Worker { max_bytes: .Some(r.max_body) },
+            }
         }
         b.add_with_plan(r.method, r.path, r.id, eff_plan)?
         if r.compat_post_fallback && r.method == .Query {
             b.add_with_plan(.Post, r.path, r.id + FALLBACK_POST_OFFSET, eff_plan)?
-        }
-        match r.handle_prefix {
-            .Some(prefix) => {
-                b.add_with_plan(.Get, "$prefix/{id}", r.id + HANDLE_GET_OFFSET, .Worker { max_bytes: .Some(r.max_body) })?
-            },
-            .None => (),
         }
     }
     for i in 0..compiled.paths.len() {
@@ -214,9 +409,7 @@ pub fn find_route(routes: [RouteSpec], route_id: u32) -> Option<RouteSpec> {
     if route_id >= OPTIONS_OFFSET {
         return .None
     }
-    let base_id = if route_id >= HANDLE_GET_OFFSET {
-        route_id - HANDLE_GET_OFFSET
-    } else if route_id >= FALLBACK_POST_OFFSET {
+    let base_id = if route_id >= FALLBACK_POST_OFFSET {
         route_id - FALLBACK_POST_OFFSET
     } else {
         route_id
@@ -293,14 +486,18 @@ pub fn check_request_head(
     config: ServerOptions,
     compiled: CompiledRoutes,
 ) -> http.ExchangeHeadVerdict needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
-    let is_fallback_post = meta.route_id >= FALLBACK_POST_OFFSET && meta.route_id < HANDLE_GET_OFFSET
-    let should_validate = req.method() == .Query || is_fallback_post
+    let is_fallback_post = meta.route_id >= FALLBACK_POST_OFFSET && meta.route_id < OPTIONS_OFFSET
+    let is_body_write = req.method() == .Post || req.method() == .Put || req.method() == .Patch
+    let should_validate = req.method() == .Query || is_fallback_post || is_body_write
     if !should_validate {
         return .Proceed
     }
     match find_route(compiled.routes.view_of(), meta.route_id) {
         .Some(r) => {
             if is_fallback_post && !r.compat_post_fallback {
+                return .Proceed
+            }
+            if is_body_write && !is_fallback_post && (r.body_plan == .Discard || r.accepted_media_types.len() == 0u64) {
                 return .Proceed
             }
             match try validate_content_type(req.header("content-type"), r.accepted_media_types.view_of()) {
@@ -350,17 +547,100 @@ pub fn check_request_head(
     }
 }
 
-/// Shared execution envelope used by `AdapterExchange`, `AdapterWorkerCompiled`, and `vein.test.TestExchange`.
-/// Initializes `request_id` + W3C trace context, opens root `SpanKind.Server` span, invokes dispatch,
-/// handles per-path `OPTIONS` discovery/CORS preflight, maps `vein.core.Error` to RFC 9457 Problem Details,
-/// echoes `X-Request-Id` (and optional `traceparent`), applies CORS, and emits one correlated `vein.log.AccessRecord`.
+priv fn set_head_header_best_effort(move head: http.ResponseHead, name: str, value: str) -> http.ResponseHead {
+    let status = head.status
+    match try head.with_header(name, value) {
+        .Ok(h) => h,
+        .Err(_) => http.ResponseHead.new(status),
+    }
+}
+
+priv fn apply_cors_to_head(req: http.Request, move head: http.ResponseHead, config: ServerOptions) -> http.ResponseHead {
+    if config.cors_origins.len() == 0u64 {
+        return head
+    }
+    let req_orig = match req.header("origin") {
+        .Some(o) => o,
+        .None => return head,
+    }
+    let matched = for i in 0..config.cors_origins.len() {
+        if std.text.eq_ignore_ascii_case(config.cors_origins[i].trim(), req_orig.trim()) {
+            break true
+        }
+    } else {
+        false
+    }
+    if !matched {
+        return head
+    }
+    let h2 = set_head_header_best_effort(move head, "Access-Control-Allow-Origin", req_orig)
+    set_head_header_best_effort(move h2, "Vary", "Origin")
+}
+
+priv struct EarlyOutcomeMeta {
+    method_name: str
+    route_path: str
+    lane_name: str
+    error_code: str
+    bytes_in: u64
+    is_probe: bool
+    start_ns: u64
+}
+
+priv fn finish_early_outcome(
+    move raw_res: http.Response,
+    ctx: vein.core.Context,
+    req: http.Request,
+    config: ServerOptions,
+    compiled: CompiledRoutes,
+    move root_span: otel.Span,
+    info: EarlyOutcomeMeta,
+) -> http.Outcome needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
+    let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
+    let status = res.status
+    let bytes_out = res.body.len()
+    let end_ns = std.sys.Clock.now()
+    let duration_ms = if end_ns >= info.start_ns { (end_ns - info.start_ns) / 1_000_000u64 } else { 0u64 }
+    root_span.set_int("http.response.status_code", status.to_i64())
+    if status >= 500u16 {
+        root_span.set_str("error.type", info.error_code)
+        root_span.set_status(.Error, "http_5xx")
+    }
+    vein.trace.Tracer.finish_span(move root_span)
+    let principal_sub = match ctx.principal {
+        .Some(p) => p.subject.clone(),
+        .None => "",
+    }
+    vein.log.emit_access(ctx, vein.log.AccessRecord {
+        protocol: .Http,
+        method: info.method_name.clone(),
+        route: info.route_path.clone(),
+        status,
+        duration_ms,
+        lane: info.lane_name.clone(),
+        principal: principal_sub,
+        query_cache: "",
+        error_code: info.error_code.clone(),
+        bytes_in: info.bytes_in,
+        bytes_out,
+        is_probe: info.is_probe,
+    })
+    http.Outcome.Reply(move res)
+}
+
+/// Shared execution envelope used by `AdapterExchangeCompiled`, `AdapterWorkerCompiled`, and `vein.test.TestExchange`.
+/// Initializes `request_id` + W3C trace context, opens root `SpanKind.Server` span, invokes dispatch
+/// (HTTP, SSE `Outcome.Sse`, or inline WebSocket `Outcome.Upgrade`), handles per-path `OPTIONS`
+/// discovery/CORS preflight, maps `vein.core.Error` to RFC 9457 Problem Details, echoes
+/// `X-Request-Id` (and optional `traceparent`), applies CORS, and emits one correlated `vein.log.AccessRecord`.
 pub fn execute_request_compiled(
     meta: http.RequestMeta,
     mut req: http.Request,
     config: ServerOptions,
     compiled: CompiledRoutes,
     use_worker_lane: bool,
-) -> http.Outcome needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+    realtime: Option<RealtimeHandle>,
+) -> http.Outcome needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     let start_ns = std.sys.Clock.now()
     let rid = resolve_rid(req, config.propagation.request_id_policy)
 
@@ -395,6 +675,258 @@ pub fn execute_request_compiled(
     let root_span = vein.trace.start_server_span(mut ctx, "$method_name $route_path", parent)
     root_span.set_str("http.request.method", method_name)
     root_span.set_str("http.route", route_path)
+
+    // SSE stream route (`OpKind.Stream`, GET or RFC 10008 QUERY).
+    let is_fallback_post = meta.route_id >= FALLBACK_POST_OFFSET && meta.route_id < OPTIONS_OFFSET
+    if req.method() != .Options {
+        match route_opt {
+            .Some(r) => {
+                match r.sse {
+                    .Some(sse_opts) => {
+                        if req.method() == .Query || (is_fallback_post && r.compat_post_fallback) {
+                            match try validate_content_type(req.header("content-type"), r.accepted_media_types.view_of()) {
+                                .Ok(_) => (),
+                                .Err(e) => {
+                                    let code = e.code()
+                                    let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                                    return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: code, bytes_in, is_probe, start_ns })
+                                },
+                            }
+                        }
+                        match try negotiate_accept(req.header("accept"), ["text/event-stream"]) {
+                            .Ok(_) => (),
+                            .Err(e) => {
+                                let code = e.code()
+                                let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                                return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: code, bytes_in, is_probe, start_ns })
+                            },
+                        }
+                        let sse_req = SseRequest {
+                            conn_id: meta.conn_id,
+                            last_event_id: req.header("last-event-id"),
+                            options: sse_opts,
+                        }
+                        let start_res = try Dispatcher.dispatch_sse(meta.route_id, mut ctx, mut req, sse_req)
+                        let start: SseStart = match move start_res {
+                            .Ok(s) => s,
+                            .Err(e) => {
+                                let code = e.code()
+                                let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                                return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: code, bytes_in, is_probe, start_ns })
+                            },
+                        }
+                        if start.topics.len() > sse_opts.max_topics_per_stream {
+                            let e = vein.core.invalid_input("too_many_sse_topics", "stream requested more topics than max_topics_per_stream")
+                            let code = e.code()
+                            let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                            return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: code, bytes_in, is_probe, start_ns })
+                        }
+                        if start.topics.len() > 0u64 {
+                            if !http.SseHub.is_active() {
+                                let raw_res = status_problem_response(503u16, "sse_hub_inactive", "SSE hub is not configured", ctx, config.problem_type_base_uri)
+                                return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: "sse_hub_inactive", bytes_in, is_probe, start_ns })
+                            }
+                            for ti in 0..start.topics.len() {
+                                if !http.SseHub.subscribe(meta.conn_id, start.topics[ti]) {
+                                    http.SseHub.unsubscribe_all(meta.conn_id)
+                                    let raw_res = status_problem_response(503u16, "sse_capacity_exceeded", "SSE topic subscription capacity exceeded", ctx, config.problem_type_base_uri)
+                                    return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: "sse_capacity_exceeded", bytes_in, is_probe, start_ns })
+                                }
+                            }
+                        }
+                        // Push initial frames without holding any mutex.
+                        let pushed_count: u64 = 0u64
+                        for fi in 0..start.initial_frames.len() {
+                            if http.SseHub.push_to(meta.conn_id, start.initial_frames[fi].clone()) {
+                                pushed_count += 1u64
+                            }
+                        }
+                        let base_head = http.ResponseHead.sse()
+                        let head = http.ResponseHead { status: start.status, headers: base_head.headers }
+                        head = set_head_header_best_effort(move head, vein.trace.REQUEST_ID_HEADER, ctx.request_id)
+                        if config.propagation.expose_traceparent {
+                            match ctx.trace {
+                                .Some(sc) => head = set_head_header_best_effort(move head, "traceparent", sc.to_traceparent()),
+                                .None => (),
+                            }
+                        }
+                        if is_fallback_post || r.deprecation_at.is_some() {
+                            let dep_ts = r.deprecation_at ?? 0i64
+                            head = set_head_header_best_effort(move head, "Deprecation", "@$dep_ts")
+                            if !r.sunset.is_empty() {
+                                head = set_head_header_best_effort(move head, "Sunset", r.sunset)
+                            }
+                        }
+                        head = apply_cors_to_head(req, move head, config)
+                        for hi in 0..start.headers.len() {
+                            let (hn, hv) = start.headers[hi]
+                            head = set_head_header_best_effort(move head, hn, hv)
+                        }
+                        match realtime {
+                            .Some(rt) => rt.register_sse(TrackedSseStream {
+                                conn_id: meta.conn_id,
+                                ctx: ctx.clone(),
+                                method: method_name.clone(),
+                                route: route_path.clone(),
+                                lane: lane_name.clone(),
+                                start_ns,
+                                frames_sent: pushed_count,
+                            }),
+                            .None => (),
+                        }
+                        let end_ns = std.sys.Clock.now()
+                        let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+                        root_span.set_int("http.response.status_code", start.status.to_i64())
+                        root_span.set_str("vein.stream.kind", "sse")
+                        vein.trace.Tracer.finish_span(move root_span)
+                        let principal_sub = match ctx.principal {
+                            .Some(p) => p.subject.clone(),
+                            .None => "",
+                        }
+                        vein.log.emit_access(ctx, vein.log.AccessRecord {
+                            protocol: .Http,
+                            method: method_name,
+                            route: route_path,
+                            status: start.status,
+                            duration_ms,
+                            lane: lane_name,
+                            principal: principal_sub,
+                            query_cache: "",
+                            error_code: "",
+                            bytes_in,
+                            bytes_out: 0u64,
+                            is_probe,
+                        })
+                        let http_sse_cfg = start.config ?? sse_opts.to_http_config()
+                        return http.Outcome.Sse {
+                            head,
+                            config: http_sse_cfg,
+                            flight: http.FlightId.new(meta.request_id),
+                        }
+                    },
+                    .None => (),
+                }
+
+                // WebSocket inline upgrade route (`OpKind.BidiStream`, RFC 6455).
+                match r.ws {
+                    .Some(ws_opts) => {
+                        if use_worker_lane {
+                            let raw_res = status_problem_response(501u16, "ws_worker_lane_unsupported", "WebSocket upgrades are inline-only", ctx, config.problem_type_base_uri)
+                            return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: "ws_worker_lane_unsupported", bytes_in, is_probe, start_ns })
+                        }
+                        let (accept_key, up_info) = match validate_ws_upgrade(req, meta.conn_id, ws_opts) {
+                            .Accepted { accept_key, info } => (accept_key, info),
+                            .UpgradeRequired => {
+                                let raw_res = status_problem_response(426u16, "ws_version_unsupported", "Sec-WebSocket-Version must be 13", ctx, config.problem_type_base_uri)
+                                    .with_header("Sec-WebSocket-Version", "13")
+                                return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: "ws_version_unsupported", bytes_in, is_probe, start_ns })
+                            },
+                            .Rejected(e) => {
+                                let code = e.code()
+                                let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                                return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: code, bytes_in, is_probe, start_ns })
+                            },
+                        }
+                        let negotiated_sub = up_info.selected_subprotocol.clone()
+                        let accept_res = try Dispatcher.on_ws_upgrade(meta.route_id, mut ctx, mut req, up_info)
+                        let accept = match accept_res {
+                            .Ok(a) => a,
+                            .Err(e) => {
+                                let code = e.code()
+                                let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate)
+                                return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: code, bytes_in, is_probe, start_ns })
+                            },
+                        }
+                        let final_sub: Option<str> = match accept.subprotocol {
+                            .Some(s) => .Some(s),
+                            .None => negotiated_sub,
+                        }
+                        let ws_active = match realtime {
+                            .Some(rt) => rt.has_ws_sink(),
+                            .None => false,
+                        }
+                        if !ws_active {
+                            let raw_res = status_problem_response(503u16, "ws_unavailable", "WebSocket supervisor is not active", ctx, config.problem_type_base_uri)
+                                .with_header("Retry-After", "5")
+                            return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: "ws_unavailable", bytes_in, is_probe, start_ns })
+                        }
+                        let pending = PendingWsUpgrade {
+                            route_id: meta.route_id,
+                            ctx: ctx.clone(),
+                            session: WsSessionInfo {
+                                conn_id: meta.conn_id,
+                                route_path: route_path.clone(),
+                                subprotocol: final_sub.clone(),
+                                session_tag: accept.session_tag,
+                            },
+                            options: ws_opts,
+                            start_ns,
+                        }
+                        let flight_opt: Option<u64> = match realtime {
+                            .Some(rt) => rt.reserve_ws_upgrade(move pending),
+                            .None => .None,
+                        }
+                        let flight_id = match flight_opt {
+                            .Some(fid) => fid,
+                            .None => {
+                                let raw_res = status_problem_response(503u16, "ws_capacity_exceeded", "maximum concurrent WebSocket connections reached", ctx, config.problem_type_base_uri)
+                                    .with_header("Retry-After", "5")
+                                return finish_early_outcome(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta { method_name, route_path, lane_name, error_code: "ws_capacity_exceeded", bytes_in, is_probe, start_ns })
+                            },
+                        }
+                        let head = http.ResponseHead.new(101u16)
+                        head = set_head_header_best_effort(move head, "Upgrade", "websocket")
+                        head = set_head_header_best_effort(move head, "Connection", "Upgrade")
+                        head = set_head_header_best_effort(move head, "Sec-WebSocket-Accept", accept_key)
+                        match final_sub {
+                            .Some(sp) => head = set_head_header_best_effort(move head, "Sec-WebSocket-Protocol", sp),
+                            .None => (),
+                        }
+                        head = set_head_header_best_effort(move head, vein.trace.REQUEST_ID_HEADER, ctx.request_id)
+                        if config.propagation.expose_traceparent {
+                            match ctx.trace {
+                                .Some(sc) => head = set_head_header_best_effort(move head, "traceparent", sc.to_traceparent()),
+                                .None => (),
+                            }
+                        }
+                        for hi in 0..accept.extra_headers.len() {
+                            let (hn, hv) = accept.extra_headers[hi]
+                            head = set_head_header_best_effort(move head, hn, hv)
+                        }
+                        let end_ns = std.sys.Clock.now()
+                        let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+                        root_span.set_int("http.response.status_code", 101i64)
+                        root_span.set_str("vein.stream.kind", "websocket")
+                        vein.trace.Tracer.finish_span(move root_span)
+                        let principal_sub = match ctx.principal {
+                            .Some(p) => p.subject.clone(),
+                            .None => "",
+                        }
+                        vein.log.emit_access(ctx, vein.log.AccessRecord {
+                            protocol: .Http,
+                            method: method_name,
+                            route: route_path,
+                            status: 101u16,
+                            duration_ms,
+                            lane: "inline",
+                            principal: principal_sub,
+                            query_cache: "",
+                            error_code: "",
+                            bytes_in,
+                            bytes_out: 0u64,
+                            is_probe,
+                        })
+                        return http.Outcome.Upgrade {
+                            head,
+                            flight: http.FlightId.new(flight_id),
+                        }
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
 
     let error_code: str = ""
     let res: http.Response = if req.method() == .Options {
@@ -454,14 +986,14 @@ pub fn execute_request_compiled(
     }
     vein.log.emit_access(ctx, vein.log.AccessRecord {
         protocol: .Http,
-        method: method_name,
-        route: route_path,
+        method: method_name.clone(),
+        route: route_path.clone(),
         status,
         duration_ms,
-        lane: lane_name,
+        lane: lane_name.clone(),
         principal: principal_sub,
         query_cache: "",
-        error_code,
+        error_code: error_code.clone(),
         bytes_in,
         bytes_out,
         is_probe,
@@ -470,29 +1002,15 @@ pub fn execute_request_compiled(
     http.Outcome.Reply(move res3)
 }
 
-/// Compatibility helper accepting raw `routes: [RouteSpec]`.
-pub fn execute_request(
-    meta: http.RequestMeta,
-    mut req: http.Request,
-    config: ServerOptions,
-    routes: [RouteSpec],
-    use_worker_lane: bool,
-) -> http.Outcome needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
-    let compiled = match try CompiledRoutes.compile(routes.to_vec(), config.cors_origins, config.cors_allow_headers) {
-        .Ok(c) => c,
-        .Err(_) => {
-            let rid = resolve_rid(req, config.propagation.request_id_policy)
-            let ctx = vein.core.Context.new(rid, .Http)
-            return http.Outcome.Reply(error_to_response(vein.core.internal(rid), config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate))
-        },
-    }
-    execute_request_compiled(meta, mut req, config, compiled, use_worker_lane)
-}
-
 /// Isolated `http.Exchange` adapter using precompiled `CompiledRoutes`:
 /// registers routes, enforces early `check_head` body/media checks with full telemetry,
-/// and serves `Inline` + `OPTIONS` routes on the reactor.
-pub layer AdapterExchangeCompiled(config: ServerOptions, compiled: CompiledRoutes): http.Exchange needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+/// serves `Inline` + `OPTIONS` + SSE + inline WebSocket upgrades on the reactor,
+/// and cleans up `SseHub` subscriptions + emits close telemetry in `on_close`.
+pub layer AdapterExchangeCompiled(
+    config: ServerOptions,
+    compiled: CompiledRoutes,
+    realtime: Option<RealtimeHandle>,
+): http.Exchange needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_compiled_routes(mut b, compiled)?
     }
@@ -500,7 +1018,7 @@ pub layer AdapterExchangeCompiled(config: ServerOptions, compiled: CompiledRoute
         check_request_head(meta, req, config, compiled)
     }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        execute_request_compiled(meta, mut req, config, compiled, false)
+        execute_request_compiled(meta, mut req, config, compiled, false, realtime)
     }
     fn on_send(_meta: http.RequestMeta, mut _head: http.ResponseHead) {}
     fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
@@ -509,42 +1027,50 @@ pub layer AdapterExchangeCompiled(config: ServerOptions, compiled: CompiledRoute
     fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, _chunk: [u8], _done: bool, mut _out: std.bytes.Bytes) -> http.PullStep {
         .Done
     }
-    fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
-        .Some(move detached)
+    fn on_upgrade(_meta: http.RequestMeta, flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        match realtime {
+            .None => .Some(move detached),
+            .Some(rt) => {
+                let pending = match rt.take_ws_upgrade(flight.raw()) {
+                    .Some(p) => p,
+                    .None => return .Some(move detached),
+                }
+                match rt.try_send_ws_handover(WsHandover { pending: move pending, detached: move detached }) {
+                    .Ok(()) => .None,
+                    .Err(handover) => {
+                        rt.release_ws_permit()
+                        let WsHandover { pending: _, detached: rejected_conn } = move handover
+                        .Some(move rejected_conn)
+                    },
+                }
+            },
+        }
     }
-    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        http.SseHub.unsubscribe_all(meta.conn_id)
+        match realtime {
+            .Some(rt) => {
+                match rt.take_sse(meta.conn_id) {
+                    .Some(tracked) => {
+                        let end_ns = std.sys.Clock.now()
+                        let duration_ms = if end_ns >= tracked.start_ns { (end_ns - tracked.start_ns) / 1_000_000u64 } else { 0u64 }
+                        emit_sse_close(tracked, reason, duration_ms)
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
 }
 
 /// Shareable `http.WorkerHandler` adapter using precompiled `CompiledRoutes`.
-pub layer AdapterWorkerCompiled(config: ServerOptions, compiled: CompiledRoutes): http.WorkerHandler needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+pub layer AdapterWorkerCompiled(
+    config: ServerOptions,
+    compiled: CompiledRoutes,
+    realtime: Option<RealtimeHandle>,
+): http.WorkerHandler needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        execute_request_compiled(meta, mut req, config, compiled, true)
+        execute_request_compiled(meta, mut req, config, compiled, true, realtime)
     }
-}
-
-/// Convenience `http.Exchange` adapter that compiles routes from `Dispatcher.routes()`.
-pub layer AdapterExchange(config: ServerOptions): http.Exchange needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        register_routes(mut b, Dispatcher.routes().view_of())?
-    }
-    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
-        match try CompiledRoutes.compile(Dispatcher.routes(), config.cors_origins, config.cors_allow_headers) {
-            .Ok(compiled) => check_request_head(meta, req, config, compiled),
-            .Err(_) => .Proceed,
-        }
-    }
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        execute_request(meta, mut req, config, Dispatcher.routes().view_of(), false)
-    }
-    fn on_send(_meta: http.RequestMeta, mut _head: http.ResponseHead) {}
-    fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
-        .Done
-    }
-    fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, _chunk: [u8], _done: bool, mut _out: std.bytes.Bytes) -> http.PullStep {
-        .Done
-    }
-    fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
-        .Some(move detached)
-    }
-    fn on_close(_meta: http.RequestMeta, _reason: http.StreamCloseReason) {}
 }

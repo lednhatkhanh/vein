@@ -1,0 +1,74 @@
+namespace vein.http
+
+/// Strict JSON body extractor: validates `Content-Type: application/json` (`400`/`415`),
+/// rejects empty bodies (`400`), and decodes `T` via `@derive(std.Json)` (`422` on malformed JSON).
+pub fn decode_json<T: std.Json>(req: http.Request) -> T fails { vein.core.Error } {
+    let _ = validate_content_type(req.header("content-type"), ["application/json"])?
+    let body = req.body_bytes()
+    if body.len() == 0u64 {
+        fail vein.core.invalid_input("empty_body", "JSON request body must not be empty")
+    }
+    try { std.json.decode_bytes<T>(body)? } catch {
+        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_json", "malformed JSON request body"),
+    }
+}
+
+/// Extracts a required path parameter by route index (`400` if missing or empty).
+pub fn path_str(req: http.Request, idx: u64, name: str = "param") -> str fails { vein.core.Error } {
+    match req.param(idx) {
+        .Some(v) if !v.is_empty() => v,
+        _ => fail vein.core.invalid_input("missing_path_param", "missing path parameter '$name'"),
+    }
+}
+
+/// Extracts a required unsigned integer path parameter by route index (`400` if missing or invalid).
+pub fn path_u64(req: http.Request, idx: u64, name: str = "param") -> u64 fails { vein.core.Error } {
+    let raw = path_str(req, idx, name)?
+    let parsed: Option<u64> = try std.num.parse_u64(raw)
+    match parsed {
+        .Some(n) => n,
+        .None => fail vein.core.invalid_input("invalid_path_param", "path parameter '$name' must be a non-negative integer"),
+    }
+}
+
+/// Extracts an optional query-string parameter decoded via `std.url.query_param`.
+pub fn query_str(req: http.Request, key: str) -> Option<str> fails { vein.core.Error } {
+    let qs = std.text.from_utf8_slice(req.query()) ?? ""
+    if qs.is_empty() {
+        return .None
+    }
+    try { .Some(std.url.query_param(qs, key)?) } catch {
+        NotFound { .. } => .None,
+        std.Malformed { .. } => fail vein.core.invalid_input("invalid_query_param", "malformed percent-encoding in query parameter '$key'"),
+    }
+}
+
+/// Extracts an optional unsigned integer query parameter (`400` if present but invalid).
+pub fn query_u64(req: http.Request, key: str) -> Option<u64> fails { vein.core.Error } {
+    match query_str(req, key)? {
+        .Some(raw) => {
+            let parsed: Option<u64> = try std.num.parse_u64(raw)
+            match parsed {
+                .Some(n) => .Some(n),
+                .None => fail vein.core.invalid_input("invalid_query_param", "query parameter '$key' must be a non-negative integer"),
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// Extracts an optional boolean query parameter (`true`/`false`/`1`/`0`; `400` otherwise).
+pub fn query_bool(req: http.Request, key: str) -> Option<bool> fails { vein.core.Error } {
+    match query_str(req, key)? {
+        .Some(raw) => {
+            if std.text.eq_ignore_ascii_case(raw, "true") || raw == "1" {
+                .Some(true)
+            } else if std.text.eq_ignore_ascii_case(raw, "false") || raw == "0" {
+                .Some(false)
+            } else {
+                fail vein.core.invalid_input("invalid_query_param", "query parameter '$key' must be true, false, 1, or 0")
+            }
+        },
+        .None => .None,
+    }
+}

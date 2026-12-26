@@ -1,0 +1,128 @@
+namespace realtime_chat
+
+pub const ROUTE_HEALTH: u32 = 1u32
+pub const ROUTE_READY: u32 = 2u32
+pub const ROUTE_POST_MESSAGE: u32 = 3u32
+pub const ROUTE_SSE_GET: u32 = 4u32
+pub const ROUTE_SSE_QUERY: u32 = 5u32
+pub const ROUTE_WS_CHAT: u32 = 6u32
+
+pub const CHAT_DEFAULT_ROOM: str = "general"
+
+pub fn chat_routes() -> Vec<vein.http.RouteSpec> {
+    [
+        vein.http.RouteSpec { id: ROUTE_HEALTH, method: .Get, path: "/healthz", lane: .Inline, body_plan: .Discard, is_probe: true },
+        vein.http.RouteSpec { id: ROUTE_READY, method: .Get, path: "/readyz", lane: .Inline, body_plan: .Discard, is_probe: true },
+        vein.http.RouteSpec { id: ROUTE_POST_MESSAGE, method: .Post, path: "/messages", lane: .Worker, body_plan: .Worker {} },
+        vein.http.RouteSpec {
+            id: ROUTE_SSE_GET,
+            method: .Get,
+            path: "/events/feed",
+            lane: .Inline,
+            body_plan: .Discard,
+            sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
+        },
+        vein.http.RouteSpec {
+            id: ROUTE_SSE_QUERY,
+            method: .Query,
+            path: "/events/feed",
+            lane: .Inline,
+            body_plan: .Buffer {},
+            accepted_media_types: ["application/json"],
+            sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
+        },
+        vein.http.RouteSpec {
+            id: ROUTE_WS_CHAT,
+            method: .Get,
+            path: "/ws/chat",
+            lane: .Inline,
+            body_plan: .Discard,
+            ws: .Some(vein.http.WsOptions {
+                allowed_origins: ["https://chat.example"],
+                subprotocols: ["vein.chat.v1"],
+                ping_interval_ms: 0u64,
+                idle_timeout_ms: 0u64,
+            }),
+        },
+    ]
+}
+
+priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseHub } {
+    let encoded = std.json.encode<ChatMessage>(msg)
+    let _ = vein.http.publish_sse(msg.room, vein.http.sse_frame("message", "", encoded))
+    let _ = hub.broadcast_text(msg.room, encoded)
+}
+
+pub layer ChatDispatcher(hub: vein.http.WsHub): vein.http.Dispatcher needs { vein.http.ServerLifecycle, http.SseHub } {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        chat_routes()
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            ROUTE_HEALTH => http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ok" }),
+            ROUTE_READY => {
+                if vein.http.ServerLifecycle.is_ready() {
+                    http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ready" })
+                } else {
+                    http.Response.json<HealthOutput>(503u16, HealthOutput { status: "draining" })
+                }
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            ROUTE_POST_MESSAGE => {
+                let input = vein.http.decode_json<PostMessageInput>(req)?
+                let v = vein.core.Violations.new()
+                v.require_non_empty("$.room", input.room)
+                v.require_non_empty("$.text", input.text)
+                v.finish("empty_message", "room and text must not be empty")?
+                let msg = ChatMessage { room: input.room.trim(), text: input.text }
+                fanout_message(hub, msg)
+                http.Response.json<ChatMessage>(201u16, msg)
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request, sse: vein.http.SseRequest) -> vein.http.SseStart fails { vein.core.Error } {
+        match route_id {
+            ROUTE_SSE_GET => {
+                let lid = sse.last_event_id ?? "0"
+                vein.http.SseStart {}
+                    .with_topic(CHAT_DEFAULT_ROOM)
+                    .with_frame(vein.http.sse_json_frame<ChatMessage>("welcome", lid, ChatMessage { room: CHAT_DEFAULT_ROOM, text: "connected" }))
+            },
+            ROUTE_SSE_QUERY => {
+                let filter = try { std.json.decode_bytes<FeedFilterInput>(req.body_bytes())? } catch {
+                    std.json.Bad { .. } => fail vein.core.unprocessable("invalid_filter", "expected JSON object with room"),
+                }
+                let room = if filter.room.trim().is_empty() { CHAT_DEFAULT_ROOM } else { filter.room.trim() }
+                vein.http.SseStart {}
+                    .with_topic(room)
+                    .with_frame(vein.http.sse_json_frame<ChatMessage>("welcome", "q0", ChatMessage { room, text: "subscribed" }))
+            },
+            _ => fail vein.core.not_found("sse_route", std.text.show(route_id)),
+        }
+    }
+    fn on_ws_upgrade(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request, info: vein.http.WsUpgradeInfo) -> vein.http.WsAccept fails { vein.core.Error } {
+        vein.http.WsAccept { subprotocol: info.selected_subprotocol.clone(), session_tag: CHAT_DEFAULT_ROOM }
+    }
+    fn on_ws_open(route_id: u32, _ctx: vein.core.Context, _info: vein.http.WsSessionInfo, sender: vein.http.WsSender) {
+        if route_id == ROUTE_WS_CHAT {
+            let _ = hub.join(CHAT_DEFAULT_ROOM, sender.share())
+        }
+    }
+    fn on_ws_message(route_id: u32, _ctx: vein.core.Context, _info: vein.http.WsSessionInfo, msg: http.WsMessage, _sender: vein.http.WsSender) {
+        if route_id != ROUTE_WS_CHAT {
+            return
+        }
+        match msg {
+            .Text(txt) => fanout_message(hub, ChatMessage { room: CHAT_DEFAULT_ROOM, text: txt.clone() }),
+            .Binary(_) => (),
+        }
+    }
+    fn on_ws_close(_route_id: u32, _ctx: vein.core.Context, info: vein.http.WsSessionInfo, _close: vein.http.WsCloseSummary) {
+        hub.leave_all(info.conn_id)
+    }
+}

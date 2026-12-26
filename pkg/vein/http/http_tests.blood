@@ -77,43 +77,44 @@ test "Problem Details respects Redact vs IncludeDetails policy and serializes Fi
     assert with_auth.headers.contains("WWW-Authenticate: Bearer realm=\"notes\"")
 }
 
-test "CodecRegistry and codec enforce no-sniff Content-Type and RFC 9110 Accept q=0" {
-    let reg = CodecRegistry { accepted: ["application/json"], produced: ["application/json", "text/plain"] }
-    let missing = try reg.validate_content_type(.None)
+test "codec enforces no-sniff Content-Type and RFC 9110 Accept q=0" {
+    let accepted: [str] = ["application/json"]
+    let produced: [str] = ["application/json", "text/plain"]
+    let missing = try validate_content_type(.None, accepted)
     assert missing.is_err()
     match missing {
         .Err(e) => assert error_status(e) == 400u16,
         .Ok(_) => assert false,
     }
-    let empty_ct = try reg.validate_content_type(.Some("   "))
+    let empty_ct = try validate_content_type(.Some("   "), accepted)
     assert empty_ct.is_err()
     match empty_ct {
         .Err(e) => assert error_status(e) == 400u16,
         .Ok(_) => assert false,
     }
-    let malformed = try reg.validate_content_type(.Some("json"))
+    let malformed = try validate_content_type(.Some("json"), accepted)
     assert malformed.is_err()
     match malformed {
         .Err(e) => assert error_status(e) == 400u16,
         .Ok(_) => assert false,
     }
-    let bad_mt = try reg.validate_content_type(.Some("text/plain"))
+    let bad_mt = try validate_content_type(.Some("text/plain"), accepted)
     assert bad_mt.is_err()
     match bad_mt {
         .Err(e) => assert error_status(e) == 415u16,
         .Ok(_) => assert false,
     }
-    assert reg.validate_content_type(.Some("Application/JSON; charset=utf-8"))? == "application/json"
+    assert validate_content_type(.Some("Application/JSON; charset=utf-8"), accepted)? == "application/json"
 
-    assert reg.negotiate_accept(.None)? == "application/json"
-    assert reg.negotiate_accept(.Some(""))? == "application/json"
-    assert reg.negotiate_accept(.Some("*/*"))? == "application/json"
-    assert reg.negotiate_accept(.Some("text/*"))? == "text/plain"
-    assert reg.negotiate_accept(.Some("application/json; q=0, text/plain;q=0.5"))? == "text/plain"
-    assert reg.negotiate_accept(.Some("application/json;q=0.0, text/plain;q=0.8"))? == "text/plain"
-    let acc_zero = try reg.negotiate_accept(.Some("application/json;q=0.000"))
+    assert negotiate_accept(.None, produced)? == "application/json"
+    assert negotiate_accept(.Some(""), produced)? == "application/json"
+    assert negotiate_accept(.Some("*/*"), produced)? == "application/json"
+    assert negotiate_accept(.Some("text/*"), produced)? == "text/plain"
+    assert negotiate_accept(.Some("application/json; q=0, text/plain;q=0.5"), produced)? == "text/plain"
+    assert negotiate_accept(.Some("application/json;q=0.0, text/plain;q=0.8"), produced)? == "text/plain"
+    let acc_zero = try negotiate_accept(.Some("application/json;q=0.000"), produced)
     assert acc_zero.is_err()
-    let acc_bad = try reg.negotiate_accept(.Some("application/xml"))
+    let acc_bad = try negotiate_accept(.Some("application/xml"), produced)
     assert acc_bad.is_err()
     match acc_bad {
         .Err(e) => assert error_status(e) == 406u16,
@@ -123,30 +124,30 @@ test "CodecRegistry and codec enforce no-sniff Content-Type and RFC 9110 Accept 
     assert empty_prod.is_err()
 }
 
-test "QUERY response defaults to private cache, Location/Content-Location, and POST fallback headers" {
-    let policy = QueryPolicy { compat_post_fallback: true, sunset: "Wed, 01 Dec 2027 00:00:00 GMT" }
+test "QUERY response defaults to private cache, Vary: Accept, and POST fallback headers" {
+    let route = RouteSpec { id: 1u32, method: .Query, path: "/search", compat_post_fallback: true, sunset: "Wed, 01 Dec 2027 00:00:00 GMT" }
     let res_obj = QueryResult { body: std.bytes.of_str("{\"ok\":true}"), etag: .Some("\"v1\"") }
-        .with_equivalent_uri("/queries/qh_eq")
-        .with_snapshot_uri("/queries/qh_snap")
-    let r_query = build_query_response(res_obj, policy, false)
+    let r_query = build_query_response(res_obj, route, false)
     assert r_query.status == 200u16
     assert r_query.headers.contains("Cache-Control: private")
-    assert r_query.headers.contains("Location: /queries/qh_eq")
-    assert r_query.headers.contains("Content-Location: /queries/qh_snap")
+    assert r_query.headers.contains("ETag: \"v1\"")
     assert !r_query.headers.contains("Deprecation")
 
-    let r_post = build_query_response(res_obj, policy, true)
+    let r_post = build_query_response(res_obj, route, true)
     assert r_post.headers.contains("Deprecation: @0")
     assert r_post.headers.contains("Sunset: Wed, 01 Dec 2027 00:00:00 GMT")
     assert !r_post.headers.contains("Vary: Accept")
 
-    let dated_policy = QueryPolicy {
+    let dated_route = RouteSpec {
+        id: 2u32,
+        method: .Query,
+        path: "/search",
         produced_media_types: ["application/json", "text/plain"],
         compat_post_fallback: true,
         deprecation_at: .Some(1_767_225_600i64),
         sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
     }
-    let r_dated = build_query_response(res_obj, dated_policy, true)
+    let r_dated = build_query_response(res_obj, dated_route, true)
     assert r_dated.headers.contains("Deprecation: @1767225600")
     assert r_dated.headers.contains("Vary: Accept")
 
@@ -156,59 +157,17 @@ test "QUERY response defaults to private cache, Location/Content-Location, and P
     assert normalize_accept_query_item("3d/obj")? == "\"3d/obj\""
     assert (try normalize_accept_query_item("application/json;q=0.5")).is_err()
 
-    let r_303 = build_query_response(QueryResult { body: std.bytes.of_str("ignored") }.with_equivalent_uri("/queries/qh_eq", true), policy, false)
-    assert r_303.status == 303u16
-    assert r_303.headers.contains("Location: /queries/qh_eq")
-
     let opt = build_discovery_response("GET, QUERY, OPTIONS", ["application/json"], false)
     assert opt.status == 204u16
     assert opt.headers.contains("Accept-Query: application/json")
     let head = build_discovery_response("GET, QUERY", ["application/json"], true)
     assert head.status == 200u16
 
-    let r_sens = build_query_response(QueryResult { body: std.bytes.of_str("{}"), sensitive: true }, policy, false)
+    let r_sens = build_query_response(QueryResult { body: std.bytes.of_str("{}"), sensitive: true }, route, false)
     assert r_sens.headers.contains("Cache-Control: no-store")
-    let pub_policy = QueryPolicy { trust_body_keyed_shared_cache: true }
-    let r_pub = build_query_response(QueryResult { body: std.bytes.of_str("{}") }, pub_policy, false)
+    let pub_route = RouteSpec { id: 3u32, method: .Query, path: "/pub", trust_body_keyed_shared_cache: true }
+    let r_pub = build_query_response(QueryResult { body: std.bytes.of_str("{}") }, pub_route, false)
     assert r_pub.headers.contains("Cache-Control: public, max-age=60")
-}
-
-test "QueryHandleStore.Memory enforces opaque storage, capacity cap, delete, and TTL expiry" {
-    let sip_key = std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
-    let st = std.sync.Shared.new_mutex<HandleMapState>(new_handle_map_state(sip_key, 1u64))
-    defer std.sync.Shared.release_mutex(move st)
-    let st_layer = st.share()
-    defer std.sync.Shared.release_mutex(move st_layer)
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, QueryHandleStore.Memory(st_layer) } {
-        let oid = generate_opaque_handle_id()?
-        assert oid.starts_with("qh_")
-        assert oid.len() == 35u64
-
-        let entry = StoredHandle {
-            kind: .Snapshot,
-            route_path: "/notes/search",
-            content_type: "application/json",
-            payload: std.bytes.of_str("{\"items\":[]}"),
-            etag: "\"e1\"",
-            expires_at_ns: 1_000_000_000u64,
-        }
-        let put_res = try QueryHandleStore.put("qh_1", entry.clone())
-        assert put_res.is_ok()
-        // Overwriting existing key succeeds even at capacity.
-        assert (try QueryHandleStore.put("qh_1", entry.clone())).is_ok()
-        // Distinct key fails 503 Unavailable while qh_1 is unexpired.
-        match try QueryHandleStore.put("qh_2", entry.clone()) {
-            .Err(e) => assert error_status(e) == 503u16,
-            .Ok(()) => assert false,
-        }
-        assert QueryHandleStore.get("qh_1").is_some()
-        std.sys.Clock.Test.advance(std.time.seconds(2i64))
-        // After expiry, stale entry is evicted and qh_2 succeeds.
-        assert QueryHandleStore.get("qh_1").is_none()
-        assert (try QueryHandleStore.put("qh_2", entry)).is_ok()
-        QueryHandleStore.delete("qh_2")
-        assert QueryHandleStore.get("qh_2").is_none()
-    }
 }
 
 test "QueryCache canonicalizes nested JSON, rejects invalid JSON, isolates keys, and propagates loader errors" {
@@ -288,81 +247,66 @@ test "CorsConfig explicitly enables QUERY when routes contain QUERY" {
     assert !cfg2.allow_methods.contains("QUERY")
 }
 
-test "OpenAPI 3.2 exporter groups shared paths without duplicate keys and emits full schemas" {
+test "RouteSpec.from_op and verify_registry_routes eliminate Registry drift" {
     let reg = vein.core.Registry.new("notes-api", "0.1.0")
-    reg.add_type(vein.core.TypeDef {
-        name: "NoteKind",
-        kind: .Enum { values: ["MEMO", "TASK"] },
-    })
-    reg.add_type(vein.core.TypeDef {
-        name: "SearchInput",
-        kind: .InputObject { fields: [vein.core.FieldDef { name: "q", kind: vein.core.scalar_ref(.Str, true) }] },
-    })
-    reg.add_type(vein.core.TypeDef {
-        name: "SearchOutput",
-        kind: .OutputObject {
-            fields: [
-                vein.core.FieldDef { name: "total", kind: vein.core.scalar_ref(.Int32, true) },
-                vein.core.FieldDef { name: "note", kind: vein.core.scalar_ref(.Str, false) },
-                vein.core.FieldDef { name: "kinds", kind: vein.core.list_ref(vein.core.named_ref("NoteKind", true), vein.core.ListNullability {}) },
-            ],
-        },
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "list_notes",
+    reg.add_type(vein.core.TypeDef.input("SearchInput", [vein.core.FieldDef.str("q")]))
+    reg.add_type(vein.core.TypeDef.output("SearchOutput", [vein.core.FieldDef.id("id")]))
+    let op_list = vein.core.OpDef {
+        name: "list",
         kind: .Query,
         output_type: "SearchOutput",
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes" }),
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "create_note",
-        kind: .Mutation,
-        deprecated: .Some("use v2"),
-        input_type: .Some("SearchInput"),
-        output_type: "SearchOutput",
-        http: .Some(vein.core.HttpBinding { method: "POST", path: "/notes" }),
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "search_notes",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes", lane: .Inline }),
+    }
+    let op_search = vein.core.OpDef {
+        name: "search",
         kind: .Query,
         input_type: .Some("SearchInput"),
         output_type: "SearchOutput",
         http: .Some(vein.core.HttpBinding {
             method: "QUERY",
             path: "/notes/search",
+            lane: .Worker,
             compat_post_fallback: true,
-            supports_equivalent_uri: true,
-            supports_snapshot_uri: true,
-            sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
         }),
-    })
-    let s32 = openapi(reg)
-    assert check_openapi(reg, s32)
-    assert s32.ends_with("\n")
-    assert s32.contains("\"openapi\": \"3.2.0\"")
-    assert s32.contains("\"query\":")
-    assert s32.contains("\"Accept-Query\"")
-    assert s32.contains("\"Location\"")
-    assert s32.contains("\"Content-Location\"")
-    assert s32.contains("\"post\":")
-    assert s32.contains("\"deprecated\": true")
-    assert s32.contains("\"MEMO\"")
-    assert s32.contains("\"TASK\"")
-    assert s32.contains("\"total\":")
+    }
+    reg.add_op(op_list.clone())
+    reg.add_op(op_search.clone())
+    reg.validate()?
 
-    // Verify shared path "/notes" is emitted exactly once with both get and post.
-    let first = s32.find("\"/notes\":")?
-    let second = try s32.find_from("\"/notes\":", first + 1u64)
-    assert second.is_err()
-    let cur = std.json.Cursor.new(std.bytes.of_str(s32).view_of())
-    let notes_path = cur.field("paths")?.field("/notes")?
-    assert notes_path.field("get")?.field("operationId")?.as_str()? == "list_notes"
-    assert notes_path.field("post")?.field("operationId")?.as_str()? == "create_note"
-}
+    let r1 = RouteSpec.from_op(1u32, op_list)?
+    let r2 = RouteSpec.from_op(2u32, op_search)?
+    assert r1.body_plan == .Discard
+    assert r2.compat_post_fallback
+    let routes: Vec<RouteSpec> = [r1.clone(), r2.clone()]
+    verify_registry_routes(reg, routes.view_of())?
 
-test "percent_encode_query_component encodes reserved chars per RFC 3986" {
-    assert percent_encode_query_component("plain-1.2_~") == "plain-1.2_~"
-    assert percent_encode_query_component("a b&admin=1/c?d#e") == "a%20b%26admin%3D1%2Fc%3Fd%23e"
+    // Drift detection catches lane mismatch and missing/extra routes.
+    let wrong_lane: Vec<RouteSpec> = [
+        RouteSpec { id: 1u32, method: .Get, path: "/notes", lane: .Worker },
+        r2.clone(),
+    ]
+    match try verify_registry_routes(reg, wrong_lane.view_of()) {
+        .Err(e) => assert e.code() == "route_lane_mismatch",
+        .Ok(()) => assert false,
+    }
+    match try verify_registry_routes(reg, [r1.clone()]) {
+        .Err(e) => assert e.code() == "route_missing",
+        .Ok(()) => assert false,
+    }
+    let extra: Vec<RouteSpec> = [r1, r2, RouteSpec { id: 3u32, method: .Get, path: "/extra" }]
+    match try verify_registry_routes(reg, extra.view_of()) {
+        .Err(e) => assert e.code() == "extra_route",
+        .Ok(()) => assert false,
+    }
+
+    // BidiStream requires explicit WsOptions.
+    let ws_op = vein.core.OpDef {
+        name: "ws",
+        kind: .BidiStream,
+        output_type: "SearchOutput",
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
+    }
+    assert (try RouteSpec.from_op(9u32, ws_op)).is_err()
 }
 
 test "CompiledRoutes rejects reserved route IDs and computes exact per-path Allow headers" {
@@ -416,7 +360,11 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
     let shutdown_hook_flag = shutdown_called.share()
     defer std.sync.Shared.release_atomic(move shutdown_hook_flag)
 
-    // 1. TCP ephemeral port + serve_tcp_with_hooks + programmatic shutdown + on_shutdown hook.
+    // 1. TCP ephemeral port + serve_tcp_with_lifecycle + programmatic shutdown + on_shutdown hook.
+    let lc_tcp = LifecycleHandle.new()
+    defer lc_tcp.release()
+    let lc_tcp_srv = lc_tcp.share()
+    defer lc_tcp_srv.release()
     let cfg = ServeConfig { port: 0u16, workers: 1u64, max_in_flight: 8u64, drain_ms: 100u64, pre_stop_ms: 0u64 }
     let rc_tcp = provide {
         std.sys.Clock.Live,
@@ -427,10 +375,12 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
         std.tasks.PoolTasks,
         std.Log.Null,
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.None,
         AdapterTestDispatcher,
     } {
-        serve_tcp_with_hooks(
+        serve_tcp_with_lifecycle(
             cfg,
+            lc_tcp_srv,
             { h => h.shutdown() },
             { => std.sync.Shared.with(shutdown_hook_flag) { f => f.store(true, .Release) } },
         )
@@ -439,6 +389,16 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
     assert std.sync.Shared.with(shutdown_called) { f => f.load(.Acquire) }
 
     // 1b. Deterministic SIGTERM delivery via std.sys.Signals.Test + BoundServer.run_on_signals (zero sleep).
+    let sig_compiled = CompiledRoutes.compile(
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Query, path: "/search", lane: .Inline, body_plan: .Buffer {} },
+        ],
+        [],
+        "",
+    )?
+    let sig_rt: Option<RealtimeHandle> = .None
+    defer RealtimeHandle.release_opt(move sig_rt)
     provide {
         std.sys.Clock.Live,
         std.sys.Net.Live,
@@ -447,7 +407,7 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
         std.Log.Null,
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
         AdapterTestDispatcher,
-        AdapterExchange(ServerOptions {}),
+        AdapterExchangeCompiled(ServerOptions {}, sig_compiled, sig_rt),
         http.Ticker.None,
         http.PipeLane.None,
         http.SseHub.None,
@@ -477,6 +437,10 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
         defer std.sync.Shared.release_atomic(move unix_shutdown_called)
         let unix_hook_flag = unix_shutdown_called.share()
         defer std.sync.Shared.release_atomic(move unix_hook_flag)
+        let lc_unix = LifecycleHandle.new()
+        defer lc_unix.release()
+        let lc_unix_srv = lc_unix.share()
+        defer lc_unix_srv.release()
 
         let rc_unix = provide {
             std.sys.Stdio.Capture,
@@ -484,11 +448,13 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
             std.tasks.PoolTasks,
             std.Log.Null,
             vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+            http.SseHub.None,
             AdapterTestDispatcher,
         } {
-            serve_unix_with_hooks(
+            serve_unix_with_lifecycle(
                 sock_path,
                 cfg,
+                lc_unix_srv,
                 { h => h.shutdown() },
                 { => std.sync.Shared.with(unix_hook_flag) { f => f.store(true, .Release) } },
             )
@@ -524,45 +490,31 @@ priv layer AdapterTestDispatcher: Dispatcher {
     }
 }
 
-test "AdapterExchange enforces check_head, RouteConflict, CORS preflight, AlwaysGenerate, and ETag preconditions" {
+test "AdapterExchangeCompiled enforces check_head, RouteConflict, CORS preflight, AlwaysGenerate, and If-None-Match" {
     let dup_routes: Vec<RouteSpec> = [
         RouteSpec { id: 1u32, method: .Get, path: "/dup" },
         RouteSpec { id: 2u32, method: .Get, path: "/dup" },
     ]
+    let dup_compiled = CompiledRoutes.compile(dup_routes, [], "")?
     let rb = http.RouterBuilder.new()
-    register_routes(mut rb, dup_routes.view_of())?
+    register_compiled_routes(mut rb, dup_compiled)?
     assert (try rb.compile()).is_err()
 
     let base_routes: Vec<RouteSpec> = [
-        RouteSpec { id: 7u32, method: .Query, path: "/q", compat_post_fallback: true, handle_prefix: .Some("/qh") },
+        RouteSpec { id: 7u32, method: .Query, path: "/q", compat_post_fallback: true },
     ]
     assert find_route(base_routes.view_of(), 7u32 + FALLBACK_POST_OFFSET).is_some()
-    assert find_route(base_routes.view_of(), 7u32 + HANDLE_GET_OFFSET).is_some()
 
-    // Direct check_query_conditions test with real parsed http.Request.
-    let raw_match = http.TestReq.get("/ping").header("If-None-Match", "\"v1\"").to_http1_bytes()?
-    let head_m = http.parse_head(raw_match.view_of(), raw_match.len())?
-    let rx_m: std.bytes.Bytes = std.bytes.Bytes.new()
-    rx_m.push_bytes(raw_match.view_of())
-    let req_m = http.Request.from_wire(http.WireRequest { head: head_m, body: std.bytes.Span { off: raw_match.len().to_u32(), len: 0u32 } }, move rx_m)
-    assert check_query_conditions(move req_m, .Some("\"v1\"")) == .NotModified
-
-    let raw_miss = http.TestReq.get("/ping").header("If-None-Match", "\"v2\"").to_http1_bytes()?
-    let head_x = http.parse_head(raw_miss.view_of(), raw_miss.len())?
-    let rx_x: std.bytes.Bytes = std.bytes.Bytes.new()
-    rx_x.push_bytes(raw_miss.view_of())
-    let req_x = http.Request.from_wire(http.WireRequest { head: head_x, body: std.bytes.Span { off: raw_miss.len().to_u32(), len: 0u32 } }, move rx_x)
-    assert check_query_conditions(move req_x, .Some("\"v1\"")) == .Proceed
-
-    // QUERY weak + comma-separated If-None-Match returns .NotModified (not 412).
+    // QUERY weak + comma-separated If-None-Match matching.
     let raw_q_inm = http.TestReq.new(.Query, "/search").header("If-None-Match", "\"old\", W/\"v1\"").to_http1_bytes()?
     let head_q = http.parse_head(raw_q_inm.view_of(), raw_q_inm.len())?
     let rx_q: std.bytes.Bytes = std.bytes.Bytes.new()
     rx_q.push_bytes(raw_q_inm.view_of())
     let req_q = http.Request.from_wire(http.WireRequest { head: head_q, body: std.bytes.Span { off: raw_q_inm.len().to_u32(), len: 0u32 } }, move rx_q)
-    assert check_query_conditions(move req_q, .Some("\"v1\"")) == .NotModified
+    assert matches_if_none_match(req_q, .Some("\"v1\""))
+    assert !matches_if_none_match(req_q, .Some("\"v2\""))
 
-    // Exercise AdapterExchange.check_head, AlwaysGenerate, expose_traceparent, matches_if_none_match, and OPTIONS.
+    // Exercise AdapterExchangeCompiled.check_head, AlwaysGenerate, expose_traceparent, matches_if_none_match, and OPTIONS.
     let collector = vein.trace.MemoryCollector.new()
     defer collector.release()
     let c_layer = collector.share()
@@ -581,13 +533,24 @@ test "AdapterExchange enforces check_head, RouteConflict, CORS preflight, Always
         propagation: vein.trace.PropagationConfig { request_id_policy: .AlwaysGenerate, expose_traceparent: true },
         cors_origins: ["https://ui.example"],
     }
+    let test_compiled = CompiledRoutes.compile(
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Query, path: "/search", lane: .Inline, body_plan: .Buffer {} },
+        ],
+        opts.cors_origins,
+        opts.cors_allow_headers,
+    )?
+    let test_rt: Option<RealtimeHandle> = .None
+    defer RealtimeHandle.release_opt(move test_rt)
 
     provide {
         std.sys.Clock.Test,
         std.Log.Null,
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.None,
         AdapterTestDispatcher,
-        AdapterExchange(opts),
+        AdapterExchangeCompiled(opts, test_compiled, test_rt),
     } {
         let srv = http.TestServer.new()?
         let bad_head = srv.call(
@@ -706,14 +669,17 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
         opts.cors_allow_headers,
     )?
 
+    let no_rt: Option<RealtimeHandle> = .None
+    defer RealtimeHandle.release_opt(move no_rt)
     provide {
         std.sys.Clock.Test,
         std.Log.Null,
         log.Ring(ring),
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.None,
         GuardTestDispatcher,
         TestGuardWrapper,
-        AdapterExchangeCompiled(opts, compiled),
+        AdapterExchangeCompiled(opts, compiled, no_rt),
     } {
         // Inline lane through AdapterExchangeCompiled.
         let srv = http.TestServer.new()?
@@ -738,7 +704,7 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
             trace: .None,
             cancelled: false,
         }
-        let out_ok = execute_request_compiled(meta_ok, mut req_ok, opts, compiled, true)
+        let out_ok = execute_request_compiled(meta_ok, mut req_ok, opts, compiled, true, no_rt)
         match out_ok {
             .Reply(res) => {
                 assert res.status == 200u16
@@ -763,7 +729,7 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
             trace: .None,
             cancelled: false,
         }
-        let out_401 = execute_request_compiled(meta_401, mut req_401, opts, compiled, true)
+        let out_401 = execute_request_compiled(meta_401, mut req_401, opts, compiled, true, no_rt)
         match out_401 {
             .Reply(res) => {
                 assert res.status == 401u16
@@ -797,4 +763,370 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
         }
     }
     assert saw_401_rid
+}
+
+test "ServeConfig.from_runtime forwards all RuntimeConfig fields and rejects invalid hosts" {
+    let valid_cfg = vein.config.RuntimeConfig {
+        profile: .Production,
+        server: vein.config.ServerConfig {
+            host: "0.0.0.0",
+            port: 9090u16,
+            workers: 6u64,
+            max_in_flight: 256u64,
+            retry_after_secs: 0u64,
+            drain_ms: vein.config.DurationMs { ms: 12_000u64 },
+            pre_stop_ms: vein.config.DurationMs { ms: 3_000u64 },
+            cors_origins: vein.config.CommaList { items: ["https://app.example"] },
+        },
+        log: vein.config.LogConfig {},
+        trace: vein.config.TraceConfig {
+            request_id_policy: .AlwaysGenerate,
+            baggage_allowlist: vein.config.CommaList { items: ["tenant", "region"] },
+            expose_traceparent: true,
+        },
+        query_cache: vein.config.QueryCacheConfig {},
+    }
+    let sc = ServeConfig.from_runtime(valid_cfg)?
+    assert sc.host == 0u32
+    assert sc.port == 9090u16
+    assert sc.workers == 6u64
+    assert sc.max_in_flight == 256u64
+    assert sc.retry_after_secs.is_none()
+    assert sc.drain_ms == 12_000u64
+    assert sc.pre_stop_ms == 3_000u64
+    assert sc.options.cors_origins == ["https://app.example"]
+    assert sc.options.propagation.request_id_policy == .AlwaysGenerate
+    assert sc.options.propagation.baggage_allowlist == ["tenant", "region"]
+    assert sc.options.propagation.expose_traceparent
+    assert parse_bind_host("localhost")? == http.LOOPBACK
+    assert parse_bind_host("")? == http.LOOPBACK
+    assert (try parse_bind_host("not-an-ip")).is_err()
+}
+
+priv fn hit_tcp_ping(port: u16) -> bool needs { std.sys.Net } {
+    let raw = match try http.TestReq.get("/ping").to_http1_bytes() {
+        .Ok(b) => b,
+        .Err(_) => return false,
+    }
+    let fd = match try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 })) {
+        .Ok(s) => s,
+        .Err(_) => return false,
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let written = (try std.sys.Net.send(fd, raw.view_of())).is_ok()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = try std.sys.Net.recv_upto(fd, mut buf, 4096u64)
+    let resp = buf.to_str() ?? ""
+    written && resp.contains("200 OK") && resp.contains("pong")
+}
+
+test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, and flushes OTLP on shutdown" {
+    let reg = vein.core.Registry.new("rt-svc", "0.1.0")
+    reg.add_type(vein.core.TypeDef.output("Ping", [vein.core.FieldDef.str("ok")]))
+    let stub_cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Url { url: "http://otlp.local:4318/v1/traces" }, 200u16, ""))
+
+    provide {
+        std.sys.MemFs(),
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        http.Client.Stub(stub_cfg),
+        http.SseHub.None,
+        AdapterTestDispatcher,
+    } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.write_text("/app/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\nVEIN_CORS_ORIGINS=https://env.example\nVEIN_LOG=info\nVEIN_LOG_FORMAT=jsonl\nOTEL_EXPORTER_OTLP_ENDPOINT=http://otlp.local:4318\n")?
+
+        // 1. --export-registry and --export-openapi exit 0 immediately.
+        match ServiceRuntime.init(ServiceOptions { name: "rt-svc", registry: .Some(reg.clone()), args: .Some(["--export-registry"]) }) {
+            .Exit(rc) => assert rc == 0u8,
+            .Run(rt) => { rt.release(); assert false },
+        }
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"service_name\": \"rt-svc\"")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        match ServiceRuntime.init(ServiceOptions { name: "rt-svc", registry: .Some(reg), args: .Some(["--export-openapi"]) }) {
+            .Exit(rc) => assert rc == 0u8,
+            .Run(rt) => { rt.release(); assert false },
+        }
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"openapi\": \"3.2.0\"")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // 2. Full runtime: .env overrides -> TCP request -> AsyncDrain output -> OTLP flush on shutdown.
+        let rt = match ServiceRuntime.init(ServiceOptions {
+            name: "rt-svc",
+            args: .Some([]),
+            config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
+            otlp_export_interval_ms: 60_000u64,
+        }) {
+            .Run(r) => r,
+            .Exit(_) => assert false,
+        }
+        defer rt.release()
+        assert rt.config.options.cors_origins == ["https://env.example"]
+
+        let lc = rt.lifecycle.share()
+        defer lc.release()
+        let port_ch = std.sync.Channel.new<u16>(1u64)
+        defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+
+        provide { ServiceRuntime.Runtime(rt) } {
+            scope {
+                let srv = fork {
+                    rt.serve_with_port_notify(port_ch.sink())
+                }
+                let ok_req = match try port_ch.recv() {
+                    .Ok(p) => hit_tcp_ping(p),
+                    .Err(_) => false,
+                }
+                lc.request_shutdown()
+                let rc = std.tasks.Task.join_ok(move srv)
+                assert ok_req
+                assert rc == 0u8
+            }
+        }
+        let logs = std.sys.Stdio.Capture.stdout_text()?
+        assert logs.contains("vein.http listening")
+        assert logs.contains("/ping")
+        assert http.ClientStubCtrl.requests().len() >= 1u64
+    }
+}
+
+@derive(Eq, Show, std.Json)
+priv struct ExtractInput {
+    pub title: str
+}
+
+priv layer AuthProbeDispatcher: Dispatcher needs { ServerLifecycle } {
+    fn routes() -> Vec<RouteSpec> {
+        let out = probe_routes()
+        out.push(RouteSpec { id: 10u32, method: .Get, path: "/inline-priv", lane: .Inline, body_plan: .Discard })
+        out.push(RouteSpec { id: 11u32, method: .Post, path: "/items/{id}", lane: .Worker, body_plan: .Worker {} })
+        out.push(RouteSpec { id: 12u32, method: .Get, path: "/events", lane: .Inline, body_plan: .Discard, sse: .Some(SseOptions {}) })
+        out.push(RouteSpec { id: 13u32, method: .Get, path: "/ws", lane: .Inline, body_plan: .Discard, ws: .Some(WsOptions { allowed_origins: ["https://app.example"] }) })
+        out
+    }
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match dispatch_probe(route_id) {
+            .Some(res) => return res,
+            .None => (),
+        }
+        match route_id {
+            10u32 => {
+                let p = require_scope(ctx, "notes:read")?
+                http.Response.ok("hi:${p.subject}")
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            11u32 => {
+                let _ = require_any_scope(ctx, ["admin", "items:write"])?
+                let id_num = path_u64(req, 0u64, "id")?
+                let limit = query_u64(req, "limit")? ?? 10u64
+                let dry = query_bool(req, "dry")? ?? false
+                let input = decode_json<ExtractInput>(req)?
+                let v = vein.core.Violations.new()
+                v.require_non_empty("$.title", input.title)
+                v.require_max_len("$.title", input.title, 32u64)
+                v.finish()?
+                http.Response.ok("$id_num:$limit:$dry:${input.title}")
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_sse(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request, _sse: SseRequest) -> SseStart fails { vein.core.Error } {
+        if route_id == 12u32 {
+            let _ = require_principal(ctx)?
+            return SseStart {}
+        }
+        fail vein.core.not_found("sse_route", std.text.show(route_id))
+    }
+    fn on_ws_upgrade(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request, info: WsUpgradeInfo) -> WsAccept fails { vein.core.Error } {
+        if route_id == 13u32 {
+            let _ = require_scope(ctx, "ws:join")?
+            return WsAccept { subprotocol: info.selected_subprotocol.clone() }
+        }
+        fail vein.core.not_found("ws_route", std.text.show(route_id))
+    }
+}
+
+priv fn find_head_end(raw: [u8]) -> u64 {
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        if raw[i] == '\r' && raw[i + 1u64] == '\n' && raw[i + 2u64] == '\r' && raw[i + 3u64] == '\n' {
+            return i + 4u64
+        }
+        i += 1u64
+    }
+    n
+}
+
+priv fn make_raw_req(req_t: http.TestReq) -> http.Request fails { http.TestReqError, http.Rejected } {
+    let raw = req_t.to_http1_bytes()?
+    let head_end = find_head_end(raw.view_of())
+    let head = http.parse_head(raw.view_of(), head_end)?
+    let body_len = if raw.len() > head_end { raw.len() - head_end } else { 0u64 }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw.view_of())
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: head_end.to_u32(), len: body_len.to_u32() } }, move rx)
+}
+
+test "ProxyAuth guards HTTP inline/worker, SSE, and WS upgrade against spoofing, and extractors validate payloads" {
+    let secret = config.Value.from_config<vein.config.NonEmptySecret>("edge-secret-99", "proxy_secret", .Default { key: "proxy_secret" })?
+    let auth_cfg = ProxyAuthConfig {
+        proxy_secret_header: "x-proxy-secret",
+        proxy_secret: .Some(secret),
+        require_auth_by_default: true,
+        public_paths: ["/healthz", "/readyz"],
+    }
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_layer = lc.share()
+    defer lc_layer.release()
+
+    provide {
+        ServerLifecycle.Live(lc_layer),
+        AuthProbeDispatcher,
+        ProxyAuth(auth_cfg),
+    } {
+        // 1. Public probe succeeds even without proxy secret or subject.
+        let r_health = make_raw_req(http.TestReq.get("/healthz"))?
+        let ctx_h = vein.core.Context.new("req_h", .Http)
+        assert Dispatcher.dispatch_inline(PROBE_HEALTH_ID, mut ctx_h, mut r_health)?.status == 200u16
+
+        // 2. Spoofed identity without proxy secret fails 401 on inline, SSE, and WS upgrade.
+        let r_spoof = make_raw_req(http.TestReq.get("/inline-priv").header("X-Auth-Subject", "admin").header("X-Auth-Scopes", "notes:read"))?
+        let ctx_s = vein.core.Context.new("req_s", .Http)
+        match try Dispatcher.dispatch_inline(10u32, mut ctx_s, mut r_spoof) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+        let r_sse_spoof = make_raw_req(http.TestReq.get("/events").header("X-Auth-Subject", "admin"))?
+        let ctx_sse = vein.core.Context.new("req_sse", .Http)
+        match try Dispatcher.dispatch_sse(12u32, mut ctx_sse, mut r_sse_spoof, SseRequest { conn_id: http.ConnId { slot: 1u32, gen: 1u32 } }) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+        let r_ws_spoof = make_raw_req(http.TestReq.get("/ws").header("X-Auth-Subject", "admin"))?
+        let ctx_ws = vein.core.Context.new("req_ws", .Http)
+        let ws_info = WsUpgradeInfo { conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, origin: .Some("https://app.example") }
+        match try Dispatcher.on_ws_upgrade(13u32, mut ctx_ws, mut r_ws_spoof, ws_info) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+
+        // 3. Trusted proxy secret + valid subject/scopes succeeds across inline, SSE, and WS.
+        let r_ok = make_raw_req(http.TestReq.get("/inline-priv").header("X-Proxy-Secret", "edge-secret-99").header("X-Auth-Subject", "alice").header("X-Auth-Scopes", "notes:read"))?
+        let ctx_ok = vein.core.Context.new("req_ok", .Http)
+        assert Dispatcher.dispatch_inline(10u32, mut ctx_ok, mut r_ok)?.status == 200u16
+
+        let r_forbid = make_raw_req(http.TestReq.get("/ws").header("X-Proxy-Secret", "edge-secret-99").header("X-Auth-Subject", "alice").header("X-Auth-Scopes", "notes:read"))?
+        let ctx_f = vein.core.Context.new("req_f", .Http)
+        match try Dispatcher.on_ws_upgrade(13u32, mut ctx_f, mut r_forbid, ws_info) {
+            .Err(e) => assert error_status(e) == 403u16,
+            .Ok(_) => assert false,
+        }
+
+        let r_ws_ok = make_raw_req(http.TestReq.get("/ws").header("X-Proxy-Secret", "edge-secret-99").header("X-Auth-Subject", "alice").header("X-Auth-Scopes", "ws:join"))?
+        let ctx_wo = vein.core.Context.new("req_wo", .Http)
+        assert (try Dispatcher.on_ws_upgrade(13u32, mut ctx_wo, mut r_ws_ok, ws_info)).is_ok()
+
+        // 4. Blank subject header fails 401 when auth is required; TestReq rejects control bytes in headers.
+        let r_blank_sub = make_raw_req(http.TestReq.get("/inline-priv").header("X-Proxy-Secret", "edge-secret-99").header("X-Auth-Subject", "   "))?
+        let ctx_bs = vein.core.Context.new("req_bs", .Http)
+        match try Dispatcher.dispatch_inline(10u32, mut ctx_bs, mut r_blank_sub) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+        let bad_ctrl: Option<http.Request> = try make_raw_req(http.TestReq.get("/inline-priv").header("X-Proxy-Secret", "edge-secret-99").header("X-Auth-Subject", "alice\u{0007}"))
+        assert bad_ctrl.is_none()
+
+        // 5. Typed extractors: query_str, query_u64, query_bool, decode_json, Violations.
+        let r_q = make_raw_req(http.TestReq.post("/items/42?limit=5&dry=true").header("Content-Type", "application/json").body_json("{\"title\":\"ok\"}"))?
+        assert query_str(r_q, "limit")? == .Some("5")
+        assert query_u64(r_q, "limit")? == .Some(5u64)
+        assert query_bool(r_q, "dry")? == .Some(true)
+        assert decode_json<ExtractInput>(r_q)?.title == "ok"
+
+        let r_empty = make_raw_req(http.TestReq.post("/items/1").header("Content-Type", "application/json"))?
+        match try decode_json<ExtractInput>(r_empty) {
+            .Err(e) => assert error_status(e) == 400u16,
+            .Ok(_) => assert false,
+        }
+        let r_bad_ct = make_raw_req(http.TestReq.post("/items/1").header("Content-Type", "text/plain").body_text("x"))?
+        match try decode_json<ExtractInput>(r_bad_ct) {
+            .Err(e) => assert error_status(e) == 415u16,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "check_request_head enforces Content-Type on POST/PUT/PATCH and QueryCache.get_or_compute serves hit and 304" {
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 31u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(32u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+
+    let route_post = RouteSpec { id: 1u32, method: .Post, path: "/notes", lane: .Worker, body_plan: .Worker {} }
+    let route_query = RouteSpec { id: 2u32, method: .Query, path: "/notes/search", lane: .Worker, body_plan: .Worker {} }
+    let compiled = CompiledRoutes.compile([route_post, route_query.clone()], [], "")?
+
+    provide { std.sys.Clock.Test, std.Log.Null, vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer) } {
+        let req_bad_post = make_raw_req(http.TestReq.post("/notes").header("Content-Type", "text/plain").body_text("hi"))?
+        let meta = http.RequestMeta {
+            request_id: 1u64,
+            start_ns: 0u64,
+            conn_id: http.ConnId { slot: 0u32, gen: 1u32 },
+            route_id: 1u32,
+            match_status: 200u16,
+            body_plan: .Worker {},
+            trace: .None,
+            cancelled: false,
+        }
+        match check_request_head(meta, req_bad_post, ServerOptions {}, compiled) {
+            .Reply(res) => assert res.status == 415u16,
+            _ => assert false,
+        }
+
+        let sip_key = std.crypto.SipKey.from_bytes([5u8; 16])
+        let qc = QueryCache.new(sip_key, 16u64, 60_000_000_000u64)?
+        defer { qc.close(); qc.release() }
+        let q1 = make_raw_req(http.TestReq.new(.Query, "/notes/search").header("Content-Type", "application/json").body_json("{\"b\":2,\"a\":1}"))?
+        let r1 = qc.get_or_compute(route_query.clone(), "t1", q1, false) { _acc, _body =>
+            .Ok((200u16, std.bytes.of_str("{\"ok\":true}")))
+        }?
+        assert r1.status == 200u16
+        assert r1.headers.contains("Cache-Control: private")
+
+        let q2 = make_raw_req(http.TestReq.new(.Query, "/notes/search").header("Content-Type", "application/json").body_json("{\"a\":1,\"b\":2}"))?
+        let _r2 = qc.get_or_compute(route_query.clone(), "t1", q2, false) { _acc, _body =>
+            .Err(vein.core.internal("cache_miss_unexpected"))
+        }?
+        assert qc.stats().hits_fresh == 1u64
+
+        // Different tenant scope_key must miss cache.
+        let q_other = make_raw_req(http.TestReq.new(.Query, "/notes/search").header("Content-Type", "application/json").body_json("{\"a\":1,\"b\":2}"))?
+        let _r_other = qc.get_or_compute(route_query, "t2", q_other, false) { _acc, _body =>
+            .Ok((200u16, std.bytes.of_str("{\"tenant\":\"t2\"}")))
+        }?
+        assert qc.stats().hits_fresh == 1u64
+    }
 }

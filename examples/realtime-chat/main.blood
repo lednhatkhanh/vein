@@ -1,0 +1,27 @@
+namespace realtime_chat
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let sip_key = match try std.crypto.SipKey.random() {
+            .Ok(k) => k,
+            .Err(_) => return 1u8,
+        }
+        let ws_hub = vein.http.WsHub.new(sip_key)
+        defer ws_hub.close()
+        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+            name: "realtime-chat",
+            registry: .Some(chat_registry()),
+        }) {
+            .Run(s) => s,
+            .Exit(code) => return code,
+        }
+        defer svc.release()
+        provide {
+            vein.http.ServiceRuntime.Runtime(svc),
+            http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {}),
+            ChatDispatcher(ws_hub),
+        } {
+            svc.serve()
+        }
+    }
+}

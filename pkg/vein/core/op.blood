@@ -22,16 +22,23 @@ pub fn ExecutionLane.as_str(lane: ExecutionLane) -> str {
 }
 
 @derive(Eq, Show, std.Json)
+pub struct QueryParamDef {
+    pub name: str
+    pub kind: ScalarKind = .Str
+    pub required: bool = false
+    pub doc: str = ""
+}
+
+@derive(Eq, Show, std.Json)
 pub struct HttpBinding {
     pub method: str
     pub path: str
     pub lane: ExecutionLane = .Worker
     pub max_body: u64 = 1_048_576u64
     pub accepted_media_types: Vec<str> = ["application/json"]
+    pub query_params: Vec<QueryParamDef> = []
     pub is_probe: bool = false
     pub compat_post_fallback: bool = false
-    pub supports_equivalent_uri: bool = false
-    pub supports_snapshot_uri: bool = false
     pub sunset: str = ""
     pub success_status: u16 = 200u16
     pub deprecation_at: Option<i64> = .None
@@ -45,11 +52,8 @@ pub struct OpDef {
     pub deprecated: Option<str> = .None
     pub input_type: Option<str> = .None
     pub output_type: str
-    pub cost_weight: u32 = 1u32
     pub idempotent: bool = false
-    pub error_mode: ErrorMode = .WholeResponse
     pub http: Option<HttpBinding> = .None
-    pub needs_tags: Vec<str> = []
 }
 
 @derive(Eq, Show, std.Json)
@@ -134,8 +138,13 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                 if hb.compat_post_fallback && hb.method != "QUERY" {
                     fail invalid_input("invalid_post_fallback", "operation '${op.name}' sets compat_post_fallback on non-QUERY method '${hb.method}'")
                 }
-                if hb.success_status < 200u16 || hb.success_status >= 300u16 {
-                    fail invalid_input("invalid_success_status", "operation '${op.name}' success_status ${hb.success_status} must be 2xx")
+                if op.kind == .BidiStream && (hb.method != "GET" || hb.lane != .Inline) {
+                    fail invalid_input("invalid_ws_binding", "operation '${op.name}' BidiStream HTTP binding must use GET on Inline lane")
+                }
+                let ok_status = (hb.success_status >= 200u16 && hb.success_status < 300u16)
+                    || (op.kind == .BidiStream && hb.success_status == 101u16)
+                if !ok_status {
+                    fail invalid_input("invalid_success_status", "operation '${op.name}' success_status ${hb.success_status} must be 2xx (or 101 for BidiStream)")
                 }
                 for m in 0..hb.accepted_media_types.len() {
                     let mt = hb.accepted_media_types[m].trim()
@@ -143,10 +152,65 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                         fail invalid_input("invalid_accepted_media_type", "operation '${op.name}' has invalid accepted media type '$mt'")
                     }
                 }
+                let path_params = parse_path_params_checked(op.name, hb.path)?
+                for qpi in 0..hb.query_params.len() {
+                    let qp_name = hb.query_params[qpi].name.trim()
+                    if qp_name.is_empty() {
+                        fail invalid_input("invalid_query_param", "operation '${op.name}' has empty query parameter name")
+                    }
+                    for qpj in (qpi + 1u64)..hb.query_params.len() {
+                        if hb.query_params[qpj].name.trim() == qp_name {
+                            fail conflict("duplicate_query_param", "operation '${op.name}' has duplicate query parameter '$qp_name'")
+                        }
+                    }
+                    let _ = path_params.len()
+                }
             },
             .None => (),
         }
     }
+}
+
+priv fn parse_path_params_checked(op_name: str, path: str) -> Vec<str> fails { Error } {
+    let params: Vec<str> = []
+    let n = path.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = path.byte(i)
+        if b == '{' {
+            let start = i + 1u64
+            let end = start
+            let closed = false
+            while end < n {
+                let c = path.byte(end)
+                if c == '}' {
+                    closed = true
+                    break
+                }
+                if c == '{' || c == '/' {
+                    fail invalid_input("invalid_path_param", "operation '$op_name' has malformed path parameter in '$path'")
+                }
+                end += 1u64
+            }
+            if !closed {
+                fail invalid_input("invalid_path_param", "operation '$op_name' has unclosed path parameter in '$path'")
+            }
+            let name = path[start..end].trim()
+            if name.is_empty() {
+                fail invalid_input("invalid_path_param", "operation '$op_name' has empty path parameter in '$path'")
+            }
+            if params.contains(name) {
+                fail conflict("duplicate_path_param", "operation '$op_name' has duplicate path parameter '$name' in '$path'")
+            }
+            params.push(name)
+            i = end + 1u64
+        } else if b == '}' {
+            fail invalid_input("invalid_path_param", "operation '$op_name' has unmatched '}' in '$path'")
+        } else {
+            i += 1u64
+        }
+    }
+    params
 }
 
 pub fn Registry.from_json(raw: str) -> Registry fails { std.json.Bad } {

@@ -5,12 +5,10 @@ priv fn release_query_cache(move qc: vein.http.QueryCache) {
     qc.release()
 }
 
-test "notes-api end-to-end: QUERY RFC 10008, QueryCache, CSPRNG handles, 304 ETag, POST fallback, trace chain, OpenAPI" {
+test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback, trace chain, OpenAPI" {
     let sip_key = std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     defer std.sync.Shared.release_mutex(move notes_state)
-    let handle_state = std.sync.Shared.new_mutex<vein.http.HandleMapState>(vein.http.new_handle_map_state(sip_key, 128u64))
-    defer std.sync.Shared.release_mutex(move handle_state)
     let qc = vein.http.QueryCache.new(sip_key, 64u64, 60_000_000_000u64)?
     defer release_query_cache(move qc)
     let qc_stats = qc.share()
@@ -38,7 +36,6 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, CSPRNG handles, 304 ETa
         vein.test.Harness.Runtime(h),
         http.Client.Stub(stub_cfg),
         NotesStore.Memory(notes_state),
-        vein.http.QueryHandleStore.Memory(handle_state),
         Enricher.Http("http://enrich.local/enrich"),
         NotesDispatcher(qc),
         RequestGuard,
@@ -115,38 +112,18 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, CSPRNG handles, 304 ETa
             vein.test.expect_request_id_chain(q_res, q_recs.view_of(), q_spans.view_of(), "req_notes_e2e")?
             vein.test.expect_span_tree(q_spans.view_of(), "QUERY /notes/search", "notes.store.query")?
 
-            // Verify CSPRNG opaque handle IDs (not deterministic digests).
-            match q_res.header("location") {
-                .Some(loc) => {
-                    let ls = loc.to_owned()
-                    assert ls.starts_with("/notes/queries/qh_")
-                    assert !ls.contains("qh_eq_")
-                },
-                .None => fail vein.test.Failure { message: "missing Location header" },
-            }
-
-            let follow = app.expect_location_roundtrip(q_res)?
-            let follow_body = try { follow.body_text()? } catch {
-                std.Malformed { .. } => fail vein.test.Failure { message: "Location companion GET body is not valid UTF-8" },
-            }
-            assert follow_body.contains("Hello Vein")
-
-            // Companion GET supports ETag / If-None-Match -> 304 Not Modified.
-            match (q_res.header("location"), follow.header("etag")) {
-                (.Some(loc), .Some(tag)) => {
-                    let not_mod = app.call(http.TestReq.get(loc.to_owned()).header("If-None-Match", tag.to_owned()))
+            // QUERY supports ETag / If-None-Match -> 304 Not Modified.
+            match q_res.header("etag") {
+                .Some(tag) => {
+                    let not_mod = app.call(
+                        vein.test.query("/notes/search")
+                            .header("Content-Type", "application/json")
+                            .header("If-None-Match", tag.to_owned())
+                            .body_json("{\"q\":\"vein\"}")
+                    )
                     vein.test.expect_status(not_mod, 304u16)?
                 },
-                _ => fail vein.test.Failure { message: "missing Location or ETag header" },
-            }
-
-            // Check Content-Location snapshot URI
-            match q_res.header("content-location") {
-                .Some(cl) => {
-                    let snap = app.get(cl.to_owned())
-                    vein.test.expect_status(snap, 200u16)?
-                },
-                .None => fail vein.test.Failure { message: "missing Content-Location header" },
+                .None => fail vein.test.Failure { message: "missing ETag header" },
             }
 
             vein.test.expect_status(q_hit, 200u16)?
@@ -162,9 +139,10 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, CSPRNG handles, 304 ETa
             assert out_tp.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-")
             assert outbound[0].headers.get("baggage") == .Some("tenant=acme")
 
-            // Non-tautological OpenAPI 3.2 verification: full component schemas & error responses.
+            // Verify Registry and RouteSpec stay in 1-to-1 sync and OpenAPI 3.2 emits full schemas.
             let reg = notes_registry()
-            let oa32 = vein.http.openapi(reg)
+            vein.http.verify_registry_routes(reg, notes_routes().view_of())?
+            let oa32 = vein.core.openapi_json(reg)
             assert oa32.ends_with("\n")
             assert oa32.contains("\"title\"")
             assert oa32.contains("\"CreateNoteInput\"")
@@ -180,8 +158,6 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
     let sip_key = std.crypto.SipKey.from_bytes([9u8, 8, 7, 6, 5, 4, 3, 2, 1, 10, 11, 12, 13, 14, 15, 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     defer std.sync.Shared.release_mutex(move notes_state)
-    let handle_state = std.sync.Shared.new_mutex<vein.http.HandleMapState>(vein.http.new_handle_map_state(sip_key, 64u64))
-    defer std.sync.Shared.release_mutex(move handle_state)
     let qc = vein.http.QueryCache.new(sip_key, 64u64, 60_000_000_000u64)?
     defer release_query_cache(move qc)
     let qc_stats = qc.share()
@@ -199,7 +175,6 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
         vein.test.Harness.Runtime(h),
         http.Client.Stub(stub_cfg),
         NotesStore.Memory(notes_state),
-        vein.http.QueryHandleStore.Memory(handle_state),
         Enricher.Http("http://enrich.local/enrich"),
         NotesDispatcher(qc),
         RequestGuard,
@@ -220,9 +195,6 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
                 std.Malformed { .. } => fail vein.test.Failure { message: "list response is not valid UTF-8" },
             }
             assert list_body.contains("Cache Note")
-
-            let missing_h = app.get("/notes/queries/qh_does_not_exist")
-            vein.test.expect_problem(missing_h, 404u16, "not_found")?
 
             let q1 = app.query_json("/notes/search", "{\"q\":\"cache\"}")
             vein.test.expect_status(q1, 200u16)?

@@ -111,12 +111,17 @@ priv fn write_header_schema(mut w: std.json.Writer, name: str, fmt: str = "") {
     }
 }
 
-priv fn write_problem_response(mut w: std.json.Writer, status: str, description: str, include_accept_query: bool = false) {
+priv fn write_problem_response(mut w: std.json.Writer, status: str, description: str, include_accept_query: bool = false, include_ws_version: bool = false) {
     w.field_object(status) { mut rw =>
         rw.field_str("description", description)
-        if include_accept_query {
+        if include_accept_query || include_ws_version {
             rw.field_object("headers") { mut hw =>
-                write_header_schema(mut hw, "Accept-Query")
+                if include_accept_query {
+                    write_header_schema(mut hw, "Accept-Query")
+                }
+                if include_ws_version {
+                    write_header_schema(mut hw, "Sec-WebSocket-Version")
+                }
             }
         }
         rw.field_object("content") { mut cw =>
@@ -129,6 +134,41 @@ priv fn write_problem_response(mut w: std.json.Writer, status: str, description:
     }
 }
 
+/// Extracts `{param}` template parameter names from an HTTP route path in declaration order.
+pub fn extract_path_params(path: str) -> Vec<str> {
+    let params: Vec<str> = []
+    let n = path.len()
+    let i: u64 = 0u64
+    while i < n {
+        if path.byte(i) == '{' {
+            let start = i + 1u64
+            let end = start
+            let closed = false
+            while end < n {
+                let c = path.byte(end)
+                if c == '}' {
+                    closed = true
+                    break
+                }
+                if c == '{' || c == '/' {
+                    break
+                }
+                end += 1u64
+            }
+            if closed {
+                let name = path[start..end].trim()
+                if !name.is_empty() && !params.contains(name) {
+                    params.push(name)
+                }
+                i = end + 1u64
+                continue
+            }
+        }
+        i += 1u64
+    }
+    params
+}
+
 priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_post_compat: bool) {
     w.object() { mut ow =>
         let op_id = if is_post_compat { "${op.name}_post_compat" } else { op.name.clone() }
@@ -139,6 +179,45 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_p
         let is_deprecated = is_post_compat || op.deprecated.is_some() || hb.deprecation_at.is_some()
         if is_deprecated {
             ow.field_bool("deprecated", true)
+        }
+        let path_params = extract_path_params(hb.path)
+        if path_params.len() > 0u64 || hb.query_params.len() > 0u64 || op.kind == .Stream {
+            ow.field_array("parameters") { mut pw =>
+                for pi in 0..path_params.len() {
+                    pw.object() { mut param =>
+                        param.field_str("name", path_params[pi])
+                        param.field_str("in", "path")
+                        param.field_bool("required", true)
+                        param.field_object("schema") { mut sw =>
+                            sw.field_str("type", "string")
+                        }
+                    }
+                }
+                for qi in 0..hb.query_params.len() {
+                    let qp = hb.query_params[qi]
+                    pw.object() { mut param =>
+                        param.field_str("name", qp.name)
+                        param.field_str("in", "query")
+                        param.field_bool("required", qp.required)
+                        if !qp.doc.is_empty() {
+                            param.field_str("description", qp.doc)
+                        }
+                        param.field_object("schema") { mut sw =>
+                            write_scalar_schema(mut sw, qp.kind, true)
+                        }
+                    }
+                }
+                if op.kind == .Stream {
+                    pw.object() { mut param =>
+                        param.field_str("name", "Last-Event-ID")
+                        param.field_str("in", "header")
+                        param.field_bool("required", false)
+                        param.field_object("schema") { mut sw =>
+                            sw.field_str("type", "string")
+                        }
+                    }
+                }
+            }
         }
         match op.input_type {
             .Some(in_t) => {
@@ -166,6 +245,27 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_p
             .None => (),
         }
         let ok_status = std.text.show(hb.success_status)
+        if op.kind == .BidiStream {
+            let ws_desc = if hb.success_status == 101u16 { "Switching Protocols" } else { "OK" }
+            ow.field_object("responses") { mut resw =>
+                resw.field_object(ok_status) { mut okw =>
+                    okw.field_str("description", ws_desc)
+                    okw.field_object("headers") { mut hw =>
+                        write_header_schema(mut hw, "X-Request-Id")
+                        write_header_schema(mut hw, "Upgrade")
+                        write_header_schema(mut hw, "Connection")
+                        write_header_schema(mut hw, "Sec-WebSocket-Accept")
+                        write_header_schema(mut hw, "Sec-WebSocket-Protocol")
+                    }
+                }
+                write_problem_response(mut resw, "400", "Bad Request")
+                write_problem_response(mut resw, "403", "Forbidden")
+                write_problem_response(mut resw, "426", "Upgrade Required", false, true)
+                write_problem_response(mut resw, "500", "Internal Server Error")
+                write_problem_response(mut resw, "default", "Error response")
+            }
+            return
+        }
         let ok_desc = if hb.success_status == 201u16 {
             "Created"
         } else if hb.success_status == 204u16 {
@@ -178,14 +278,12 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_p
                 okw.field_str("description", ok_desc)
                 okw.field_object("headers") { mut hw =>
                     write_header_schema(mut hw, "X-Request-Id")
+                    if op.kind == .Stream {
+                        write_header_schema(mut hw, "Cache-Control")
+                        write_header_schema(mut hw, "X-Accel-Buffering")
+                    }
                     if hb.method == "QUERY" {
                         write_header_schema(mut hw, "Accept-Query")
-                        if hb.supports_equivalent_uri {
-                            write_header_schema(mut hw, "Location", "uri-reference")
-                        }
-                        if hb.supports_snapshot_uri {
-                            write_header_schema(mut hw, "Content-Location", "uri-reference")
-                        }
                     }
                     if is_post_compat || hb.deprecation_at.is_some() {
                         write_header_schema(mut hw, "Deprecation")
@@ -195,16 +293,29 @@ priv fn write_operation(mut w: std.json.Writer, op: OpDef, hb: HttpBinding, is_p
                     }
                 }
                 if hb.success_status != 204u16 {
-                    okw.field_object("content") { mut cw =>
-                        cw.field_object("application/json") { mut mw =>
-                            mw.field_object("schema") { mut sw =>
-                                sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                    if op.kind == .Stream {
+                        okw.field_object("content") { mut cw =>
+                            cw.field_object("text/event-stream") { mut mw =>
+                                mw.field_object("itemSchema") { mut sw =>
+                                    sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                                }
+                            }
+                        }
+                    } else {
+                        okw.field_object("content") { mut cw =>
+                            cw.field_object("application/json") { mut mw =>
+                                mw.field_object("schema") { mut sw =>
+                                    sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                                }
                             }
                         }
                     }
                 }
             }
             write_problem_response(mut resw, "400", "Bad Request")
+            if op.kind == .Stream {
+                write_problem_response(mut resw, "406", "Not Acceptable")
+            }
             if hb.method == "QUERY" {
                 write_problem_response(mut resw, "415", "Unsupported Media Type", true)
             }
@@ -258,7 +369,7 @@ priv fn write_problem_details_schema(mut w: std.json.Writer) {
 }
 
 /// Pure, canonical, deterministic OpenAPI 3.2 exporter from `vein.core.Registry`.
-/// Single source of truth used by both `vein.http.openapi` and `vein-cli openapi`.
+/// Single source of truth used by both runtime `--export-openapi` and `vein-cli openapi`.
 /// Emits native `paths.<p>.query` (and deprecated `post` only when `compat_post_fallback` is enabled).
 pub fn openapi_json(reg: Registry) -> str {
     let w = std.json.Writer.new()

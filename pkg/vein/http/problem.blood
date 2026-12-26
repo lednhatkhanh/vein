@@ -91,3 +91,34 @@ pub fn error_to_response(
         res2
     }
 }
+
+/// Builds an RFC 9457 `application/problem+json` response for an arbitrary HTTP status code
+/// (such as `426 Upgrade Required`, `501 Not Implemented`, or `503 Service Unavailable`).
+pub fn status_problem_response(
+    status: u16,
+    code: str,
+    detail: str,
+    ctx: vein.core.Context,
+    problem_type_base_uri: str = "",
+) -> http.Response {
+    let base_pd = http.ProblemDetails.from_status(status)
+    let kind_uri = if problem_type_base_uri.is_empty() { "" } else { "$problem_type_base_uri/$code" }
+    let body = ProblemBody {
+        base: http.ProblemDetails {
+            kind: kind_uri,
+            title: base_pd.title,
+            status: base_pd.status,
+            detail: detail.clone(),
+            instance: "",
+        },
+        code: code.clone(),
+        request_id: ctx.request_id.clone(),
+        trace_id: ctx.trace_id_hex() ?? "",
+    }
+    let res = http.Response.problem_json<ProblemBody>(status, body)
+    if !ctx.request_id.is_empty() {
+        res.with_header(vein.trace.REQUEST_ID_HEADER, ctx.request_id)
+    } else {
+        res
+    }
+}

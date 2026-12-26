@@ -1,0 +1,142 @@
+namespace realtime_chat
+
+test "realtime-chat registry validates and exports OpenAPI 3.2.0 itemSchema and 101" {
+    let reg = chat_registry()
+    reg.validate()?
+    vein.http.verify_registry_routes(reg, chat_routes().view_of())?
+    let oa = vein.core.openapi_json(reg)
+    assert oa.contains("\"openapi\": \"3.2.0\"")
+    assert oa.contains("\"text/event-stream\":")
+    assert oa.contains("\"itemSchema\":")
+    assert oa.contains("\"query\":")
+    assert oa.contains("\"101\":")
+    assert oa.contains("\"Sec-WebSocket-Accept\"")
+}
+
+priv fn wait_for_sse_subs(topic: str, want: u64) -> bool needs { http.SseHub, std.sys.Clock, std.sys.Poll } {
+    let start_ns = std.sys.Clock.now()
+    let poller = match try std.sys.Poll.open() {
+        .Ok(p) => p,
+        .Err(_) => return false,
+    }
+    defer {
+        match try std.sys.Poll.close(mut poller) {
+            .Ok(()) => (),
+            .Err(_) => (),
+        }
+    }
+    let evs: Vec<std.sys.PollEvent> = []
+    loop {
+        if http.SseHub.subscriber_count(topic) == want {
+            return true
+        }
+        let now_ns = std.sys.Clock.now()
+        if now_ns >= start_ns && (now_ns - start_ns) >= 1_000_000_000u64 {
+            return false
+        }
+        match try std.sys.Poll.wait(mut poller, mut evs, .Some(5_000_000u64)) {
+            .Ok(_) => (),
+            .Err(_) => return false,
+        }
+    }
+}
+
+priv fn run_chat_tcp_client(p: u16) -> bool needs { http.Tls, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals.TestControl } {
+    let s_get = match try vein.test.open_sse_tcp(p, "/events/feed", .Some("10")) {
+        .Ok(s) => s,
+        .Err(_) => return false,
+    }
+    let p_get = http.SseParser.new()
+    let ok_get_open = (try vein.test.expect_sse_event(mut s_get, mut p_get, "welcome", "connected")).is_ok()
+
+    let s_qry = match try vein.test.open_sse_query_tcp(p, "/events/feed", "{\"room\":\"general\"}") {
+        .Ok(s) => s,
+        .Err(_) => {
+            vein.test.close_sse_stream(move s_get)
+            return false
+        },
+    }
+    let p_qry = http.SseParser.new()
+    let ok_qry_open = (try vein.test.expect_sse_event(mut s_qry, mut p_qry, "welcome", "subscribed")).is_ok()
+
+    let ws1 = match try vein.test.connect_ws_tcp(p, "/ws/chat", "https://chat.example", .Some("vein.chat.v1")) {
+        .Ok(w) => w,
+        .Err(_) => {
+            vein.test.close_sse_stream(move s_qry)
+            vein.test.close_sse_stream(move s_get)
+            return false
+        },
+    }
+    let ws2 = match try vein.test.connect_ws_tcp(p, "/ws/chat", "https://chat.example", .Some("vein.chat.v1")) {
+        .Ok(w) => w,
+        .Err(_) => {
+            ws1.abort()
+            vein.test.close_sse_stream(move s_qry)
+            vein.test.close_sse_stream(move s_get)
+            return false
+        },
+    }
+
+    let subs_ok = wait_for_sse_subs(CHAT_DEFAULT_ROOM, 2u64)
+    let deadline = std.sys.Clock.now() + 2_000_000_000u64
+
+    // Sending from ws1 fans out to both WS clients AND both SSE streams!
+    let sent_ok = (try ws1.send_text("hello-realtime", deadline)).is_ok()
+    let want_json = "{\"room\":\"general\",\"text\":\"hello-realtime\"}"
+    let ws1_ok = (try vein.test.expect_ws_text(mut ws1, want_json, deadline)).is_ok()
+    let ws2_ok = (try vein.test.expect_ws_text(mut ws2, want_json, deadline)).is_ok()
+    let sse1_ok = (try vein.test.expect_sse_event(mut s_get, mut p_get, "message", "hello-realtime")).is_ok()
+    let sse2_ok = (try vein.test.expect_sse_event(mut s_qry, mut p_qry, "message", "hello-realtime")).is_ok()
+
+    // SIGTERM drains WS with 1001 Going Away and closes SSE streams cleanly.
+    std.sys.Signals.Test.inject(.Term)
+    let drain_ws_ok = (try vein.test.expect_ws_closed(mut ws1, http.WS_CLOSE_GOING_AWAY, deadline)).is_ok()
+    ws2.abort()
+    ws1.abort()
+    vein.test.close_sse_stream(move s_qry)
+    vein.test.close_sse_stream(move s_get)
+    ok_get_open && ok_qry_open && subs_ok && sent_ok && ws1_ok && ws2_ok && sse1_ok && sse2_ok && drain_ws_ok
+}
+
+test "realtime-chat end-to-end TCP SSE/QUERY/WS fan-out and SIGTERM 1001 drain" {
+    let sip_key = std.crypto.SipKey.from_bytes([9u8; 16])
+    let h = vein.test.Harness.new(vein.test.HarnessConfig { ring_capacity: 128u64 })
+    defer h.close()
+    let ws_hub = vein.http.WsHub.new(sip_key)
+    defer ws_hub.close()
+    let ws_hub_srv = ws_hub.share()
+    defer ws_hub_srv.close()
+
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        http.TlsNone,
+        vein.test.Harness.Runtime(h),
+    } {
+        provide {
+            http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {}),
+            ChatDispatcher(ws_hub_srv),
+        } {
+            // Also verify HTTP POST /messages and health probes via Harness.
+            vein.test.with_app(h) { app =>
+                vein.test.expect_status(app.get("/healthz"), 200u16)?
+                vein.test.expect_status(app.post_json("/messages", "{\"room\":\"general\",\"text\":\"rest-hi\"}"), 201u16)?
+            }?
+
+            let (ok, rc) = vein.test.with_live_tcp(
+                vein.http.ServeConfig { port: 0u16, workers: 1u64, max_in_flight: 16u64, drain_ms: 500u64 },
+            ) { p =>
+                run_chat_tcp_client(p)
+            }
+            assert ok
+            assert rc == 0u8
+            assert http.SseHub.subscriber_count(CHAT_DEFAULT_ROOM) == 0u64
+            assert ws_hub.member_count(CHAT_DEFAULT_ROOM) == 0u64
+        }
+    }
+}

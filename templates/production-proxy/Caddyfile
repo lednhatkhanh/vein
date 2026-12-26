@@ -1,9 +1,18 @@
 api.example.com {
+    # Caddy natively proxies RFC 6455 WebSocket Upgrade/Connection headers.
+    # `flush_interval -1` disables buffering for low-latency SSE (text/event-stream).
+    # Optional edge auth (verify JWT/session before forwarding to Vein's ProxyAuth):
+    # forward_auth auth.internal:9000 {
+    #     uri /verify
+    #     copy_headers X-Auth-Subject X-Auth-Scopes
+    # }
     reverse_proxy unix//run/vein/app.sock {
+        flush_interval -1
         header_up X-Request-Id {http.request.header.X-Request-Id}
         header_up traceparent {http.request.header.traceparent}
         header_up tracestate {http.request.header.tracestate}
         header_up baggage {http.request.header.baggage}
+        # header_up X-Vein-Proxy-Secret {env.VEIN_PROXY_SECRET}
         health_uri /readyz
         health_interval 5s
     }

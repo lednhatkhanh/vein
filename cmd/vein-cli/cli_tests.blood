@@ -27,15 +27,13 @@ priv fn make_sample_registry() -> vein.core.Registry {
             path: "/search",
             lane: .Worker,
             compat_post_fallback: true,
-            supports_equivalent_uri: true,
-            supports_snapshot_uri: true,
             sunset: "2027-12-01",
         }),
     })
     reg
 }
 
-test "vein guide, db stub, and completion under Stdio.Capture" {
+test "vein guide and completion under Stdio.Capture" {
     provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
         let rc_guide = run_cli(["guide", "http-query", "--json"])
         assert rc_guide == EXIT_OK
@@ -54,14 +52,15 @@ test "vein guide, db stub, and completion under Stdio.Capture" {
         let rc_auth = run_cli(["guide", "auth", "--json"])
         assert rc_auth == EXIT_OK
         let out_auth = std.sys.Stdio.Capture.stdout_text()?
-        assert out_auth.contains("Context.with_principal")
+        assert out_auth.contains("ProxyAuth")
         assert out_auth.contains("pkg/jwt")
         std.sys.Stdio.Capture.clear_stdout()
 
-        let rc_db = run_cli(["db", "--json"])
-        assert rc_db == EXIT_USAGE_OR_DRIFT
-        let out_db = std.sys.Stdio.Capture.stdout_text()?
-        assert out_db.contains("deferred")
+        let rc_rt = run_cli(["guide", "realtime", "--json"])
+        assert rc_rt == EXIT_OK
+        let out_rt = std.sys.Stdio.Capture.stdout_text()?
+        assert out_rt.contains("BidiStream")
+        assert out_rt.contains("allowed_origins")
         std.sys.Stdio.Capture.clear_stdout()
 
         let rc_comp = run_cli(["completion", "zsh"])
@@ -83,13 +82,18 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
         assert rc_new == EXIT_OK
         assert std.sys.Fs.exists("/ws/demo/package.blood")?
         assert std.sys.Fs.exists("/ws/demo/blood-lint.json")?
+        assert std.sys.Fs.exists("/ws/demo/schema.blood")?
         assert std.sys.Fs.exists("/ws/demo/app_tests.blood")?
         let pkg_src = std.sys.Fs.read_text("/ws/demo/package.blood")?
+        assert pkg_src.contains("toolchain: \"0.0.23\"")
+        assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\"")
         assert pkg_src.contains("Dep { name: \"otel\"")
+        let schema_src = std.sys.Fs.read_text("/ws/demo/schema.blood")?
+        assert schema_src.contains("RouteSpec.from_op")
         let main_src = std.sys.Fs.read_text("/ws/demo/main.blood")?
-        assert main_src.contains("ServerLifecycle.is_ready()")
-        assert main_src.contains("serve_tcp_with_lifecycle")
-        assert main_src.contains("vein.trace.new_tracer_state()")
+        assert main_src.contains("ServiceRuntime.init")
+        assert main_src.contains("dispatch_probe")
+        assert main_src.contains("http.Client.Host")
         assert scan_unaudited_crypto("/ws/demo/main.blood", main_src, "error").len() == 0u64
         std.sys.Stdio.Capture.clear_stdout()
 
@@ -225,7 +229,7 @@ test "vein CLI std.cli parsing rejects unknown flags, handles subcommand --help,
         assert !std.sys.Fs.exists("/ws/dry_oa.json")?
 
         std.sys.Stdio.Capture.clear_stdout()
-        assert run_cli(["map", "--registry-json", "/ws/reg.json", "--filter", "alpha", "--protocol", "http"]) == EXIT_OK
+        assert run_cli(["map", "--registry-json", "/ws/reg.json", "--filter", "alpha"]) == EXIT_OK
         let map_f = std.sys.Stdio.Capture.stdout_text()?
         assert map_f.contains("alpha")
         assert !map_f.contains("beta")
@@ -241,28 +245,31 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
         assert run_cli(["new", "edge-api", "--dir", "/edge", "--preset", "production-proxy", "--json"]) == EXIT_OK
         assert std.sys.Fs.exists("/edge/.env.example")?
         assert std.sys.Fs.exists("/edge/.gitignore")?
+        assert std.sys.Fs.exists("/edge/schema.blood")?
         assert std.sys.Fs.exists("/edge/deploy/Caddyfile")?
-        assert std.sys.Fs.exists("/edge/deploy/envoy.yaml")?
-        assert std.sys.Fs.exists("/edge/deploy/nginx.conf")?
-        assert std.sys.Fs.exists("/edge/deploy/k8s-deployment.yaml")?
-        assert std.sys.Fs.exists("/edge/.github/workflows/ci.yml")?
+        assert !std.sys.Fs.exists("/edge/deploy/envoy.yaml")?
+        assert !std.sys.Fs.exists("/edge/deploy/nginx.conf")?
+        assert !std.sys.Fs.exists("/edge/deploy/k8s-deployment.yaml")?
+        assert !std.sys.Fs.exists("/edge/.github/workflows/ci.yml")?
+        let caddy = std.sys.Fs.read_text("/edge/deploy/Caddyfile")?
+        assert caddy.contains("flush_interval -1")
+        assert caddy.contains("X-Vein-Proxy-Secret")
         assert std.sys.Fs.read_text("/edge/.gitignore")?.contains(".env")
         let edge_main = std.sys.Fs.read_text("/edge/main.blood")?
-        assert edge_main.contains("AsyncSink")
-        assert edge_main.contains("serve_unix_with_lifecycle")
-        assert edge_main.contains("load_runtime_config")
+        assert edge_main.contains("ServiceRuntime.init")
+        assert edge_main.contains("http.Client.Host")
         std.sys.Stdio.Capture.clear_stdout()
 
         assert run_cli(["new", "tmpl-app", "--dir", "/tmpl", "--preset", "https://example.com/vein-template.git", "--dry-run", "--json"]) == EXIT_OK
         assert std.sys.Stdio.Capture.stdout_text()?.contains("git clone --depth 1")
         std.sys.Stdio.Capture.clear_stdout()
 
-        // Negative doctor fixtures for .env hygiene, unredacted secrets, untraced client, and wildcard CORS.
+        // Negative doctor fixtures for .env hygiene, unredacted secrets, untraced client (warning), and wildcard CORS.
         std.sys.Fs.make_dir_all("/hygiene_bad")?
         std.sys.write_text("/hygiene_bad/blood-lint.json", "{\"lexicon\": true}\n")?
         std.sys.write_text("/hygiene_bad/package.blood", "Package { name: \"h\", caps: [] }\n")?
         std.sys.write_text("/hygiene_bad/.env", "API_KEY=secret\n")?
-        std.sys.write_text("/hygiene_bad/cfg.blood", "@derive(config.Config)\npub struct AppCfg {\n    pub api_key: str = \"\"\n    pub safe_token: std.Redacted<str>\n}\nfn f() {\n    let _ = http.Client.execute(req)\n    let _ = ServerOptions { cors_origins: [\"*\"] }\n}\n")?
+        std.sys.write_text("/hygiene_bad/cfg.blood", "@derive(config.Config)\npub struct AppCfg {\n    pub api_key: str = \"\"\n    pub safe_token: std.Redacted<str>\n}\nfn f() {\n    let _ = http.Client.execute(req)\n    let _ = ServerOptions { cors_origins: [\"*\"] }\n    let _ = WsOptions { allowed_origins: [\"*\"] }\n}\n")?
         assert run_cli(["doctor", "--root", "/hygiene_bad", "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
         let diag_out = std.sys.Stdio.Capture.stdout_text()?
         assert diag_out.contains("unignored_dotenv")
@@ -271,15 +278,23 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
         assert !diag_out.contains("safe_token")
         assert diag_out.contains("untraced_http_client")
         assert diag_out.contains("wildcard_cors_origins")
+        assert diag_out.contains("wildcard_ws_origins")
         std.sys.Stdio.Capture.clear_stdout()
 
-        // Positive fixture: .gitignore covers .env and secret field uses NonEmptySecret.
+        // Positive fixture: .gitignore covers .env, secret field uses NonEmptySecret,
+        // pagination tokens are ignored, and advisory warnings do not fail --strict.
         std.sys.Fs.make_dir_all("/hygiene_ok")?
         std.sys.write_text("/hygiene_ok/blood-lint.json", "{\"lexicon\": true}\n")?
         std.sys.write_text("/hygiene_ok/package.blood", "Package { name: \"h\", caps: [] }\n")?
         std.sys.write_text("/hygiene_ok/.env", "API_KEY=secret\n")?
         std.sys.write_text("/hygiene_ok/.gitignore", ".env\n.env.local\n")?
-        std.sys.write_text("/hygiene_ok/cfg.blood", "@derive(config.Config)\npub struct AppCfg {\n    pub api_key: vein.config.NonEmptySecret\n}\n")?
+        std.sys.write_text("/hygiene_ok/cfg.blood", "@derive(config.Config)\npub struct AppCfg {\n    pub api_key: vein.config.NonEmptySecret\n    pub page_token: str = \"\"\n    pub next_token: str = \"\"\n    pub custom_token: str = \"\"\n}\nfn f() {\n    let _ = http.Client.execute(req)\n}\n")?
         assert run_cli(["doctor", "--root", "/hygiene_ok", "--strict", "--json"]) == EXIT_OK
+        let ok_diag = std.sys.Stdio.Capture.stdout_text()?
+        assert ok_diag.contains("\"ok\":true")
+        assert !ok_diag.contains("page_token")
+        assert !ok_diag.contains("next_token")
+        assert ok_diag.contains("custom_token")
+        assert ok_diag.contains("untraced_http_client")
     }
 }

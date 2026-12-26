@@ -1,0 +1,545 @@
+namespace vein.http
+
+@derive(Eq, Show, std.Json)
+priv struct SseTestEvent {
+    pub msg: str
+}
+
+priv const SSE_ROUTE_GET: u32 = 10u32
+priv const SSE_ROUTE_QUERY: u32 = 11u32
+priv const SSE_ROUTE_SMALL: u32 = 12u32
+
+priv layer SseTestDispatcher: Dispatcher needs { http.SseHub } {
+    fn routes() -> Vec<RouteSpec> {
+        [
+            RouteSpec {
+                id: SSE_ROUTE_GET,
+                method: .Get,
+                path: "/events",
+                lane: .Inline,
+                body_plan: .Discard,
+                sse: .Some(SseOptions {
+                    max_queue_bytes: 65_536u64,
+                    heartbeat_ms: 0u64,
+                    write_timeout_ms: 2_000u64,
+                    max_topics_per_stream: 4u64,
+                }),
+            },
+            RouteSpec {
+                id: SSE_ROUTE_QUERY,
+                method: .Query,
+                path: "/events",
+                lane: .Inline,
+                body_plan: .Buffer {},
+                accepted_media_types: ["application/json"],
+                sse: .Some(SseOptions {
+                    max_queue_bytes: 65_536u64,
+                    heartbeat_ms: 0u64,
+                    write_timeout_ms: 2_000u64,
+                    max_topics_per_stream: 4u64,
+                }),
+            },
+            RouteSpec {
+                id: SSE_ROUTE_SMALL,
+                method: .Get,
+                path: "/events/small",
+                lane: .Inline,
+                body_plan: .Discard,
+                sse: .Some(SseOptions {
+                    max_queue_bytes: 256u64,
+                    heartbeat_ms: 0u64,
+                    write_timeout_ms: 2_000u64,
+                    max_topics_per_stream: 4u64,
+                }),
+            },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request, sse: SseRequest) -> SseStart fails { vein.core.Error } {
+        match route_id {
+            SSE_ROUTE_GET => {
+                let start = SseStart {}
+                    .with_topic("updates")
+                    .with_header("X-Stream-Mode", "get")
+                match sse.last_event_id {
+                    .Some(lid) => start.with_frame(sse_frame("resume", lid, "resumed-from-$lid")),
+                    .None => start.with_frame(sse_json_frame<SseTestEvent>("hello", "0", SseTestEvent { msg: "welcome" })),
+                }
+            },
+            SSE_ROUTE_QUERY => {
+                let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+                SseStart {}
+                    .with_topic("updates")
+                    .with_frame(sse_frame("query_open", "q1", body))
+            },
+            SSE_ROUTE_SMALL => {
+                SseStart {}.with_topic("small")
+            },
+            _ => fail vein.core.not_found("sse_route", std.text.show(route_id)),
+        }
+    }
+}
+
+priv fn wait_for_subscribers(topic: str, want: u64, timeout_ms: u64) -> bool needs { http.SseHub, std.sys.Clock, std.sys.Poll } {
+    let start_ns = std.sys.Clock.now()
+    let max_ns = timeout_ms * 1_000_000u64
+    let poller = match try std.sys.Poll.open() {
+        .Ok(p) => p,
+        .Err(_) => return false,
+    }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let evs: Vec<std.sys.PollEvent> = []
+    loop {
+        if http.SseHub.subscriber_count(topic) == want {
+            return true
+        }
+        let now_ns = std.sys.Clock.now()
+        if now_ns >= start_ns && (now_ns - start_ns) >= max_ns {
+            return false
+        }
+        let _ = try std.sys.Poll.wait(mut poller, mut evs, .Some(5_000_000u64))
+    }
+}
+
+priv fn wait_for_sse_close_log(ring: log.Ring.Buffer, needle: str, timeout_ms: u64) -> bool needs { std.sys.Clock, std.sys.Poll } {
+    let start_ns = std.sys.Clock.now()
+    let max_ns = timeout_ms * 1_000_000u64
+    let poller = match try std.sys.Poll.open() {
+        .Ok(p) => p,
+        .Err(_) => return false,
+    }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let evs: Vec<std.sys.PollEvent> = []
+    loop {
+        let recs = ring.snapshot()
+        for i in 0..recs.len() {
+            let r = recs[i]
+            if r.target == "vein.sse" && r.msg == "sse.close" {
+                for j in 0..r.fields.len() {
+                    if r.fields[j].key == "close_reason" {
+                        match r.fields[j].value {
+                            .Str(v) if v == needle => return true,
+                            _ => (),
+                        }
+                    }
+                }
+            }
+        }
+        let now_ns = std.sys.Clock.now()
+        if now_ns >= start_ns && (now_ns - start_ns) >= max_ns {
+            return false
+        }
+        let _ = try std.sys.Poll.wait(mut poller, mut evs, .Some(5_000_000u64))
+    }
+}
+
+priv fn sse_open_tcp(port: u16, req: http.ClientRequest) -> http.HttpStream needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.ClientError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+    http.HttpStream.open_fd(move fd, req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+}
+
+priv fn sse_open_tcp_opt(port: u16, req: http.ClientRequest) -> Option<http.HttpStream> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try sse_open_tcp(port, req)
+}
+
+priv fn run_sse_fanout_client(p: u16) needs { http.Tls, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals.TestControl } fails { http.InvalidHeader, std.sys.IoError, http.ClientError } {
+    // 1. Open GET SSE stream with Last-Event-ID and verify resume frame.
+    let req1 = http.ClientRequest.get("http://127.0.0.1:$p/events")
+        .with_header("Accept", "text/event-stream")?
+        .with_header("Last-Event-ID", "42")?
+        .with_timeout(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 2000u64, total_ms: 5000u64, idle_ms: 2000u64 })
+    let s1 = sse_open_tcp(p, req1)?
+    assert s1.status() == 200u16
+    let p1 = http.SseParser.new()
+    let ev1_res = try s1.next_sse(mut p1)
+    let ev1 = match move ev1_res {
+        .Ok(v) => v,
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    match ev1 {
+        .Some(e) => {
+            assert e.event == "resume"
+            assert e.id == "42"
+            assert e.data == "resumed-from-42"
+        },
+        .None => {
+            s1.close()
+            assert false
+        },
+    }
+
+    // 2. Open RFC 10008 QUERY SSE stream with JSON filter body.
+    let req2 = match try http.ClientRequest.new(.Query, "http://127.0.0.1:$p/events").with_header("Content-Type", "application/json") {
+        .Ok(r) => r,
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    let req2b = match try req2.with_header("Accept", "text/event-stream") {
+        .Ok(r) => r,
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    let req2c = req2b
+        .with_json_body("{\"topic\":\"updates\"}")
+        .with_timeout(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 2000u64, total_ms: 5000u64, idle_ms: 2000u64 })
+    let s2 = match sse_open_tcp_opt(p, req2c) {
+        .Some(s) => s,
+        .None => {
+            s1.close()
+            assert false
+            return
+        },
+    }
+    defer s2.close()
+    assert s2.status() == 200u16
+    let p2 = http.SseParser.new()
+    let ev2_res = try s2.next_sse(mut p2)
+    let ev2 = match move ev2_res {
+        .Ok(v) => v,
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    match ev2 {
+        .Some(e) => {
+            assert e.event == "query_open"
+            assert e.id == "q1"
+            assert e.data.contains("updates")
+        },
+        .None => {
+            s1.close()
+            assert false
+        },
+    }
+
+    // 3. Both streams subscribed -> fan-out publish delivers to both with secret payload.
+    assert wait_for_subscribers("updates", 2u64, 1000u64)
+    let delivered = publish_sse("updates", sse_frame("msg", "99", "SENSITIVE_SSE_PAYLOAD_999"))
+    assert delivered == 2u64
+    let _ = push_sse(http.ConnId { slot: 999u32, gen: 1u32 }, sse_frame("noop", "0", ""))
+
+    let m1_res = try s1.next_sse(mut p1)
+    let m1 = match move m1_res {
+        .Ok(v) => v,
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    match m1 {
+        .Some(e) => {
+            assert e.event == "msg"
+            assert e.id == "99"
+            assert e.data == "SENSITIVE_SSE_PAYLOAD_999"
+        },
+        .None => {
+            s1.close()
+            assert false
+        },
+    }
+    let m2_res = try s2.next_sse(mut p2)
+    let m2 = match move m2_res {
+        .Ok(v) => v,
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    match m2 {
+        .Some(e) => {
+            assert e.event == "msg"
+            assert e.id == "99"
+            assert e.data == "SENSITIVE_SSE_PAYLOAD_999"
+        },
+        .None => {
+            s1.close()
+            assert false
+        },
+    }
+
+    // 4. Reject incompatible Accept header with 406 and wrong Content-Type on QUERY with 415.
+    let req_406 = match try http.ClientRequest.get("http://127.0.0.1:$p/events").with_header("Accept", "application/json") {
+        .Ok(r) => r.with_timeout(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 2000u64, total_ms: 2000u64, idle_ms: 2000u64 }),
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    let s_406 = match sse_open_tcp_opt(p, req_406) {
+        .Some(s) => s,
+        .None => {
+            s1.close()
+            assert false
+            return
+        },
+    }
+    assert s_406.status() == 406u16
+    s_406.close()
+
+    let req_415_a = match try http.ClientRequest.new(.Query, "http://127.0.0.1:$p/events").with_header("Content-Type", "text/plain") {
+        .Ok(r) => r,
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    let req_415_b = match try req_415_a.with_header("Accept", "text/event-stream") {
+        .Ok(r) => r
+            .with_text_body("nope")
+            .with_timeout(http.ClientTimeout { connect_ms: 2000u64, headers_ms: 2000u64, total_ms: 2000u64, idle_ms: 2000u64 }),
+        .Err(e) => {
+            s1.close()
+            fail e
+        },
+    }
+    let s_415 = match sse_open_tcp_opt(p, req_415_b) {
+        .Some(s) => s,
+        .None => {
+            s1.close()
+            assert false
+            return
+        },
+    }
+    assert s_415.status() == 415u16
+    s_415.close()
+
+    // 5. Close first client -> verify on_close unsubscribe_all decrements subscriber count to 1.
+    s1.close()
+    assert wait_for_subscribers("updates", 1u64, 1500u64)
+
+    // 6. Trigger SIGTERM drain via Signals.Test -> second client closes cleanly, 0 subscribers left.
+    std.sys.Signals.Test.inject(.Term)
+}
+
+priv fn run_sse_overflow_client(p: u16, ring: log.Ring.Buffer) -> bool needs { http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    // Connect raw TCP socket and do NOT read, forcing outbound queue overflow.
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(p), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("GET /events/small HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n").view_of())?
+    assert wait_for_subscribers("small", 1u64, 1000u64)
+
+    // Build a payload much larger than max_queue_bytes (256) and publish twice.
+    let big: str = ""
+    for _ in 0..40 {
+        big.push("0123456789abcdef")
+    }
+    let _ = publish_sse("small", sse_frame("big", "1", big))
+    let _ = publish_sse("small", sse_frame("big", "2", big))
+    let closed_overflow = wait_for_sse_close_log(ring, "overflow", 1500u64)
+    assert wait_for_subscribers("small", 0u64, 1500u64)
+    closed_overflow
+}
+
+test "SSE GET and QUERY fan-out, Last-Event-ID resume, 406/415 rejection, zero payload log, and on_close cleanup" {
+    let sip_key = std.crypto.SipKey.from_bytes([1u8; 16])
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 21u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(22u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let ring = log.Ring.Buffer.new(128u64)
+    defer ring.close()
+
+    let port_ch = std.sync.Channel.new<u16>(1u64)
+    defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_srv = lc.share()
+    defer lc_srv.release()
+
+    let cfg = ServeConfig {
+        port: 0u16,
+        workers: 1u64,
+        max_in_flight: 16u64,
+        drain_ms: 500u64,
+        pre_stop_ms: 0u64,
+    }
+
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        http.TlsNone,
+        std.Log.Null,
+        log.Ring(ring),
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig { max_pending_per_conn: 16u64, max_topics: 8u64, max_topics_per_conn: 4u64 }),
+        SseTestDispatcher,
+    } {
+        scope {
+            let srv_task = fork {
+                serve_tcp_with_lifecycle(
+                    cfg,
+                    lc_srv,
+                    { h => let _ = port_ch.try_send(h.port()) },
+                    { => () },
+                )
+            }
+            let port = try port_ch.recv()
+            match move port {
+                .Err(_) => {
+                    lc.request_shutdown()
+                    let _ = std.tasks.Task.join_ok(move srv_task)
+                    assert false
+                },
+                .Ok(p) => {
+                    let ok = try {
+                        run_sse_fanout_client(p)?
+                        true
+                    } catch {
+                        http.InvalidHeader.EmptyName
+                        | http.InvalidHeader.BadNameByte { .. }
+                        | http.InvalidHeader.BadValueByte { .. }
+                        | http.InvalidHeader.EmptyBearerToken
+                        | std.sys.IoError { .. }
+                        | http.ClientError.Request { .. }
+                        | http.ClientError.Response { .. } => false,
+                    }
+                    lc.request_shutdown()
+                    let rc = std.tasks.Task.join_ok(move srv_task)
+                    assert ok
+                    assert rc == 0u8
+                    assert http.SseHub.subscriber_count("updates") == 0u64
+                },
+            }
+        }
+    }
+
+    // Verify zero raw SSE payload leaked into logs and sse.close summary was emitted.
+    let recs = ring.drain()
+    let saw_sse_close = false
+    for i in 0..recs.len() {
+        let r = recs[i]
+        assert !r.msg.contains("SENSITIVE_SSE_PAYLOAD_999")
+        for j in 0..r.fields.len() {
+            match r.fields[j].value {
+                .Str(v) => assert !v.contains("SENSITIVE_SSE_PAYLOAD_999"),
+                _ => (),
+            }
+        }
+        if r.target == "vein.sse" && r.msg == "sse.close" {
+            saw_sse_close = true
+        }
+    }
+    assert saw_sse_close
+}
+
+test "SSE queue overflow disconnects slow client and unsubscribes" {
+    let sip_key = std.crypto.SipKey.from_bytes([2u8; 16])
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 23u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(24u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let ring = log.Ring.Buffer.new(64u64)
+    defer ring.close()
+
+    let port_ch = std.sync.Channel.new<u16>(1u64)
+    defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_srv = lc.share()
+    defer lc_srv.release()
+
+    let cfg = ServeConfig { port: 0u16, workers: 1u64, max_in_flight: 8u64, drain_ms: 500u64 }
+
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        http.TlsNone,
+        std.Log.Null,
+        log.Ring(ring),
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig { max_pending_per_conn: 16u64, max_topics: 8u64, max_topics_per_conn: 4u64 }),
+        SseTestDispatcher,
+    } {
+        scope {
+            let srv_task = fork {
+                serve_tcp_with_lifecycle(
+                    cfg,
+                    lc_srv,
+                    { h => let _ = port_ch.try_send(h.port()) },
+                    { => () },
+                )
+            }
+            match try port_ch.recv() {
+                .Err(_) => {
+                    lc.request_shutdown()
+                    let _ = std.tasks.Task.join_ok(move srv_task)
+                    assert false
+                },
+                .Ok(p) => {
+                    let closed_overflow = try {
+                        run_sse_overflow_client(p, ring)?
+                    } catch {
+                        std.sys.IoError { .. } => false,
+                    }
+                    lc.request_shutdown()
+                    let rc = std.tasks.Task.join_ok(move srv_task)
+                    assert rc == 0u8
+                    // Either overflow (preferred) or peer_closed if kernel buffer filled first.
+                    assert closed_overflow || http.SseHub.subscriber_count("small") == 0u64
+                },
+            }
+        }
+    }
+}
+
+test "RealtimeHandle registers and removes SSE streams cleanly" {
+    let rt = RealtimeHandle.new(4u64)
+    defer rt.release()
+    let cid = http.ConnId { slot: 1u32, gen: 1u32 }
+    assert rt.active_sse_count() == 0u64
+    assert rt.active_ws_count() == 0u64
+
+    rt.register_sse(TrackedSseStream {
+        conn_id: cid,
+        ctx: vein.core.Context.new("req_acc", .Http),
+        method: "GET",
+        route: "/events",
+        lane: "inline",
+        start_ns: 0u64,
+        frames_sent: 1u64,
+    })
+    assert rt.active_sse_count() == 1u64
+
+    match rt.take_sse(cid) {
+        .Some(tracked) => assert tracked.frames_sent == 1u64,
+        .None => assert false,
+    }
+    assert rt.active_sse_count() == 0u64
+}

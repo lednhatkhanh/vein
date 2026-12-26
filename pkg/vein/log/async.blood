@@ -85,6 +85,14 @@ pub fn AsyncWriter.share(w: AsyncWriter) -> AsyncWriter {
     }
 }
 
+/// Closes the underlying producer sink so a background `AsyncDrain.run_until_closed` exits
+/// after draining all queued records.
+pub fn AsyncWriter.close_channel(w: AsyncWriter) {
+    std.sync.Shared.with_mutex(w.sink) { mut s =>
+        s.close()
+    }
+}
+
 pub fn AsyncWriter.release(move w: AsyncWriter) {
     let AsyncWriter { sink, queued, stats, sink_state, .. } = move w
     std.sync.Shared.release_mutex_with<std.sync.Sink<str>>(move sink) { move inner =>
@@ -268,11 +276,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys
             duration_ns: 0u64,
             status: .Unset,
         }
-        let line = if should_use_pretty(writer.config) {
-            format_pretty_line(rec)
-        } else {
-            format_jsonl_line(rec, writer.config.max_line_bytes)
-        }
+        let line = format_record_for_config(writer.config, rec)
         let _ = writer.enqueue(level, move line)
     }
     fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
@@ -294,11 +298,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys
             duration_ns: 0u64,
             status: .Unset,
         }
-        let line = if should_use_pretty(writer.config) {
-            format_pretty_line(rec)
-        } else {
-            format_jsonl_line(rec, writer.config.max_line_bytes)
-        }
+        let line = format_record_for_config(writer.config, rec)
         let _ = writer.enqueue(level, move line)
         .Some(std.log.SpanOpen.new(child_sc, parent_id, now_ns))
     }
@@ -318,11 +318,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Stdio, std.sys
             duration_ns: dur,
             status,
         }
-        let line = if should_use_pretty(writer.config) {
-            format_pretty_line(rec)
-        } else {
-            format_jsonl_line(rec, writer.config.max_line_bytes)
-        }
+        let line = format_record_for_config(writer.config, rec)
         let _ = writer.enqueue(writer.config.min_level, move line)
     }
 }

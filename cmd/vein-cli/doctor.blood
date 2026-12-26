@@ -79,7 +79,8 @@ pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diag
             })
         }
         if is_pkg_lib {
-            if line.contains("dbg(") || line.contains("Stdio.write_out(") || line.contains("std.os.print(") {
+            let allow_stdout_export = path.ends_with("pkg/vein/http/runtime.blood")
+            if line.contains("dbg(") || line.contains("std.os.print(") || (!allow_stdout_export && line.contains("Stdio.write_out(")) {
                 diags.push(Diagnostic {
                     severity: severity.clone(),
                     code: "raw_lib_output",
@@ -101,16 +102,30 @@ pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diag
     diags
 }
 
-priv fn is_secret_field_name(name: str) -> bool {
+priv fn secret_field_severity(name: str, strict_severity: str) -> Option<str> {
     let lower = name.lower()
-    lower.contains("password")
+    if lower == "page_token" || lower == "next_token" || lower == "cursor_token" || lower == "continuation_token" {
+        return .None
+    }
+    if lower.contains("password")
         || lower.contains("passwd")
         || lower.contains("secret")
         || lower.contains("api_key")
         || lower.contains("apikey")
-        || lower.contains("token")
         || lower.contains("private_key")
         || lower.contains("auth_key")
+        || lower.contains("access_token")
+        || lower.contains("refresh_token")
+        || lower.contains("id_token")
+        || lower.contains("auth_token")
+        || lower.contains("bearer_token")
+    {
+        return .Some(strict_severity.clone())
+    }
+    if lower.contains("token") {
+        return .Some("warning")
+    }
+    .None
 }
 
 /// Checks `@derive(config.Config)` structs for secret-named fields using plain `str`
@@ -161,13 +176,16 @@ pub fn scan_config_secrets(path: str, content: str, severity: str) -> Vec<Diagno
                             || field_ty.starts_with("str=")
                             || field_ty.starts_with("str,")
                             || field_ty.starts_with("Option<str>")
-                        if is_secret_field_name(field_name) && !is_redacted && is_plain_str {
-                            diags.push(Diagnostic {
-                                severity: severity.clone(),
-                                code: "unredacted_config_secret",
-                                message: "config field '$field_name' looks secret on line ${i + 1u64}; use std.Redacted<str> or vein.config.NonEmptySecret",
-                                path: path.clone(),
-                            })
+                        if !is_redacted && is_plain_str {
+                            match secret_field_severity(field_name, severity) {
+                                .Some(field_sev) => diags.push(Diagnostic {
+                                    severity: field_sev,
+                                    code: "unredacted_config_secret",
+                                    message: "config field '$field_name' looks secret on line ${i + 1u64}; use std.Redacted<str> or vein.config.NonEmptySecret",
+                                    path: path.clone(),
+                                }),
+                                .None => (),
+                            }
                         }
                     },
                     .Err(_) => (),
@@ -192,7 +210,7 @@ priv fn scan_runtime_hygiene(path: str, content: str, severity: str, mut diags: 
                 || (i >= 3u64 && lines[i - 3u64].contains("ClientPropagator"))
             if !prev_has_prop {
                 diags.push(Diagnostic {
-                    severity: severity.clone(),
+                    severity: "warning",
                     code: "untraced_http_client",
                     message: "direct http.Client call on line ${i + 1u64}; use vein.trace.send_traced or ClientPropagator",
                     path: path.clone(),
@@ -204,6 +222,14 @@ priv fn scan_runtime_hygiene(path: str, content: str, severity: str, mut diags: 
                 severity: severity.clone(),
                 code: "wildcard_cors_origins",
                 message: "wildcard CORS origin on line ${i + 1u64}; specify explicit allowlisted origins",
+                path: path.clone(),
+            })
+        }
+        if line.contains("allowed_origins: [\"*\"]") {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "wildcard_ws_origins",
+                message: "wildcard WebSocket origin on line ${i + 1u64}; specify explicit allowlisted origins",
                 path: path.clone(),
             })
         }

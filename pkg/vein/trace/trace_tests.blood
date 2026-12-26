@@ -1,6 +1,6 @@
 namespace vein.trace
 
-test "RequestIdPolicy validates ASCII length and regenerates invalid IDs" {
+test "validate_request_id enforces ASCII printable characters and length" {
     assert validate_request_id("req_abc-123.XYZ")
     assert !validate_request_id("")
     assert !validate_request_id("has space")
@@ -11,20 +11,6 @@ test "RequestIdPolicy validates ASCII length and regenerates invalid IDs" {
         too_long.push_byte('a')
     }
     assert !validate_request_id(too_long.to_str()?)
-
-    let gen1 = otel.IdGenerator.seeded(99u64)
-    let id_trust = resolve_request_id_seeded(.TrustIncoming, .Some("req_from_edge"), mut gen1)
-    assert id_trust == "req_from_edge"
-
-    let gen2 = otel.IdGenerator.seeded(99u64)
-    let id_bad = resolve_request_id_seeded(.TrustIncoming, .Some("bad\nid"), mut gen2)
-    assert id_bad.starts_with("req_")
-    assert id_bad != "bad\nid"
-
-    let gen3 = otel.IdGenerator.seeded(99u64)
-    let id_always = resolve_request_id_seeded(.AlwaysGenerate, .Some("req_from_edge"), mut gen3)
-    assert id_always.starts_with("req_")
-    assert id_always != "req_from_edge"
 }
 
 test "non-zero SpanContext bridge handles valid and invalid contexts" {
@@ -49,13 +35,15 @@ test "non-zero SpanContext bridge handles valid and invalid contexts" {
     }
 }
 
-test "baggage allowlist drops disallowed keys" {
-    let extracted = extract_baggage_allowlisted(
-        "tenant=acme;meta=1, secret_key=should_drop, region=us-east1",
-        ["tenant", "region"],
-    )
-    assert extracted.len() == 2u64
-    let hdr = format_baggage_header(extracted.view_of(), ["tenant", "region"])
+test "baggage allowlist drops disallowed keys when applied and injected" {
+    let incoming = http.ClientHeaders.new()
+    incoming.set("baggage", "tenant=acme;meta=1, secret_key=should_drop, region=us-east1")?
+    let ctx = vein.core.Context.new("req_bag", .Http)
+    let _ = apply_incoming_headers(mut ctx, incoming, PropagationConfig { baggage_allowlist: ["tenant", "region"] })
+    assert ctx.baggage.len() == 2u64
+    let outgoing = http.ClientHeaders.new()
+    inject_http(ctx, mut outgoing, ["tenant", "region"])
+    let hdr = outgoing.get("baggage") ?? ""
     assert hdr.contains("tenant=acme")
     assert hdr.contains("region=us-east1")
     assert !hdr.contains("secret_key")
@@ -234,7 +222,7 @@ test "send_traced and ClientPropagator record Ok, 5xx, and transport errors and 
     assert spans[5].status.code == .Error
 }
 
-test "resolve_request_id, MemoryCollector.spans/clear, and Tracer.Batch work deterministically" {
+test "MemoryCollector.spans/clear and Tracer.Batch work deterministically" {
     let collector = MemoryCollector.new()
     defer collector.release()
     let processor = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("vein-test"))
@@ -249,15 +237,6 @@ test "resolve_request_id, MemoryCollector.spans/clear, and Tracer.Batch work det
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, Tracer.Batch(proc_layer, ts_layer) } {
         let prod_ts = new_tracer_state()?
         std.sync.Shared.release_mutex(move prod_ts)
-
-        let kept = resolve_request_id(.TrustIncoming, .Some("req_valid-1"))?
-        assert kept == "req_valid-1"
-        let regen = resolve_request_id(.TrustIncoming, .Some("bad\nid"))?
-        assert regen.starts_with("req_")
-        assert regen.len() == 36u64
-        let forced = resolve_request_id(.AlwaysGenerate, .Some("req_valid-1"))?
-        assert forced.starts_with("req_")
-        assert forced != "req_valid-1"
 
         let sp = Tracer.start_span("batch.op", .Server, otel.SpanContext.invalid())
         let rid = Tracer.next_request_id()
@@ -312,7 +291,7 @@ test "OTLP env config, resource merging, probe unsampling, queue drops, and orde
     let ts_layer = ts.share()
     defer std.sync.Shared.release_mutex(move ts_layer)
 
-    let (lw, ld) = vein.log.new_async_sink(vein.log.Config { output: .Stdout, format: .OtelJson, min_level: .Info }, vein.log.AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
+    let (lw, ld) = vein.log.new_async_sink(vein.log.Config { output: .Stdout, format: .Jsonl, min_level: .Info }, vein.log.AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
     defer lw.release()
     defer ld.close()
     let _ = lw.enqueue(.Info, "{\"msg\":\"tail\"}")

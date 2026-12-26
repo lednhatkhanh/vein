@@ -1,0 +1,258 @@
+{
+  "service_name": "realtime-chat",
+  "version": "0.1.0",
+  "types": [
+    {
+      "name": "HealthOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "status",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "ChatMessage",
+      "doc": "Realtime chat message payload",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "room",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "text",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "PostMessageInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "room",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "text",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "FeedFilterInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "room",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ops": [
+    {
+      "name": "health",
+      "kind": "Query",
+      "doc": "Liveness probe",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/healthz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "ready",
+      "kind": "Query",
+      "doc": "Readiness probe wired to ServerLifecycle",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/readyz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "post_message",
+      "kind": "Mutation",
+      "doc": "Publish a chat message to SSE and WebSocket subscribers",
+      "deprecated": null,
+      "input_type": "PostMessageInput",
+      "output_type": "ChatMessage",
+      "idempotent": false,
+      "http": {
+        "method": "POST",
+        "path": "/messages",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 201,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "stream_feed",
+      "kind": "Stream",
+      "doc": "Live SSE message feed",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "ChatMessage",
+      "idempotent": false,
+      "http": {
+        "method": "GET",
+        "path": "/events/feed",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "query_feed",
+      "kind": "Stream",
+      "doc": "Filtered SSE message feed via RFC 10008 QUERY",
+      "deprecated": null,
+      "input_type": "FeedFilterInput",
+      "output_type": "ChatMessage",
+      "idempotent": false,
+      "http": {
+        "method": "QUERY",
+        "path": "/events/feed",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "chat_ws",
+      "kind": "BidiStream",
+      "doc": "Bidirectional WebSocket chat room",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "ChatMessage",
+      "idempotent": false,
+      "http": {
+        "method": "GET",
+        "path": "/ws/chat",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 101,
+        "deprecation_at": null
+      }
+    }
+  ]
+}

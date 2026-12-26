@@ -1,0 +1,502 @@
+namespace vein.http
+
+priv const WS_ROUTE_CHAT: u32 = 20u32
+priv const WS_ROUTE_STRICT: u32 = 21u32
+
+priv fn ws_test_opts() -> WsOptions {
+    WsOptions {
+        allowed_origins: ["https://app.example"],
+        allow_missing_origin: false,
+        subprotocols: ["vein.chat.v1"],
+        require_subprotocol: false,
+        max_frame_bytes: 128u64,
+        max_message_bytes: 160u64,
+        max_outbound_queue: 32u64,
+        ping_interval_ms: 0u64,
+        idle_timeout_ms: 0u64,
+        close_timeout_ms: 500u64,
+    }
+}
+
+priv fn ws_idle_opts() -> WsOptions {
+    WsOptions {
+        allowed_origins: ["https://app.example"],
+        allow_missing_origin: false,
+        max_frame_bytes: 128u64,
+        max_message_bytes: 160u64,
+        max_outbound_queue: 16u64,
+        ping_interval_ms: 0u64,
+        idle_timeout_ms: 80u64,
+        close_timeout_ms: 500u64,
+    }
+}
+
+priv layer WsTestDispatcher(hub: WsHub): Dispatcher {
+    fn routes() -> Vec<RouteSpec> {
+        [
+            RouteSpec {
+                id: WS_ROUTE_CHAT,
+                method: .Get,
+                path: "/ws/chat",
+                lane: .Inline,
+                body_plan: .Discard,
+                ws: .Some(ws_test_opts()),
+            },
+            RouteSpec {
+                id: WS_ROUTE_STRICT,
+                method: .Get,
+                path: "/ws/idle",
+                lane: .Inline,
+                body_plan: .Discard,
+                ws: .Some(ws_idle_opts()),
+            },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn on_ws_upgrade(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request, info: WsUpgradeInfo) -> WsAccept fails { vein.core.Error } {
+        WsAccept { subprotocol: info.selected_subprotocol.clone(), session_tag: "chat" }
+    }
+    fn on_ws_open(route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, sender: WsSender) {
+        if route_id == WS_ROUTE_CHAT {
+            let _ = hub.join("room1", sender.share())
+        }
+    }
+    fn on_ws_message(route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, msg: http.WsMessage, sender: WsSender) {
+        if route_id != WS_ROUTE_CHAT {
+            return
+        }
+        match msg {
+            .Text(txt) => {
+                if txt.starts_with("bcast:") {
+                    let _ = hub.broadcast_text("room1", txt)
+                } else if txt == "bbin" {
+                    let _ = hub.broadcast_binary("room1", [9u8, 8u8])
+                } else if txt == "pingme" {
+                    let _ = sender.send_ping([7u8])
+                } else if txt == "bye" {
+                    let _ = sender.close(http.WS_CLOSE_NORMAL, "bye")
+                } else {
+                    let _ = sender.send_text("echo:$txt")
+                }
+            },
+            .Binary(bytes) => {
+                let _ = sender.send_binary(bytes.view_of())
+            },
+        }
+    }
+    fn on_ws_close(_route_id: u32, _ctx: vein.core.Context, info: WsSessionInfo, _close: WsCloseSummary) {
+        hub.leave_all(info.conn_id)
+    }
+}
+
+priv fn raw_http_exchange(port: u16, req_str: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(req_str).view_of())?
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut buf, 4096u64)?
+    std.text.from_utf8_slice(buf.view_of()) ?? ""
+}
+
+priv fn ws_upgrade_raw(port: u16, path: str, origin: str, extra: [u8], subproto: str = "") -> (std.os.Fd, std.bytes.Bytes, str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let proto_line = if subproto.is_empty() { "" } else { "Sec-WebSocket-Protocol: $subproto\r\n" }
+    let req = "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: $origin\r\n$proto_line\r\n"
+    let payload: std.bytes.Bytes = std.bytes.Bytes.new()
+    payload.push_str(req)
+    if extra.len() > 0u64 {
+        payload.push_bytes(extra)
+    }
+    std.sys.Net.send(fd, payload.view_of())?
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let end_hdr: u64 = 0u64
+    let head_str: str = ""
+    loop {
+        let got = std.sys.Net.recv_upto(fd, mut rx, 4096u64)?
+        if got == 0u64 { break }
+        let s = std.text.from_utf8_slice(rx.view_of()) ?? ""
+        match try s.find("\r\n\r\n") {
+            .Ok(pos) => {
+                end_hdr = pos + 4u64
+                head_str = s[0..end_hdr].clone()
+                break
+            },
+            .Err(_) => continue,
+        }
+    }
+    let tail: std.bytes.Bytes = std.bytes.Bytes.new()
+    if end_hdr > 0u64 && end_hdr < rx.len() {
+        tail.push_bytes(rx.view_of()[end_hdr..rx.len()])
+    }
+    (move fd, move tail, head_str)
+}
+
+priv fn recv_one_ws_frame(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> http.WsFrame needs { std.sys.Net } fails { std.sys.IoError } {
+    loop {
+        match http.ws_decode_frame(rx.view_of(), 65_536u64) {
+            .Frame { frame, consumed } => {
+                let rem = if consumed < rx.len() { rx.view_of()[consumed..rx.len()].to_vec() } else { [] }
+                rx.clear()
+                if rem.len() > 0u64 { rx.push_bytes(rem.view_of()) }
+                return frame
+            },
+            .Incomplete => {
+                let got = std.sys.Net.recv_upto(fd, mut rx, 4096u64)?
+                if got == 0u64 {
+                    return http.WsFrame { fin: true, opcode: http.WS_OPCODE_CLOSE, payload: [], masked: false }
+                }
+            },
+            .TooLarge { .. } | .Malformed => {
+                return http.WsFrame { fin: true, opcode: http.WS_OPCODE_CLOSE, payload: [], masked: false }
+            },
+        }
+    }
+}
+
+priv fn frame_close_code(frame: http.WsFrame) -> u16 {
+    if frame.opcode == http.WS_OPCODE_CLOSE && frame.payload.len() >= 2u64 {
+        (frame.payload[0].to_u16() << 8) | frame.payload[1].to_u16()
+    } else {
+        0u16
+    }
+}
+
+test "WebSocket route compile guards and worker-lane 501 rejection" {
+    let bad_lane = try CompiledRoutes.compile(
+        [RouteSpec { id: 1u32, method: .Get, path: "/ws", lane: .Worker, ws: .Some(ws_test_opts()) }],
+        [],
+        "",
+    )
+    assert bad_lane.is_err()
+
+    let bad_method = try CompiledRoutes.compile(
+        [RouteSpec { id: 1u32, method: .Post, path: "/ws", lane: .Inline, ws: .Some(ws_test_opts()) }],
+        [],
+        "",
+    )
+    assert bad_method.is_err()
+
+    let bad_origin = try CompiledRoutes.compile(
+        [RouteSpec {
+            id: 1u32,
+            method: .Get,
+            path: "/ws",
+            lane: .Inline,
+            ws: .Some(WsOptions { allowed_origins: ["*"] }),
+        }],
+        [],
+        "",
+    )
+    assert bad_origin.is_err()
+
+    // Worker lane execution of a WS route returns 501 Problem Details.
+    let sip_key = std.crypto.SipKey.from_bytes([3u8; 16])
+    let hub = WsHub.new(sip_key)
+    defer hub.close()
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 31u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(32u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let opts = ServerOptions {}
+    let compiled = CompiledRoutes.compile(
+        [RouteSpec { id: WS_ROUTE_CHAT, method: .Get, path: "/ws/chat", lane: .Inline, body_plan: .Discard, ws: .Some(ws_test_opts()) }],
+        [],
+        "",
+    )?
+    let no_rt: Option<RealtimeHandle> = .None
+    defer RealtimeHandle.release_opt(move no_rt)
+    let raw = http.TestReq.get("/ws/chat").to_http1_bytes()?
+    let head = http.parse_head(raw.view_of(), raw.len())?
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw.view_of())
+    let req = http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: raw.len().to_u32(), len: 0u32 } }, move rx)
+    let meta = http.RequestMeta {
+        request_id: 1u64,
+        start_ns: 0u64,
+        conn_id: http.ConnId { slot: 0u32, gen: 1u32 },
+        route_id: WS_ROUTE_CHAT,
+        match_status: 200u16,
+        body_plan: .Discard,
+        trace: .None,
+        cancelled: false,
+    }
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        http.SseHub.None,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        WsTestDispatcher(hub),
+    } {
+        match execute_request_compiled(meta, mut req, opts, compiled, true, no_rt) {
+            .Reply(res) => assert res.status == 501u16,
+            _ => assert false,
+        }
+    }
+}
+
+priv fn run_ws_client_suite(p: u16, hub: WsHub) needs { std.sys.Net, std.sys.Signals.TestControl } fails { std.sys.IoError } {
+    let mask: [u8; 4] = [0x37u8, 0xfau8, 0x21u8, 0x3du8]
+
+    // 1. Handshake rejections: missing Origin (403), bad Origin (403), wrong version (426), bad key (400).
+    let r_no_orig = raw_http_exchange(p, "GET /ws/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")?
+    assert r_no_orig.starts_with("HTTP/1.1 403")
+    let r_bad_orig = raw_http_exchange(p, "GET /ws/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://evil.example\r\n\r\n")?
+    assert r_bad_orig.starts_with("HTTP/1.1 403")
+    let r_bad_ver = raw_http_exchange(p, "GET /ws/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 12\r\nOrigin: https://app.example\r\n\r\n")?
+    assert r_bad_ver.starts_with("HTTP/1.1 426")
+    assert r_bad_ver.contains("Sec-WebSocket-Version: 13")
+    let r_bad_key = raw_http_exchange(p, "GET /ws/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: bad\r\nSec-WebSocket-Version: 13\r\nOrigin: https://app.example\r\n\r\n")?
+    assert r_bad_key.starts_with("HTTP/1.1 400")
+
+    // 2. Valid upgrade + subprotocol negotiation + pipelined frame bytes!
+    let piped = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("SECRET_WS_MSG_777").view_of(), .Some(mask))
+    let (fd1, tail1, head1) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", piped.view_of(), "other, vein.chat.v1")?
+    defer std.sys.Net.close_quiet(move fd1)
+    assert head1.starts_with("HTTP/1.1 101")
+    assert head1.contains("Sec-WebSocket-Protocol: vein.chat.v1")
+    let f_echo = recv_one_ws_frame(fd1, mut tail1)?
+    assert f_echo.opcode == http.WS_OPCODE_TEXT
+    assert (std.text.from_utf8_slice(f_echo.payload.view_of()) ?? "") == "echo:SECRET_WS_MSG_777"
+
+    // 3. Multi-fragment TEXT message reassembly + binary round-trip + Ping/Pong.
+    let frag1 = http.ws_encode_frame(false, http.WS_OPCODE_TEXT, std.bytes.of_str("hel").view_of(), .Some(mask))
+    let frag2 = http.ws_encode_frame(true, http.WS_OPCODE_CONTINUATION, std.bytes.of_str("lo").view_of(), .Some(mask))
+    std.sys.Net.send(fd1, frag1.view_of())?
+    std.sys.Net.send(fd1, frag2.view_of())?
+    let f_frag = recv_one_ws_frame(fd1, mut tail1)?
+    assert f_frag.opcode == http.WS_OPCODE_TEXT
+    assert (std.text.from_utf8_slice(f_frag.payload.view_of()) ?? "") == "echo:hello"
+
+    let bin_frame = http.ws_encode_frame(true, http.WS_OPCODE_BINARY, [1u8, 2u8, 3u8], .Some(mask))
+    std.sys.Net.send(fd1, bin_frame.view_of())?
+    let f_bin = recv_one_ws_frame(fd1, mut tail1)?
+    assert f_bin.opcode == http.WS_OPCODE_BINARY
+    assert f_bin.payload == [1u8, 2u8, 3u8]
+
+    let ping_frame = http.ws_encode_frame(true, http.WS_OPCODE_PING, std.bytes.of_str("p").view_of(), .Some(mask))
+    std.sys.Net.send(fd1, ping_frame.view_of())?
+    let f_pong = recv_one_ws_frame(fd1, mut tail1)?
+    assert f_pong.opcode == http.WS_OPCODE_PONG
+    assert f_pong.payload == std.bytes.of_str("p")
+
+    let f_sping_req = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("pingme").view_of(), .Some(mask))
+    std.sys.Net.send(fd1, f_sping_req.view_of())?
+    let f_sping = recv_one_ws_frame(fd1, mut tail1)?
+    assert f_sping.opcode == http.WS_OPCODE_PING
+    assert f_sping.payload == [7u8]
+
+    // 4. Second client joins room1 -> capacity cap (max=2) sheds 3rd upgrade with 503 + Retry-After.
+    let (fd2, tail2, head2) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    defer std.sys.Net.close_quiet(move fd2)
+    assert head2.starts_with("HTTP/1.1 101")
+    let r_503 = raw_http_exchange(p, "GET /ws/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://app.example\r\n\r\n")?
+    assert r_503.starts_with("HTTP/1.1 503")
+    assert r_503.contains("Retry-After:")
+
+    // 5. Broadcast (text & binary) reaches both clients.
+    assert hub.member_count("room1") == 2u64
+    let bcast = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("bcast:hi").view_of(), .Some(mask))
+    std.sys.Net.send(fd1, bcast.view_of())?
+    let b1 = recv_one_ws_frame(fd1, mut tail1)?
+    let b2 = recv_one_ws_frame(fd2, mut tail2)?
+    assert (std.text.from_utf8_slice(b1.payload.view_of()) ?? "") == "bcast:hi"
+    assert (std.text.from_utf8_slice(b2.payload.view_of()) ?? "") == "bcast:hi"
+
+    let bbcast = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("bbin").view_of(), .Some(mask))
+    std.sys.Net.send(fd1, bbcast.view_of())?
+    let bb1 = recv_one_ws_frame(fd1, mut tail1)?
+    let bb2 = recv_one_ws_frame(fd2, mut tail2)?
+    assert bb1.opcode == http.WS_OPCODE_BINARY
+    assert bb1.payload == [9u8, 8u8]
+    assert bb2.payload == [9u8, 8u8]
+
+    // 6. Unmasked client frame -> 1002 Close & permit released!
+    let unmasked = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("no").view_of(), .None)
+    std.sys.Net.send(fd2, unmasked.view_of())?
+    let c_1002 = recv_one_ws_frame(fd2, mut tail2)?
+    assert frame_close_code(c_1002) == http.WS_CLOSE_PROTOCOL_ERROR
+
+    // 7. Reconnect after permit release: test unfragmented & fragmented invalid UTF-8 -> 1007.
+    let (fd3, tail3, head3) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    defer std.sys.Net.close_quiet(move fd3)
+    assert head3.starts_with("HTTP/1.1 101")
+    let bad_utf8: [u8] = [0xffu8, 0xfeu8]
+    let f_bad_u8 = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, bad_utf8, .Some(mask))
+    std.sys.Net.send(fd3, f_bad_u8.view_of())?
+    let c_1007 = recv_one_ws_frame(fd3, mut tail3)?
+    assert frame_close_code(c_1007) == http.WS_CLOSE_INVALID_PAYLOAD
+
+    let (fd3b, tail3b, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    defer std.sys.Net.close_quiet(move fd3b)
+    let fb1 = http.ws_encode_frame(false, http.WS_OPCODE_TEXT, [0xc3u8], .Some(mask))
+    let fb2 = http.ws_encode_frame(true, http.WS_OPCODE_CONTINUATION, [0x28u8], .Some(mask))
+    std.sys.Net.send(fd3b, fb1.view_of())?
+    std.sys.Net.send(fd3b, fb2.view_of())?
+    let c_1007b = recv_one_ws_frame(fd3b, mut tail3b)?
+    assert frame_close_code(c_1007b) == http.WS_CLOSE_INVALID_PAYLOAD
+
+    // 8. Reconnect: test oversized single frame (> 128) and oversized fragmented message (> 160) -> 1009.
+    let (fd4, tail4, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    defer std.sys.Net.close_quiet(move fd4)
+    let big_bytes: Vec<u8> = Vec.filled<u8>(200u64, 0x61u8)
+    let f_big = http.ws_encode_frame(true, http.WS_OPCODE_BINARY, big_bytes.view_of(), .Some(mask))
+    std.sys.Net.send(fd4, f_big.view_of())?
+    let c_1009 = recv_one_ws_frame(fd4, mut tail4)?
+    assert frame_close_code(c_1009) == http.WS_CLOSE_MESSAGE_TOO_BIG
+
+    let (fd4b, tail4b, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    defer std.sys.Net.close_quiet(move fd4b)
+    let chunk90: Vec<u8> = Vec.filled<u8>(90u64, 0x62u8)
+    let fo1 = http.ws_encode_frame(false, http.WS_OPCODE_BINARY, chunk90.view_of(), .Some(mask))
+    let fo2 = http.ws_encode_frame(true, http.WS_OPCODE_CONTINUATION, chunk90.view_of(), .Some(mask))
+    std.sys.Net.send(fd4b, fo1.view_of())?
+    std.sys.Net.send(fd4b, fo2.view_of())?
+    let c_1009b = recv_one_ws_frame(fd4b, mut tail4b)?
+    assert frame_close_code(c_1009b) == http.WS_CLOSE_MESSAGE_TOO_BIG
+
+    // 8b. Server-initiated close via WsSender.close.
+    let (fd4c, tail4c, _) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+    defer std.sys.Net.close_quiet(move fd4c)
+    let f_bye = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str("bye").view_of(), .Some(mask))
+    std.sys.Net.send(fd4c, f_bye.view_of())?
+    let c_bye = recv_one_ws_frame(fd4c, mut tail4c)?
+    assert frame_close_code(c_bye) == http.WS_CLOSE_NORMAL
+
+    // 9. Idle timeout route closes cleanly with 1001.
+    let (fd5, tail5, _) = ws_upgrade_raw(p, "/ws/idle", "https://app.example", [])?
+    defer std.sys.Net.close_quiet(move fd5)
+    let c_idle = recv_one_ws_frame(fd5, mut tail5)?
+    assert frame_close_code(c_idle) == http.WS_CLOSE_GOING_AWAY
+
+    // 10. Graceful SIGTERM drain sends 1001 Going Away to fd1 BEFORE on_shutdown hook runs!
+    std.sys.Signals.Test.inject(.Term)
+    let c_shut = recv_one_ws_frame(fd1, mut tail1)?
+    assert frame_close_code(c_shut) == http.WS_CLOSE_GOING_AWAY
+}
+
+test "WebSocket handshake, Origin allowlist, pipelined echo, fragmentation, room broadcast, security codes, ping/pong, idle close, and 1001 drain" {
+    let sip_key = std.crypto.SipKey.from_bytes([4u8; 16])
+    let hub = WsHub.new(sip_key)
+    defer hub.close()
+    let hub_srv = hub.share()
+    defer hub_srv.close()
+
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 41u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(42u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let ring = log.Ring.Buffer.new(256u64)
+    defer ring.close()
+
+    let port_ch = std.sync.Channel.new<u16>(1u64)
+    defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+    let hook_before_ws_close = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move hook_before_ws_close)
+    let hook_flag = hook_before_ws_close.share()
+    defer std.sync.Shared.release_atomic(move hook_flag)
+
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_srv = lc.share()
+    defer lc_srv.release()
+
+    let cfg = ServeConfig {
+        port: 0u16,
+        workers: 1u64,
+        max_in_flight: 16u64,
+        drain_ms: 500u64,
+        max_ws_connections: 2u64,
+    }
+
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        log.Ring(ring),
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.None,
+        WsTestDispatcher(hub_srv),
+    } {
+        scope {
+            let srv_task = fork {
+                serve_tcp_with_lifecycle(
+                    cfg,
+                    lc_srv,
+                    { h => let _ = port_ch.try_send(h.port()) },
+                    { => std.sync.Shared.with(hook_flag) { f => f.store(true, .Release) } },
+                )
+            }
+            match try port_ch.recv() {
+                .Err(_) => {
+                    lc.request_shutdown()
+                    let _ = std.tasks.Task.join_ok(move srv_task)
+                    assert false
+                },
+                .Ok(p) => {
+                    let ok = try {
+                        run_ws_client_suite(p, hub)?
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false,
+                    }
+                    lc.request_shutdown()
+                    let rc = std.tasks.Task.join_ok(move srv_task)
+                    assert ok
+                    assert rc == 0u8
+                    assert std.sync.Shared.with(hook_before_ws_close) { f => f.load(.Acquire) }
+                },
+            }
+        }
+    }
+
+    // Verify ws.close summary telemetry & ZERO raw payload body leakage!
+    let recs = ring.drain()
+    let saw_1001_shutdown = false
+    for i in 0..recs.len() {
+        let r = recs[i]
+        assert !r.msg.contains("SECRET_WS_MSG_777")
+        for j in 0..r.fields.len() {
+            match r.fields[j].value {
+                .Str(v) => assert !v.contains("SECRET_WS_MSG_777"),
+                _ => (),
+            }
+        }
+        if r.target == "vein.ws" && r.msg == "ws.close" {
+            for j in 0..r.fields.len() {
+                if r.fields[j].key == "close_reason" {
+                    match r.fields[j].value {
+                        .Str(v) if v == "shutdown" => saw_1001_shutdown = true,
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
+    assert saw_1001_shutdown
+}

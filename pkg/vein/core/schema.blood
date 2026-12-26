@@ -15,7 +15,7 @@ pub enum ScalarKind {
     Bytes
 }
 
-/// Type reference preserving explicit list AND element nullability (Phase 3 GraphQL seam).
+/// Type reference preserving explicit list AND element nullability.
 @derive(Eq, Show)
 pub enum TypeRef {
     Scalar { kind: ScalarKind, non_null: bool = true }
@@ -46,42 +46,6 @@ pub fn TypeRef.is_non_null(t: TypeRef) -> bool {
         .Scalar { non_null, .. } => non_null,
         .Named { non_null, .. } => non_null,
         .List { list_non_null, .. } => list_non_null,
-    }
-}
-
-/// GraphQL-style signature notation (e.g., `[String!]!`, `[[Note!]]!`).
-pub fn TypeRef.format_sdl(t: TypeRef) -> str {
-    match t {
-        .Scalar { kind, non_null } => {
-            let base = match kind {
-                .Str => "String",
-                .Bool => "Boolean",
-                .Int32 => "Int",
-                .Int64 => "Int64",
-                .Float64 => "Float",
-                .Id => "ID",
-                .Uuid => "UUID",
-                .DateTime => "DateTime",
-                .Decimal => "Decimal",
-                .Json => "JSON",
-                .Bytes => "Bytes",
-            }
-            if non_null { "$base!" } else { base }
-        },
-        .Named { name, non_null } => {
-            if non_null { "$name!" } else { name.clone() }
-        },
-        .List { item, item_non_null, list_non_null } => {
-            let inner_raw = item.view().clone()
-            let inner_name = match inner_raw {
-                .Scalar { kind, .. } => TypeRef.format_sdl(.Scalar { kind, non_null: item_non_null }),
-                .Named { name, .. } => TypeRef.format_sdl(.Named { name: name.clone(), non_null: item_non_null }),
-                .List { item: nested, item_non_null: nested_inn, .. } => {
-                    TypeRef.format_sdl(.List { item: nested.clone(), item_non_null: nested_inn, list_non_null: item_non_null })
-                },
-            }
-            if list_non_null { "[$inner_name]!" } else { "[$inner_name]" }
-        },
     }
 }
 
@@ -183,30 +147,38 @@ impl std.Json for TypeRef {
 }
 
 @derive(Eq, Show, std.Json)
-pub struct ArgDef {
-    pub name: str
-    pub kind: TypeRef
-    pub doc: str = ""
-    pub default_json: Option<str> = .None
-}
-
-@derive(Eq, Show, std.Json)
-pub struct EntityKeyRef {
-    pub type_name: str
-    pub key_field: str
-}
-
-@derive(Eq, Show, std.Json)
 pub struct FieldDef {
     pub name: str
     pub kind: TypeRef
     pub doc: str = ""
     pub deprecated: Option<str> = .None
-    pub args: Vec<ArgDef> = []
-    pub entity_key: Option<EntityKeyRef> = .None
 }
 
-/// Distinct InputObject vs OutputObject (Phase 3 GraphQL seam).
+pub fn FieldDef.str(name: str, doc: str = "") -> FieldDef {
+    FieldDef { name: name.clone(), kind: scalar_ref(.Str, true), doc: doc.clone() }
+}
+
+pub fn FieldDef.opt_str(name: str, doc: str = "") -> FieldDef {
+    FieldDef { name: name.clone(), kind: scalar_ref(.Str, false), doc: doc.clone() }
+}
+
+pub fn FieldDef.id(name: str, doc: str = "") -> FieldDef {
+    FieldDef { name: name.clone(), kind: scalar_ref(.Id, true), doc: doc.clone() }
+}
+
+pub fn FieldDef.int64(name: str, doc: str = "") -> FieldDef {
+    FieldDef { name: name.clone(), kind: scalar_ref(.Int64, true), doc: doc.clone() }
+}
+
+pub fn FieldDef.bool(name: str, doc: str = "") -> FieldDef {
+    FieldDef { name: name.clone(), kind: scalar_ref(.Bool, true), doc: doc.clone() }
+}
+
+pub fn FieldDef.list_of(name: str, type_name: str, doc: str = "") -> FieldDef {
+    FieldDef { name: name.clone(), kind: list_ref(named_ref(type_name, true), ListNullability {}), doc: doc.clone() }
+}
+
+/// Distinct InputObject vs OutputObject.
 @derive(Eq, Show, std.Json)
 pub enum TypeKind {
     InputObject { fields: Vec<FieldDef> }
@@ -219,4 +191,12 @@ pub struct TypeDef {
     pub name: str
     pub doc: str = ""
     pub kind: TypeKind
+}
+
+pub fn TypeDef.input(name: str, fields: Vec<FieldDef>, doc: str = "") -> TypeDef {
+    TypeDef { name: name.clone(), doc: doc.clone(), kind: .InputObject { fields: fields.clone() } }
+}
+
+pub fn TypeDef.output(name: str, fields: Vec<FieldDef>, doc: str = "") -> TypeDef {
+    TypeDef { name: name.clone(), doc: doc.clone(), kind: .OutputObject { fields: fields.clone() } }
 }

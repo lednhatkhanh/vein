@@ -1,19 +1,5 @@
 namespace vein.http
 
-/// Explicit media-type codec registry (zero content sniffing).
-pub struct CodecRegistry {
-    pub accepted: Vec<str> = ["application/json"]
-    pub produced: Vec<str> = ["application/json"]
-}
-
-pub fn CodecRegistry.validate_content_type(reg: CodecRegistry, header: Option<str>) -> str fails { vein.core.Error } {
-    validate_content_type(header, reg.accepted.view_of())?
-}
-
-pub fn CodecRegistry.negotiate_accept(reg: CodecRegistry, header: Option<str>) -> str fails { vein.core.Error } {
-    negotiate_accept(header, reg.produced.view_of())?
-}
-
 /// Extracts lowercased `type/subtype` stripping parameters (e.g., `; charset=utf-8`).
 pub fn parse_media_type(raw: str) -> str {
     let base = match try raw.find(";") {

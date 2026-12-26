@@ -17,9 +17,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": null
+              "deprecated": null
             }
           ]
         }
@@ -40,12 +38,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": {
-                "type_name": "Note",
-                "key_field": "id"
-              }
+              "deprecated": null
             },
             {
               "name": "title",
@@ -56,9 +49,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": null
+              "deprecated": null
             },
             {
               "name": "body",
@@ -69,9 +60,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": null
+              "deprecated": null
             }
           ]
         }
@@ -98,9 +87,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": null
+              "deprecated": null
             }
           ]
         }
@@ -121,9 +108,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": null
+              "deprecated": null
             },
             {
               "name": "body",
@@ -134,9 +119,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": null
+              "deprecated": null
             }
           ]
         }
@@ -157,9 +140,7 @@
                 }
               },
               "doc": "",
-              "deprecated": null,
-              "args": [],
-              "entity_key": null
+              "deprecated": null
             }
           ]
         }
@@ -174,9 +155,7 @@
       "deprecated": null,
       "input_type": null,
       "output_type": "HealthOutput",
-      "cost_weight": 1,
       "idempotent": true,
-      "error_mode": "WholeResponse",
       "http": {
         "method": "GET",
         "path": "/healthz",
@@ -185,15 +164,13 @@
         "accepted_media_types": [
           "application/json"
         ],
+        "query_params": [],
         "is_probe": true,
         "compat_post_fallback": false,
-        "supports_equivalent_uri": false,
-        "supports_snapshot_uri": false,
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      },
-      "needs_tags": []
+      }
     },
     {
       "name": "ready",
@@ -202,9 +179,7 @@
       "deprecated": null,
       "input_type": null,
       "output_type": "HealthOutput",
-      "cost_weight": 1,
       "idempotent": true,
-      "error_mode": "WholeResponse",
       "http": {
         "method": "GET",
         "path": "/readyz",
@@ -213,15 +188,13 @@
         "accepted_media_types": [
           "application/json"
         ],
+        "query_params": [],
         "is_probe": true,
         "compat_post_fallback": false,
-        "supports_equivalent_uri": false,
-        "supports_snapshot_uri": false,
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      },
-      "needs_tags": []
+      }
     },
     {
       "name": "list_notes",
@@ -230,9 +203,7 @@
       "deprecated": null,
       "input_type": null,
       "output_type": "NoteListOutput",
-      "cost_weight": 1,
       "idempotent": true,
-      "error_mode": "WholeResponse",
       "http": {
         "method": "GET",
         "path": "/notes",
@@ -241,15 +212,13 @@
         "accepted_media_types": [
           "application/json"
         ],
+        "query_params": [],
         "is_probe": false,
         "compat_post_fallback": false,
-        "supports_equivalent_uri": false,
-        "supports_snapshot_uri": false,
         "sunset": "",
         "success_status": 200,
         "deprecation_at": null
-      },
-      "needs_tags": []
+      }
     },
     {
       "name": "create_note",
@@ -258,9 +227,7 @@
       "deprecated": null,
       "input_type": "CreateNoteInput",
       "output_type": "Note",
-      "cost_weight": 1,
       "idempotent": false,
-      "error_mode": "WholeResponse",
       "http": {
         "method": "POST",
         "path": "/notes",
@@ -269,15 +236,13 @@
         "accepted_media_types": [
           "application/json"
         ],
+        "query_params": [],
         "is_probe": false,
         "compat_post_fallback": false,
-        "supports_equivalent_uri": false,
-        "supports_snapshot_uri": false,
         "sunset": "",
         "success_status": 201,
         "deprecation_at": null
-      },
-      "needs_tags": []
+      }
     },
     {
       "name": "search_notes",
@@ -286,9 +251,7 @@
       "deprecated": null,
       "input_type": "SearchNotesInput",
       "output_type": "NoteListOutput",
-      "cost_weight": 5,
       "idempotent": true,
-      "error_mode": "WholeResponse",
       "http": {
         "method": "QUERY",
         "path": "/notes/search",
@@ -297,15 +260,13 @@
         "accepted_media_types": [
           "application/json"
         ],
+        "query_params": [],
         "is_probe": false,
         "compat_post_fallback": true,
-        "supports_equivalent_uri": true,
-        "supports_snapshot_uri": true,
         "sunset": "Wed, 01 Dec 2027 00:00:00 GMT",
         "success_status": 200,
         "deprecation_at": 1767225600
-      },
-      "needs_tags": []
+      }
     }
   ]
 }

@@ -1,11 +1,5 @@
 namespace vein.core
 
-@derive(Copy, Eq, Show, std.Json)
-pub enum ErrorMode {
-    WholeResponse
-    PartialFields
-}
-
 @derive(Eq, Show, std.Json)
 pub struct FieldViolation {
     pub path: str
@@ -15,19 +9,19 @@ pub struct FieldViolation {
 
 @derive(Eq, Show, std.Json)
 pub enum Error {
-    InvalidInput { code: str, message: str, fields: Vec<FieldViolation>, path: Vec<str> = [] }
-    UnsupportedMediaType { message: str, accepted: Vec<str>, path: Vec<str> = [] }
-    Unprocessable { code: str, message: str, fields: Vec<FieldViolation>, path: Vec<str> = [] }
-    NotAcceptable { message: str, path: Vec<str> = [] }
-    Unauthenticated { message: str, path: Vec<str> = [] }
-    Forbidden { message: str, path: Vec<str> = [] }
-    NotFound { resource: str, id: str, path: Vec<str> = [] }
-    Conflict { code: str, message: str, path: Vec<str> = [] }
-    PreconditionFailed { message: str, path: Vec<str> = [] }
-    RateLimited { retry_after_secs: u64, path: Vec<str> = [] }
-    Timeout { message: str, path: Vec<str> = [] }
-    Unavailable { message: str, path: Vec<str> = [] }
-    Internal { trace_id: str, path: Vec<str> = [] }
+    InvalidInput { code: str, message: str, fields: Vec<FieldViolation> }
+    UnsupportedMediaType { message: str, accepted: Vec<str> }
+    Unprocessable { code: str, message: str, fields: Vec<FieldViolation> }
+    NotAcceptable { message: str }
+    Unauthenticated { message: str }
+    Forbidden { message: str }
+    NotFound { resource: str, id: str }
+    Conflict { code: str, message: str }
+    PreconditionFailed { message: str }
+    RateLimited { retry_after_secs: u64 }
+    Timeout { message: str }
+    Unavailable { message: str }
+    Internal { trace_id: str }
 }
 
 pub fn invalid_input(code: str, message: str, fields: Vec<FieldViolation> = []) -> Error {
@@ -118,20 +112,42 @@ pub fn Error.message(err: Error) -> str {
     }
 }
 
-pub fn Error.with_path(move err: Error, move path: Vec<str>) -> Error {
-    match err {
-        .InvalidInput { code, message, fields, .. } => .InvalidInput { code, message, fields, path },
-        .UnsupportedMediaType { message, accepted, .. } => .UnsupportedMediaType { message, accepted, path },
-        .Unprocessable { code, message, fields, .. } => .Unprocessable { code, message, fields, path },
-        .NotAcceptable { message, .. } => .NotAcceptable { message, path },
-        .Unauthenticated { message, .. } => .Unauthenticated { message, path },
-        .Forbidden { message, .. } => .Forbidden { message, path },
-        .NotFound { resource, id, .. } => .NotFound { resource, id, path },
-        .Conflict { code, message, .. } => .Conflict { code, message, path },
-        .PreconditionFailed { message, .. } => .PreconditionFailed { message, path },
-        .RateLimited { retry_after_secs, .. } => .RateLimited { retry_after_secs, path },
-        .Timeout { message, .. } => .Timeout { message, path },
-        .Unavailable { message, .. } => .Unavailable { message, path },
-        .Internal { trace_id, .. } => .Internal { trace_id, path },
+/// Accumulates field-level validation failures and converts them into a single `422 Unprocessable` error.
+@derive(Eq, Show)
+pub struct Violations {
+    pub items: Vec<FieldViolation> = []
+}
+
+pub fn Violations.new() -> Violations {
+    Violations {}
+}
+
+pub fn Violations.push(mut v: Violations, path: str, code: str, message: str) {
+    v.items.push(FieldViolation {
+        path: path.clone(),
+        code: code.clone(),
+        message: message.clone(),
+    })
+}
+
+pub fn Violations.require_non_empty(mut v: Violations, path: str, value: str) {
+    if value.trim().is_empty() {
+        v.push(path, "required", "must not be empty")
+    }
+}
+
+pub fn Violations.require_max_len(mut v: Violations, path: str, value: str, max_bytes: u64) {
+    if value.len() > max_bytes {
+        v.push(path, "max_length", "must be <= $max_bytes bytes")
+    }
+}
+
+pub fn Violations.is_empty(v: Violations) -> bool {
+    v.items.len() == 0u64
+}
+
+pub fn Violations.finish(move v: Violations, code: str = "validation_failed", message: str = "request validation failed") fails { Error } {
+    if v.items.len() > 0u64 {
+        fail unprocessable(code, message, v.items)
     }
 }

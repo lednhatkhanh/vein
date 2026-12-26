@@ -1,59 +1,32 @@
 namespace notes_api
 
 /// Authoritative `vein.core.Registry` for `notes-api`.
-/// Drives both `vein map` and `vein openapi` (3.2) with zero annotation drift.
+/// Drives `vein map`, `vein openapi` (3.2), and `RouteSpec.from_op` with zero drift.
 pub fn notes_registry() -> vein.core.Registry {
     let reg = vein.core.Registry.new("notes-api", "0.1.0")
-    reg.add_type(vein.core.TypeDef {
-        name: "HealthOutput",
-        kind: .OutputObject {
-            fields: [vein.core.FieldDef { name: "status", kind: vein.core.scalar_ref(.Str, true) }],
-        },
-    })
-    reg.add_type(vein.core.TypeDef {
-        name: "Note",
-        doc: "Stored note resource",
-        kind: .OutputObject {
-            fields: [
-                vein.core.FieldDef { name: "id", kind: vein.core.scalar_ref(.Id, true), entity_key: .Some(vein.core.EntityKeyRef { type_name: "Note", key_field: "id" }) },
-                vein.core.FieldDef { name: "title", kind: vein.core.scalar_ref(.Str, true) },
-                vein.core.FieldDef { name: "body", kind: vein.core.scalar_ref(.Str, true) },
-            ],
-        },
-    })
-    reg.add_type(vein.core.TypeDef {
-        name: "NoteListOutput",
-        kind: .OutputObject {
-            fields: [vein.core.FieldDef { name: "notes", kind: vein.core.list_ref(vein.core.named_ref("Note", true), vein.core.ListNullability {}) }],
-        },
-    })
-    reg.add_type(vein.core.TypeDef {
-        name: "CreateNoteInput",
-        kind: .InputObject {
-            fields: [
-                vein.core.FieldDef { name: "title", kind: vein.core.scalar_ref(.Str, true) },
-                vein.core.FieldDef { name: "body", kind: vein.core.scalar_ref(.Str, true) },
-            ],
-        },
-    })
-    reg.add_type(vein.core.TypeDef {
-        name: "SearchNotesInput",
-        kind: .InputObject {
-            fields: [vein.core.FieldDef { name: "q", kind: vein.core.scalar_ref(.Str, true) }],
-        },
-    })
+    reg.add_type(vein.core.TypeDef.output("HealthOutput", [vein.core.FieldDef.str("status")]))
+    reg.add_type(vein.core.TypeDef.output("Note", [
+        vein.core.FieldDef.id("id"),
+        vein.core.FieldDef.str("title"),
+        vein.core.FieldDef.str("body"),
+    ], "Stored note resource"))
+    reg.add_type(vein.core.TypeDef.output("NoteListOutput", [
+        vein.core.FieldDef.list_of("notes", "Note"),
+    ]))
+    reg.add_type(vein.core.TypeDef.input("CreateNoteInput", [
+        vein.core.FieldDef.str("title"),
+        vein.core.FieldDef.str("body"),
+    ]))
+    reg.add_type(vein.core.TypeDef.input("SearchNotesInput", [
+        vein.core.FieldDef.str("q"),
+    ]))
     reg.add_op(vein.core.OpDef {
         name: "health",
         kind: .Query,
         doc: "Liveness probe",
         output_type: "HealthOutput",
         idempotent: true,
-        http: .Some(vein.core.HttpBinding {
-            method: "GET",
-            path: "/healthz",
-            lane: .Inline,
-            is_probe: true,
-        }),
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
     })
     reg.add_op(vein.core.OpDef {
         name: "ready",
@@ -61,12 +34,7 @@ pub fn notes_registry() -> vein.core.Registry {
         doc: "Readiness probe wired to ServerLifecycle",
         output_type: "HealthOutput",
         idempotent: true,
-        http: .Some(vein.core.HttpBinding {
-            method: "GET",
-            path: "/readyz",
-            lane: .Inline,
-            is_probe: true,
-        }),
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
     })
     reg.add_op(vein.core.OpDef {
         name: "list_notes",
@@ -74,11 +42,7 @@ pub fn notes_registry() -> vein.core.Registry {
         doc: "List all notes",
         output_type: "NoteListOutput",
         idempotent: true,
-        http: .Some(vein.core.HttpBinding {
-            method: "GET",
-            path: "/notes",
-            lane: .Worker,
-        }),
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes", lane: .Worker }),
     })
     reg.add_op(vein.core.OpDef {
         name: "create_note",
@@ -86,12 +50,7 @@ pub fn notes_registry() -> vein.core.Registry {
         doc: "Create a new note",
         input_type: .Some("CreateNoteInput"),
         output_type: "Note",
-        http: .Some(vein.core.HttpBinding {
-            method: "POST",
-            path: "/notes",
-            lane: .Worker,
-            success_status: 201u16,
-        }),
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/notes", lane: .Worker, success_status: 201u16 }),
     })
     reg.add_op(vein.core.OpDef {
         name: "search_notes",
@@ -99,15 +58,12 @@ pub fn notes_registry() -> vein.core.Registry {
         doc: "Search notes via RFC 10008 HTTP QUERY",
         input_type: .Some("SearchNotesInput"),
         output_type: "NoteListOutput",
-        cost_weight: 5u32,
         idempotent: true,
         http: .Some(vein.core.HttpBinding {
             method: "QUERY",
             path: "/notes/search",
             lane: .Worker,
             compat_post_fallback: true,
-            supports_equivalent_uri: true,
-            supports_snapshot_uri: true,
             sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
             deprecation_at: .Some(1_767_225_600i64),
         }),

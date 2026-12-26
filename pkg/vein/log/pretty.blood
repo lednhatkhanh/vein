@@ -1,10 +1,5 @@
 namespace vein.log
 
-/// Picks the default log format for the runtime environment (`PrettyDev` in dev, `OtelJson` in prod).
-pub fn format_for_env(is_production: bool) -> Format {
-    if is_production { .OtelJson } else { .PrettyDev }
-}
-
 /// Formats a human-readable development log line with optional short trace/span correlation,
 /// span duration/status, and `key=value` structured fields.
 pub fn format_pretty_record(rec: log.OwnedRecord, include_trace: bool = true) -> str {

@@ -279,8 +279,8 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
     assert sc.is_some()
 
     provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
-        // 1. OtelJson on Stdout: drops Debug, deduplicates trace envelope fields, emits root + child SpanBegin/SpanEnd.
-        provide { Sink(Config { output: .Stdout, format: .OtelJson, min_level: .Info }, lock_json) } {
+        // 1. Jsonl on Stdout: drops Debug, deduplicates trace envelope fields, emits root + child SpanBegin/SpanEnd.
+        provide { Sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, lock_json) } {
             std.Log.debug("dropped", [])
             std.Log.log(.Info, "vein.access", "req", [
                 std.log.Field.Str("trace_id", "dup_should_drop"),
@@ -317,7 +317,7 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
         std.sys.Stdio.Capture.clear_stdout()
 
         // 2. Stderr routing.
-        provide { Sink(Config { output: .Stderr, format: .OtelJson, min_level: .Warn }, lock_err) } {
+        provide { Sink(Config { output: .Stderr, format: .Jsonl, min_level: .Warn }, lock_err) } {
             std.Log.info("skip", [])
             std.Log.warn("stderr_msg", [])
         }
@@ -325,8 +325,8 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
         assert !stderr.contains("skip")
         assert stderr.contains("stderr_msg")
 
-        // 3. PrettyDev formatting.
-        provide { Sink(Config { output: .Stdout, format: .PrettyDev, min_level: .Info }, lock_pretty) } {
+        // 3. Pretty formatting.
+        provide { Sink(Config { output: .Stdout, format: .Pretty, min_level: .Info }, lock_pretty) } {
             std.Log.info("hello", [std.log.Field.Str("k", "v"), std.log.Field.Int("n", -2i64), std.log.Field.Bool("ok", true)])
         }
         let pretty = std.sys.Stdio.Capture.stdout_text()?
@@ -370,7 +370,7 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
 }
 
 test "async sink priority drop shedding and SIGTERM flush" {
-    let cfg = Config { output: .Stdout, format: .OtelJson, min_level: .Trace }
+    let cfg = Config { output: .Stdout, format: .Jsonl, min_level: .Trace }
     let (writer, drain) = new_async_sink(cfg, AsyncConfig { capacity: 4u64, high_priority_reserve: 2u64 })
     defer drain.close()
     defer writer.release()
@@ -408,7 +408,7 @@ test "async sink priority drop shedding and SIGTERM flush" {
 }
 
 test "async sink handles BrokenPipe and formats pretty with redaction" {
-    let (w1, d1) = new_async_sink(Config { output: .Stdout, format: .OtelJson, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
+    let (w1, d1) = new_async_sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
     defer d1.close()
     defer w1.release()
     let _ = w1.enqueue(.Info, "{\"msg\":\"bp\"}")
@@ -418,10 +418,7 @@ test "async sink handles BrokenPipe and formats pretty with redaction" {
         assert st.written == 0u64
     }
 
-    assert format_for_env(true) == .OtelJson
-    assert format_for_env(false) == .PrettyDev
-
-    let (w2, d2) = new_async_sink(Config { output: .Stdout, format: format_for_env(false), min_level: .Info }, AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
+    let (w2, d2) = new_async_sink(Config { output: .Stdout, format: .Pretty, min_level: .Info }, AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
     defer d2.close()
     defer w2.release()
     provide { std.sys.Clock.Test, std.sys.Stdio.Capture, AsyncSink(w2), Redactor(RedactConfig {}) } {
@@ -435,13 +432,13 @@ test "async sink handles BrokenPipe and formats pretty with redaction" {
         assert out.contains("[REDACTED]")
     }
 
-    // Exercise run_until_closed deterministically on a pre-closed sink.
-    let (w3, d3) = new_async_sink(Config { output: .Stdout, format: .OtelJson, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
+    // Exercise close_channel + run_until_closed deterministically.
+    let (w3, d3) = new_async_sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
     defer d3.close()
     let _ = w3.enqueue(.Info, "{\"msg\":\"drain_loop\"}")
+    w3.close_channel()
     w3.release()
     provide { std.sys.Stdio.Capture } {
-        let _ = d3.shutdown_and_flush()
         d3.run_until_closed()
         assert std.sys.Stdio.Capture.stdout_text()?.contains("drain_loop")
     }

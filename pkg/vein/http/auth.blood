@@ -1,0 +1,171 @@
+namespace vein.http
+
+/// Configuration for the crypto-free trusted-proxy authentication layer (`ProxyAuth`).
+///
+/// Terminating TLS and verifying JWTs/sessions at Caddy (`forward_auth`) or Envoy (`jwt_authn`)
+/// keeps unaudited `pkg/jwt` banned (`ADR-009`, `ADR-018`, `ADR-019`).
+/// On TCP hops, configure `proxy_secret_header` + `proxy_secret` so spoofed direct requests
+/// cannot forge identity headers.
+pub struct ProxyAuthConfig {
+    pub subject_header: str = "x-auth-subject"
+    pub scopes_header: str = "x-auth-scopes"
+    pub proxy_secret_header: str = ""
+    pub proxy_secret: Option<vein.config.NonEmptySecret> = .None
+    pub require_auth_by_default: bool = false
+    pub public_paths: Vec<str> = ["/healthz", "/readyz"]
+}
+
+priv fn is_safe_subject(raw: str) -> bool {
+    let n = raw.len()
+    if n == 0u64 || n > 256u64 {
+        return false
+    }
+    for i in 0..n {
+        let b = raw.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn parse_scopes(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = raw.len()
+    let start: u64 = 0u64
+    for i in 0..n {
+        let b = raw.byte(i)
+        if b == ' ' || b == '\t' || b == ',' {
+            if i > start {
+                let tok = raw[start..i].trim()
+                if !tok.is_empty() && !out.contains(tok) {
+                    out.push(tok)
+                }
+            }
+            start = i + 1u64
+        }
+    }
+    if start < n {
+        let tok = raw[start..n].trim()
+        if !tok.is_empty() && !out.contains(tok) {
+            out.push(tok)
+        }
+    }
+    out
+}
+
+priv fn is_public_path(req: http.Request, public_paths: [str]) -> bool {
+    let route_s: str = match req.route_pattern() {
+        .Some(p) => p.to_owned(),
+        .None => std.text.from_utf8_slice(req.path()) ?? "",
+    }
+    for i in 0..public_paths.len() {
+        if route_s == public_paths[i] {
+            return true
+        }
+    }
+    false
+}
+
+priv fn apply_proxy_auth(mut ctx: vein.core.Context, req: http.Request, config: ProxyAuthConfig) fails { vein.core.Error } {
+    // Always clear any pre-existing principal before inspecting incoming headers.
+    ctx.principal = .None
+    let is_pub = is_public_path(req, config.public_paths.view_of())
+    let raw_subject = req.header(config.subject_header)
+
+    let trusted_hop = match config.proxy_secret {
+        .Some(secret) => {
+            if config.proxy_secret_header.trim().is_empty() {
+                false
+            } else {
+                match req.header(config.proxy_secret_header) {
+                    .Some(cand) => secret.eq_str(cand),
+                    .None => false,
+                }
+            }
+        },
+        .None => true,
+    }
+
+    if !trusted_hop {
+        if !is_pub && (raw_subject.is_some() || config.require_auth_by_default) {
+            fail vein.core.unauthenticated("untrusted proxy request")
+        }
+        return
+    }
+
+    match raw_subject {
+        .Some(sub) => {
+            let trimmed = sub.trim()
+            if !trimmed.is_empty() {
+                if !is_safe_subject(trimmed) {
+                    fail vein.core.unauthenticated("invalid proxy identity header")
+                }
+                let scopes: Vec<str> = match req.header(config.scopes_header) {
+                    .Some(raw_scopes) => parse_scopes(raw_scopes),
+                    .None => [],
+                }
+                ctx.principal = .Some(vein.core.Principal {
+                    subject: trimmed,
+                    scopes,
+                })
+                return
+            }
+        },
+        .None => (),
+    }
+
+    if config.require_auth_by_default && !is_pub {
+        fail vein.core.unauthenticated()
+    }
+}
+
+/// Wrapping `Dispatcher` layer extracting trusted reverse-proxy identity headers across
+/// ALL FOUR ingress hooks: `dispatch_inline`, `dispatch_worker`, `dispatch_sse`, AND `on_ws_upgrade`.
+pub layer ProxyAuth(config: ProxyAuthConfig): Dispatcher needs { Dispatcher } {
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        apply_proxy_auth(mut ctx, req, config)?
+        Dispatcher.dispatch_inline(route_id, mut ctx, mut req)?
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        apply_proxy_auth(mut ctx, req, config)?
+        Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
+    }
+    fn dispatch_sse(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request, sse: SseRequest) -> SseStart fails { vein.core.Error } {
+        apply_proxy_auth(mut ctx, req, config)?
+        Dispatcher.dispatch_sse(route_id, mut ctx, mut req, sse)?
+    }
+    fn on_ws_upgrade(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request, info: WsUpgradeInfo) -> WsAccept fails { vein.core.Error } {
+        apply_proxy_auth(mut ctx, req, config)?
+        Dispatcher.on_ws_upgrade(route_id, mut ctx, mut req, info)?
+    }
+    ..
+}
+
+/// Requires an authenticated `vein.core.Principal` on `ctx` (otherwise `401 Unauthenticated`).
+pub fn require_principal(ctx: vein.core.Context) -> vein.core.Principal fails { vein.core.Error } {
+    match ctx.principal {
+        .Some(p) => p.clone(),
+        .None => fail vein.core.unauthenticated(),
+    }
+}
+
+/// Requires an authenticated principal holding `scope` (`401` if absent, `403` if missing scope).
+pub fn require_scope(ctx: vein.core.Context, scope: str) -> vein.core.Principal fails { vein.core.Error } {
+    let p = require_principal(ctx)?
+    if !p.scopes.contains(scope) {
+        fail vein.core.forbidden("missing required scope '$scope'")
+    }
+    p
+}
+
+/// Requires an authenticated principal holding at least one scope in `scopes` (`401` / `403`).
+pub fn require_any_scope(ctx: vein.core.Context, scopes: [str]) -> vein.core.Principal fails { vein.core.Error } {
+    let p = require_principal(ctx)?
+    for i in 0..scopes.len() {
+        if p.scopes.contains(scopes[i]) {
+            return p
+        }
+    }
+    fail vein.core.forbidden("insufficient scope")
+}

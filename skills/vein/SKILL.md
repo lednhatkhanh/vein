@@ -1,79 +1,70 @@
 ---
 name: vein
-description: Build, test, inspect, and ship Vein backend services on Blood v0.0.23 with explicit caps, RFC 10008 HTTP QUERY, OpenAPI 3.2, CRI-safe logging, and W3C tracing.
+description: Build, test, inspect, and ship Vein backend services on Blood v0.0.23 with explicit caps, RFC 10008 HTTP QUERY, SSE & RFC 6455 WebSockets, OpenAPI 3.2, CRI-safe logging, and W3C tracing.
 ---
 
 # Vein (`blood 0.0.23`)
 
-Protocol-agnostic backend framework over Blood `v0.0.23` (`#d1b78d0b`).
+**Agent-first, human-ergonomic** backend framework over Blood `v0.0.23` (`#d1b78d0b`), targeting **`v0.1.0`** (`ADR-018`, `ADR-019`).
 
-- **Core rules:** Track latest Blood (zero back-compat shims, OpenAPI 3.2-only), standards-first (Blood std/pkg/lexicon + IETF/W3C/OpenAPI 3.2/JSON Schema 2020-12/OTel SemConv/CRI specs), maximize Blood power (build only what Blood lacks), never trade correctness/security/idioms for speed, explicit over implicit (`caps`, route lanes, `BodyPlan`, media types, `needs`/`fails`), built-in 5-stage graceful shutdown, zero SQL deps inside `vein.*`.
-- **Contributors:** Read `docs/PHILOSOPHY.md` (9-point checklist), `docs/DECISIONS.md` (ADRs), and `ROADMAP.md` (official tracker) before changing framework code.
+- **Core rules:** Agent-first ergonomics (explicit inside `pkg/vein/*`, low-ceremony & statically inspectable `needs`/`fails` outside — one canonical API per task, zero hidden magic, zero `v0.2+` speculative/test-only bloat), track latest Blood (zero back-compat shims, OpenAPI `3.2.0`-only), standards-first (`ADR-015`), maximize Blood power, never trade safety/correctness for speed, built-in 5-stage graceful shutdown, zero SQL/Redis deps inside `vein.*`.
+- **Contributors:** Read `docs/PHILOSOPHY.md` (10-point checklist), `docs/DECISIONS.md` (`ADR-001`–`ADR-019`), and `ROADMAP.md` before changing framework code.
 - **Fast inner loop:**
-  1. `blood test` (or `blood test --engine vm pkg/vein/core`)
-  2. `vein openapi --check`
-  3. `blood --json check && blood lint && blood build`
-- **Inspect live signatures:** `blood map --sig 'vein.*'`, `blood show --docs vein.http.openapi`.
+  1. `./scripts/check.sh fast pkg/vein/<pkg>` (or `blood test`)
+  2. `vein openapi --check --json`
+  3. `./scripts/check.sh` (fmt, check, lint, dead, test, build, `doctor --strict`, drift)
+- **Inspect live signatures:** `blood map --sig 'vein.*'`, `blood show --docs <symbol>`.
 
 ## Packages & Capability Ceilings
 
 | Package | Path | Role |
 |---|---|---|
-| `vein.core` | `pkg/vein/core/` | `caps: []` — `SchemaIR`, `Context`, `Error` (13 variants), `@derive(std.Json)` `Registry`, `describe_json`, canonical `openapi_json` (`3.2`) |
-| `vein.config` | `pkg/vein/config/` | `caps: [.Env, .Fs]` — `VEIN_ENV` `.env`/TOML precedence over `pkg/config`, domain `Value` decoders (`DurationMs`, `ByteSize`, `CommaList`, `SampleRatio`, `NonEmptySecret`), composable runtime configs + `*_ENV_KEYS`, `explain_sources` |
-| `vein.log` | `pkg/vein/log/` | CRI-safe atomic JSONL (`<= 14 KiB`), `PrettyDev`, non-blocking `AsyncSink`/`AsyncDrain` (priority drop shedding), `Redactor` (CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` + `2xx` probe demotion |
-| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `new_prod_tracer_state()`, `Tracer.Batch`/`BatchWithProbes`, OTLP env helpers, `flush_traces_and_logs`, `MemoryCollector` |
-| `vein.http` | `pkg/vein/http/` | `CompiledRoutes` (`http.MethodSet` `Allow`), `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, `ServerLifecycle` + 5-stage graceful shutdown (`serve_*_with_lifecycle` / `serve_*_with_hooks`), `http.ProblemDetails`, RFC 10008 `QUERY`, `QueryHandleStore`, `scope_key`-isolated `QueryCache` |
-| `vein.test` | `pkg/vein/test/` | `Harness`, `Harness.Runtime` (incl. `ready` toggle for `ServerLifecycle`), `with_app`, `TestExchange` (both lanes + shared `check_request_head`), `query()`, non-trapping `expect_*` |
-| `vein-cli` | `cmd/vein-cli/` | `std.cli` (`cli.matches`/`cli.report`): `new` (`--preset`), `map`, `openapi` (single-source), `doctor`, `guide`, `completion`, reserved `db` stub |
+| `vein.core` | `pkg/vein/core/` | `caps: []` — `SchemaIR` (`FieldDef.*`/`TypeDef.*`, `OpKind.{Query,Mutation,Stream,BidiStream}`), `Context`, `Error` (13 variants) + `Violations`, `@derive(std.Json)` `Registry`, `openapi_json` (`3.2.0` w/ `{param}` & `query_params`) |
+| `vein.config` | `pkg/vein/config/` | `caps: [.Env, .Fs]` — `VEIN_ENV` `.env`/TOML precedence over `pkg/config`, domain `Value` decoders (`DurationMs`, `ByteSize`, `CommaList`, `SampleRatio`, `NonEmptySecret`), `RuntimeConfig` + `*_ENV_KEYS`, `explain_sources` |
+| `vein.log` | `pkg/vein/log/` | CRI-safe JSONL (`<= 14 KiB`), `Pretty`, priority-drop `AsyncSink`/`AsyncDrain`, `Redactor` (ECMA-48 CSI/C1/`U+2028`), `VEIN_LOG`/`BLOOD_LOG`, `AccessRecord` + `2xx` probe demotion |
+| `vein.trace` | `pkg/vein/trace/` | `RequestIdPolicy`, `otel.Baggage`/`parse_tracestate`, `in_span*`, `ClientPropagator`, `new_prod_tracer_state()`, `Tracer.Batch`/`BatchWithProbes`, OTLP helpers, `flush_traces_and_logs`, `MemoryCollector` |
+| `vein.http` | `pkg/vein/http/` | `CompiledRoutes`, `RouteSpec.from_op` / `verify_registry_routes`, `ServiceRuntime` (zero-closure bootstrap), `ProxyAuth` (all 4 hooks), `decode_json<T>` / `path_*` / `query_*`, `probe_routes` / `dispatch_probe`, `ServerLifecycle` + 5-stage shutdown, RFC 10008 `QUERY` + `QueryCache.get_or_compute`, SSE & RFC 6455 WebSockets (`WsOptions`, `WsSender`, `WsHub`) |
+| `vein.test` | `pkg/vein/test/` | `Harness`, `Harness.Runtime` (non-shadowed `SseHub`), `with_app`, `TestExchange` (both lanes), `{post,put,patch,query}_json_of<T>`, `expect_json<T>`, `@inline with_live_tcp`/`with_live_unix`, `open_sse_*`, `connect_ws_*` |
+| `vein-cli` | `cmd/vein-cli/` | `std.cli` (`--json` envelopes): `new` (`--preset`, standalone `.Git`), `map`, `openapi`, `doctor`, `guide`, `completion` |
 
 ## CLI Quick Reference
 
 - `vein new <name> [--dir <path>] [--preset minimal|production-proxy|<git-url>] [--dry-run] [--diff] [--force] [--json]`
-- `vein map [--registry-json <path>] [--filter <text>] [--protocol <proto>] [--json]`
+- `vein map [--registry-json <path>] [--filter <text>] [--json]`
 - `vein openapi [--registry-json <path>] [--out <path>] [--check] [--dry-run] [--json]`
 - `vein doctor [--root <path>] [--strict] [--json]`
-- `vein guide [topic] [--json]` · `vein completion [bash|zsh|fish] [--json]` · `vein db [--json]` (reserved)
+- `vein guide [topic] [--json]` (`realtime` included) · `vein completion [bash|zsh|fish] [--json]`
 
 ## Write This / Not (`blood 0.0.23`)
 
 | Write This | Not |
 |---|---|
-| `vein.core.Context` (with `cancelled: bool`) | `CallCtx` or storing `CancelToken` in `Context` (not `Portable`) |
-| `vein.core.Error` | `AppError` or `*Err` (violates lexicon lint) |
-| `http.Method` (incl. `.Query`) | custom `HttpMethod` enum |
-| `vein.http.AdapterExchangeCompiled` + `shareable AdapterWorkerCompiled` | blocking I/O inside `http.App` |
-| wrapping `layer` on `vein.http.Dispatcher` + plain guard fns | custom `Middleware`/`Interceptor` trait or JSON wrapper codegen |
-| `QueryCache.compute_key(route_id, scope_key, ...)` | omitting tenant/principal `scope_key` (cross-principal cache leak) |
-| `vein.log.new_sink_state()` | raw `Shared<Mutex<u64>>` for `vein.log.Sink` |
-| `vein.http.ServerLifecycle.is_ready()` + `serve_*_with_hooks` | unbounded `MemoryCollector` or missing `on_shutdown` flush in prod |
-| `vein.trace.new_tracer_state()` (CSPRNG) for `Tracer.Batch` | `otel.Tracer.seeded` in production (tests only; flagged by `vein doctor`) |
-| `vein.config.load_runtime_config()` + `*_ENV_KEYS` | assuming `@config.Config(env: ...)` reads `std.sys.Env` directly (reads `Snapshot`) |
-| `vein.log.AsyncSink` + `vein.trace.flush_traces_and_logs` | blocking stdout writes or closing logs before OTLP flush in prod |
-| `std.url.push_with_query(mut u, base, "q", q, .Percent)` / `std.url.encode_component` | raw `$q` interpolation in outbound URL query strings |
-| `vein.test.Harness` + `Harness.Runtime` + `with_app` | manual `Ring`/`MemoryCollector`/`Tracer`/`TestExchange` wiring or bare `http.TestServer` |
-| `std.tasks.CancelSource.share()` across `fork`/`Channel` | moving `CancelToken` across tasks |
-| `std.SecureMap.with_key(sip_key)` / `std.SipHash.sip_hash` pre-hash | unseeded `std.Map` / raw keys in `cache.Loading` |
-| `vein.log.emit_access` / `std.Log` + `vein.log.Redactor` | raw `print` / `dbg()` in handlers |
+| `vein.core.Context` (with `cancelled: bool`) | storing `CancelToken` in `Context` (not `Portable`) |
+| `vein.core.Error` + `vein.core.openapi_json(reg)` | `*Err` names or duplicate OpenAPI renderers |
+| `vein.http.ServiceRuntime.{init, Runtime, serve, release}` + `http.Client.Host` | manual 90-line `main.blood` wiring or callback-based runners |
+| `vein.http.ProxyAuth` (covers `inline`, `worker`, `sse`, `ws_upgrade`) | wrapping only `inline`/`worker` with `..` on auth layers (bypasses SSE/WS!) |
+| `RouteSpec.from_op(id, op)` + `verify_registry_routes` | hand-copying `Registry` fields into `RouteSpec` |
+| `decode_json<T>(req)` + `Violations` + `QueryCache.get_or_compute` | raw manual body decoding or omitting `scope_key` (cross-principal cache leak) |
+| `RouteSpec { method: .Get \| .Query, sse: .Some(SseOptions {}), .. }` + `dispatch_sse` | logging raw SSE/WS payloads or forgetting `http.SseHub.MemoryWithKey` |
+| `RouteSpec { method: .Get, lane: .Inline, ws: .Some(WsOptions { allowed_origins: [...] }), .. }` | `ws` on `.Worker` lane (`501`) or `allowed_origins: ["*"]` (CSWSH) |
+| `sender.share()` into `WsHub.join` + `hub.leave_all(info.conn_id)` in `on_ws_close` | leaking linear `WsSender` / `WsHub` / `HttpStream` / `WsConn` handles |
+| `vein.http.ServerLifecycle.is_ready()` + `serve_*_with_lifecycle` | unbounded `MemoryCollector` or missing `on_shutdown` flush in prod |
+| `vein.trace.new_prod_tracer_state` / `new_tracer_state` (CSPRNG) | `otel.Tracer.seeded` in production (tests only; flagged by `vein doctor`) |
+| `vein.config.load_runtime_config()` + `*_ENV_KEYS` + `log.Filter.By(filter)` | assuming `@config.Config(env: ...)` reads `std.sys.Env` without `Snapshot` keys |
+| `AsyncSink` with active `AsyncDrain` pump + `flush_traces_and_logs` | providing `AsyncSink` without draining `AsyncDrain` until shutdown |
+| `std.url.push_with_query(mut u, base, "q", q, .Percent)` | raw `$q` interpolation in outbound URL query strings |
+| `vein.test.Harness` + `with_app` / `@inline with_live_tcp` & `with_live_unix` | nesting `Harness.Runtime` + `SseHub.MemoryWithKey` in the same `provide` block |
+| `std.SecureMap.with_key(sip_key)` / `std.SipHash.sip_hash` pre-hash | unseeded `std.Map` / raw untrusted keys in `cache.Loading` |
 | `vein.trace.ClientPropagator` / `send_traced` | bare `http.Client` losing `X-Request-Id`/`traceparent` |
-| `std.time.millis(25i64)` | `std.time.millis(25u64)` |
-| `http.FlightId.new(0u64)` | `http.FlightId {}` (`raw` is `priv`) |
-| `std.bytes.Bytes.clear()` or fresh `""` in pure tests | `str.clear()` (demotes pure tests to `HostEffectful`) |
-| `$$ref` in JSON string literals | `$ref` (interpolates variable `ref`) |
-| `let x = ...` (auto-derive `Clone` on non-linear types) | `let mut` or `@derive(Clone)` |
-| `priv fn` for internal helpers in binaries | bare `fn` (triggers `unwired_export`) |
+| `std.time.millis(25i64)` · `http.FlightId.new(0u64)` · `$$ref` in JSON literals | `millis(25u64)` · `FlightId {}` · unescaped `$ref` · `let mut` · `@derive(Clone)` |
 | `TempDir.new_in("/tmp", "vs")` for Unix socket tests on macOS | long `TMPDIR` paths (> 104-byte `sun_path` limit) |
 
-## RFC 10008 HTTP `QUERY` Defaults
+## RFC 10008 `QUERY` & Realtime HTTP Defaults
 
-- No-sniff `Content-Type` (`400` if missing/malformed, `415` + `Accept-Query` if unsupported).
-- `Accept` negotiation (`406` if unsatisfiable).
-- `Cache-Control: private` by default (`no-store` if sensitive; opt into shared caching explicitly).
-- `QueryResult.with_equivalent_uri` (`Location` / `303`) vs `.with_snapshot_uri` (`Content-Location`); companion `GET` auto-registered via `RouteSpec.handle_prefix`.
-- `compat_post_fallback: true` is strictly opt-in (emits RFC 9745 `Deprecation: @<epoch>` + `Sunset`).
-- `Accept-Query` items are validated per RFC 9651 (`q=` rejected); `Vary: Accept` emitted when multiple media types are produced; `If-None-Match` supports weak `W/` + comma lists (`304` on `QUERY`).
-- `vein.http.cors_config_for_routes` explicitly includes `QUERY` in `allow_methods` (`pkg/http` default omits it).
+- **`QUERY`:** No-sniff `Content-Type` (`400` missing/malformed, `415` + RFC 9651 `Accept-Query` unsupported), `Accept` (`406`), `Vary: Accept`, weak/list `If-None-Match` (`304`), `Cache-Control: private` default, `cors_config_for_routes` includes `QUERY`, opt-in `compat_post_fallback` (`classify_route_id` + `Deprecation: @<epoch>` + `Sunset`).
+- **SSE (`OpKind.Stream`):** Works on `GET` and `QUERY` (`Accept: text/event-stream`), forwards `Last-Event-ID`, exports OpenAPI `3.2.0` `itemSchema`, auto-runs `SseHub.unsubscribe_all` on close, emits `sse.close` summary without payload bodies.
+- **WebSocket (`OpKind.BidiStream`):** Inline `GET` only (`BodyPlan.Discard`), mandatory explicit `WsOptions.allowed_origins`, exports OpenAPI `3.2.0` `101`, enforces client masking (`1002`), max message size (`1009`), UTF-8 (`1007`), bounded `max_ws_connections` (`503` + `Retry-After`), sends `1001 Going Away` on `ServerLifecycle` shutdown, emits `ws.close` summary.
 
 ## Security Boundary
 
-Terminate TLS + HTTP/2/HTTP/3 externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Never ship unaudited `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, or cryptographic `std.crypto` primitives (`SipKey`, `Secret`, `SecretBytes` are safe and excluded by `vein doctor`).
+Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Never ship unaudited `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, or cryptographic `std.crypto.*` (`SipKey`, `Secret`, `SecretBytes`, `Wipe` are allowed).

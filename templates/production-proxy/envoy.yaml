@@ -12,15 +12,40 @@ static_resources:
                 stat_prefix: vein_edge
                 generate_request_id: true
                 preserve_external_request_id: true
+                upgrade_configs:
+                  - upgrade_type: websocket
                 route_config:
                   name: vein_routes
                   virtual_hosts:
                     - name: vein_api
                       domains: ["*"]
                       routes:
+                        - match: { prefix: "/events" }
+                          route:
+                            cluster: vein_upstream
+                            timeout: 0s
+                            idle_timeout: 3600s
+                        - match: { prefix: "/ws" }
+                          route:
+                            cluster: vein_upstream
+                            timeout: 0s
+                            idle_timeout: 3600s
                         - match: { prefix: "/" }
                           route: { cluster: vein_upstream, timeout: 30s }
                 http_filters:
+                  # Optional edge JWT verification (forward claims into Vein ProxyAuth):
+                  # - name: envoy.filters.http.jwt_authn
+                  #   typed_config:
+                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                  #     providers:
+                  #       oidc:
+                  #         issuer: https://issuer.example.com
+                  #         remote_jwks:
+                  #           http_uri: { uri: https://issuer.example.com/.well-known/jwks.json, cluster: jwks, timeout: 2s }
+                  #         forward_payload_header: x-jwt-payload
+                  #     rules:
+                  #       - match: { prefix: "/" }
+                  #         requires: { provider_name: oidc }
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router

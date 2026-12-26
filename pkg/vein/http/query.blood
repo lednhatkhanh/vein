@@ -1,17 +1,12 @@
 namespace vein.http
 
-/// Explicit per-route RFC 10008 HTTP `QUERY` policy.
-/// Defaults are conservative for real late-2026 middleboxes:
-/// - `Cache-Control: private` (never implicitly public)
-/// - `compat_post_fallback: false` (strictly opt-in)
-pub struct QueryPolicy {
-    pub accepted_media_types: Vec<str> = ["application/json"]
-    pub produced_media_types: Vec<str> = ["application/json"]
-    pub max_body: u64 = 1_048_576u64
-    pub compat_post_fallback: bool = false
-    pub deprecation_at: Option<i64> = .None
-    pub sunset: str = ""
-    pub trust_body_keyed_shared_cache: bool = false
+/// RFC 10008 `QUERY` response payload builder.
+/// Defaults to `Cache-Control: private` (never implicitly public).
+pub struct QueryResult {
+    pub status: u16 = 200u16
+    pub content_type: str = "application/json"
+    pub body: Vec<u8> = []
+    pub etag: Option<str> = .None
     pub sensitive: bool = false
 }
 
@@ -147,40 +142,36 @@ pub fn format_accept_query(accepted: [str]) -> str {
 
 /// Enforces RFC 10008 no-sniff `Content-Type` (`400`), unsupported media type (`415` + `Accept-Query`),
 /// and `Accept` negotiation (`406`). Returns `(content_type, negotiated_accept)`.
-pub fn validate_query_request(req: http.Request, policy: QueryPolicy) -> (str, str) fails { vein.core.Error } {
-    let ct = validate_content_type(req.header("content-type"), policy.accepted_media_types.view_of())?
-    let acc = negotiate_accept(req.header("accept"), policy.produced_media_types.view_of())?
+pub fn validate_query_request(req: http.Request, route: RouteSpec) -> (str, str) fails { vein.core.Error } {
+    let ct = validate_content_type(req.header("content-type"), route.accepted_media_types.view_of())?
+    let acc = negotiate_accept(req.header("accept"), route.produced_media_types.view_of())?
     (ct, acc)
 }
 
-/// Builds an RFC 10008 `QUERY` response with safe caching, type-separated `Location`/`Content-Location`,
-/// optional `ETag`, `Vary: Accept` when multiple media types are produced, and RFC 9745
+/// Builds an RFC 10008 `QUERY` response with safe caching, optional `ETag`,
+/// `Vary: Accept` when multiple media types are produced, and RFC 9745
 /// `Deprecation: @<unix-epoch>` + `Sunset` headers when served via opt-in `POST` fallback or deprecated.
 pub fn build_query_response(
     result: QueryResult,
-    policy: QueryPolicy,
+    route: RouteSpec,
     is_post_fallback: bool,
 ) -> http.Response {
-    let base_body = if result.see_other {
-        http.Body.Empty
-    } else {
-        http.Body.Text(std.text.from_utf8_slice(result.body.view_of()) ?? "")
-    }
+    let base_body = http.Body.Text(std.text.from_utf8_slice(result.body.view_of()) ?? "")
     let res = http.Response {
-        status: if result.see_other { 303u16 } else { result.status },
+        status: result.status,
         content_type: result.content_type.clone(),
         headers: "",
         body: base_body,
     }
-    let cache_ctrl = if result.sensitive || policy.sensitive {
+    let cache_ctrl = if result.sensitive || route.sensitive {
         "no-store"
-    } else if policy.trust_body_keyed_shared_cache {
+    } else if route.trust_body_keyed_shared_cache {
         "public, max-age=60"
     } else {
         "private"
     }
     let res2 = res.with_header("Cache-Control", cache_ctrl)
-    let res2b = if !result.see_other && policy.produced_media_types.len() > 1u64 {
+    let res2b = if route.produced_media_types.len() > 1u64 {
         res2.with_header("Vary", "Accept")
     } else {
         res2
@@ -189,24 +180,16 @@ pub fn build_query_response(
         .Some(tag) => res2b.with_header("ETag", tag),
         .None => res2b,
     }
-    let res4 = match result.equivalent_uri {
-        .Some(uri) => res3.with_header("Location", uri),
-        .None => res3,
-    }
-    let res5 = match result.snapshot_uri {
-        .Some(uri) => res4.with_header("Content-Location", uri),
-        .None => res4,
-    }
-    if is_post_fallback || policy.deprecation_at.is_some() {
-        let dep_ts = policy.deprecation_at ?? 0i64
-        let res6 = res5.with_header("Deprecation", "@$dep_ts")
-        if !policy.sunset.is_empty() {
-            res6.with_header("Sunset", policy.sunset)
+    if is_post_fallback || route.deprecation_at.is_some() {
+        let dep_ts = route.deprecation_at ?? 0i64
+        let res4 = res3.with_header("Deprecation", "@$dep_ts")
+        if !route.sunset.is_empty() {
+            res4.with_header("Sunset", route.sunset)
         } else {
-            res6
+            res4
         }
     } else {
-        res5
+        res3
     }
 }
 
@@ -279,17 +262,6 @@ priv fn strip_weak_etag_bounds(s: str, lo: u64, hi: u64) -> (u64, u64) {
     }
 }
 
-/// Delegates conditional request checks (`If-None-Match` / `If-Modified-Since`).
-/// For HTTP `QUERY`, returns `.NotModified` on `If-None-Match` match (RFC 10008 / RFC 9110 §8.8.3).
-pub fn check_query_conditions(move req: http.Request, etag: Option<str>) -> http.Precondition {
-    if req.method() == .Query {
-        return if matches_if_none_match(req, etag) { .NotModified } else { .Proceed }
-    }
-    let wire = req.wire()
-    let raw = req.into_rx()
-    http.check_conditions(wire, raw.view_of(), .None, etag)
-}
-
 /// Zero-allocation non-consuming RFC 9110 §8.8.3 weak `If-None-Match` comparison supporting
 /// `*`, `W/`/`w/`, and comma-separated ETag lists.
 pub fn matches_if_none_match(req: http.Request, etag: Option<str>) -> bool {
@@ -334,11 +306,4 @@ pub fn matches_if_none_match(req: http.Request, etag: Option<str>) -> bool {
         },
         _ => false,
     }
-}
-
-/// Percent-encodes a URL query component per RFC 3986 via `std.url.encode_component`.
-pub fn percent_encode_query_component(raw: str) -> str {
-    let out: str = ""
-    std.url.encode_component(mut out, raw)
-    out
 }

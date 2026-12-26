@@ -9,7 +9,7 @@ pub fn query(target: str) -> http.TestReq {
 /// (per Phase 0 P0-2: `http.TestServer` calls `Exchange.handle` for all `BodyPlan`s, bypassing `WorkerHandler`).
 /// Shares `vein.http.check_request_head` and `vein.http.execute_request_compiled` so tests match
 /// production `check_head`, `RequestIdPolicy`, `OPTIONS` discovery, and telemetry behavior verbatim.
-pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock } {
+pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let compiled = vein.http.CompiledRoutes.compile(vein.http.Dispatcher.routes(), config.cors_origins, config.cors_allow_headers)?
         vein.http.register_compiled_routes(mut b, compiled)?
@@ -27,7 +27,11 @@ pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { v
             .None => false,
         }
         match try vein.http.CompiledRoutes.compile(all_routes, config.cors_origins, config.cors_allow_headers) {
-            .Ok(compiled) => vein.http.execute_request_compiled(meta, mut req, config, compiled, use_worker),
+            .Ok(compiled) => {
+                let no_rt: Option<vein.http.RealtimeHandle> = .None
+                defer vein.http.RealtimeHandle.release_opt(move no_rt)
+                vein.http.execute_request_compiled(meta, mut req, config, compiled, use_worker, no_rt)
+            },
             .Err(_) => {
                 let rid = vein.trace.Tracer.next_request_id()
                 let ctx = vein.core.Context.new(rid, .Http)
@@ -69,6 +73,34 @@ pub fn Client.post_json(c: Client, target: str, body: str) -> http.TestRes needs
     c.server.call(http.TestReq.post(target).header("Content-Type", "application/json").body_json(body))
 }
 
+pub fn Client.post_json_of<T: std.Json>(c: Client, target: str, payload: T) -> http.TestRes needs { http.Exchange } {
+    c.post_json(target, std.json.encode<T>(payload))
+}
+
+pub fn Client.put_json(c: Client, target: str, body: str) -> http.TestRes needs { http.Exchange } {
+    c.server.call(http.TestReq.put(target).header("Content-Type", "application/json").body_json(body))
+}
+
+pub fn Client.put_json_of<T: std.Json>(c: Client, target: str, payload: T) -> http.TestRes needs { http.Exchange } {
+    c.put_json(target, std.json.encode<T>(payload))
+}
+
+pub fn Client.patch_json(c: Client, target: str, body: str) -> http.TestRes needs { http.Exchange } {
+    c.server.call(http.TestReq.patch(target).header("Content-Type", "application/json").body_json(body))
+}
+
+pub fn Client.patch_json_of<T: std.Json>(c: Client, target: str, payload: T) -> http.TestRes needs { http.Exchange } {
+    c.patch_json(target, std.json.encode<T>(payload))
+}
+
+pub fn Client.delete(c: Client, target: str) -> http.TestRes needs { http.Exchange } {
+    c.server.call(http.TestReq.delete(target))
+}
+
 pub fn Client.query_json(c: Client, target: str, body: str) -> http.TestRes needs { http.Exchange } {
     c.server.call(query(target).header("Content-Type", "application/json").body_json(body))
+}
+
+pub fn Client.query_json_of<T: std.Json>(c: Client, target: str, payload: T) -> http.TestRes needs { http.Exchange } {
+    c.query_json(target, std.json.encode<T>(payload))
 }

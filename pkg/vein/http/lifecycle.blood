@@ -130,6 +130,10 @@ pub fn LifecycleHandle.cancel_workers(lc: LifecycleHandle) {
     lc.cancel.cancel()
 }
 
+pub fn LifecycleHandle.shutdown_source(lc: LifecycleHandle) -> std.tasks.CancelSource {
+    lc.cancel.share()
+}
+
 pub fn LifecycleHandle.release(move lc: LifecycleHandle) {
     lc.cancel.close()
     std.sync.Shared.release_mutex_with(move lc.handle_slot) { move slot =>

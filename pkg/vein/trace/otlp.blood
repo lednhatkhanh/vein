@@ -4,9 +4,6 @@ namespace vein.trace
 pub struct ExportConfig {
     pub service_name: str = "vein-service"
     pub sample_ratio: f64 = 1.0
-    pub probe_paths: Vec<str> = ["/healthz", "/readyz", "/metrics"]
-    pub unsample_probes: bool = true
-    pub batch: otel.BatchConfig = otel.BatchConfig.default()
 }
 
 /// Returns `true` when `span_name` matches a probe path (`"/healthz"` or `"GET /healthz"`).

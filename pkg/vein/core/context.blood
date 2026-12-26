@@ -3,16 +3,12 @@ namespace vein.core
 @derive(Copy, Eq, Show, std.Json)
 pub enum ProtocolTag {
     Http
-    Grpc
-    Graphql
     Loopback
 }
 
 pub fn ProtocolTag.as_str(tag: ProtocolTag) -> str {
     match tag {
         .Http => "http",
-        .Grpc => "grpc",
-        .Graphql => "graphql",
         .Loopback => "loopback",
     }
 }
@@ -21,18 +17,6 @@ pub fn ProtocolTag.as_str(tag: ProtocolTag) -> str {
 pub struct Principal {
     pub subject: str
     pub scopes: Vec<str>
-}
-
-@derive(Eq, Show)
-pub struct SelectionMask {
-    pub fields: Vec<str>
-}
-
-/// Opaque per-request extension slot (reserved for request DataLoaders or a future DB tx handle).
-/// Kept SQL-free so `vein.core` has zero database dependencies.
-@derive(Copy, Eq, Show)
-pub struct LoaderSlot {
-    pub tag: u64 = 0u64
 }
 
 /// Per-request execution context passed explicitly as `mut ctx: vein.core.Context`.
@@ -48,10 +32,6 @@ pub struct Context {
     pub baggage: Vec<(str, str)> = []
     pub deadline_ns: u64 = 0u64
     pub cancelled: bool = false
-    pub selection: Option<SelectionMask> = .None
-    pub max_depth: u16 = 0u16
-    pub max_cost: u32 = 0u32
-    pub loaders: Option<LoaderSlot> = .None
 }
 
 pub fn Context.new(request_id: str, protocol: ProtocolTag = .Http) -> Context {
@@ -107,9 +87,5 @@ pub fn Context.with_principal(move ctx: Context, move principal: Principal) -> C
         baggage: ctx.baggage,
         deadline_ns: ctx.deadline_ns,
         cancelled: ctx.cancelled,
-        selection: ctx.selection,
-        max_depth: ctx.max_depth,
-        max_cost: ctx.max_cost,
-        loaders: ctx.loaders,
     }
 }

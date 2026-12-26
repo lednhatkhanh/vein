@@ -1,6 +1,11 @@
 namespace vein.test
 
-priv layer SampleDispatcher: vein.http.Dispatcher needs { vein.trace.Tracer } {
+@derive(Eq, Show, std.Json)
+priv struct EchoPayload {
+    pub msg: str
+}
+
+priv layer SampleDispatcher: vein.http.Dispatcher needs { vein.trace.Tracer, http.SseHub } {
     fn routes() -> Vec<vein.http.RouteSpec> {
         [
             vein.http.RouteSpec {
@@ -17,30 +22,62 @@ priv layer SampleDispatcher: vein.http.Dispatcher needs { vein.trace.Tracer } {
                 path: "/items/search",
                 lane: .Worker,
                 body_plan: .Worker {},
-                handle_prefix: .Some("/items/queries"),
+            },
+            vein.http.RouteSpec {
+                id: 3u32,
+                method: .Put,
+                path: "/items/1",
+                lane: .Worker,
+                body_plan: .Worker {},
+            },
+            vein.http.RouteSpec {
+                id: 4u32,
+                method: .Patch,
+                path: "/items/1",
+                lane: .Worker,
+                body_plan: .Worker {},
+            },
+            vein.http.RouteSpec {
+                id: 5u32,
+                method: .Delete,
+                path: "/items/1",
+                lane: .Worker,
+                body_plan: .Discard,
+            },
+            vein.http.RouteSpec {
+                id: 6u32,
+                method: .Post,
+                path: "/items",
+                lane: .Worker,
+                body_plan: .Worker {},
             },
         ]
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
         match route_id {
-            1u32 => http.Response.ok("ok"),
+            1u32 => {
+                let _ = http.SseHub.is_active()
+                http.Response.json<EchoPayload>(200u16, EchoPayload { msg: if http.SseHub.is_active() { "hub" } else { "ok" } })
+            },
             _ => fail vein.core.not_found("route", std.text.show(route_id)),
         }
     }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
-        if route_id == 2u32 + vein.http.HANDLE_GET_OFFSET {
-            return http.Response.json(200u16, "{\"replayed\":true}")
-        }
         match route_id {
             2u32 => {
-                let _ = vein.http.validate_query_request(req, vein.http.QueryPolicy {})?
+                let q_route = vein.http.RouteSpec { id: 2u32, method: .Query, path: "/items/search" }
+                let _ = vein.http.validate_query_request(req, q_route)?
                 let out = vein.trace.in_span(mut ctx, "items.load", .Internal) { mut _child =>
                     "{\"items\":[]}"
                 }
                 let qres = vein.http.QueryResult { body: std.bytes.of_str(out) }
-                    .with_equivalent_uri("/items/queries/qh_1")
-                vein.http.build_query_response(qres, vein.http.QueryPolicy {}, false)
+                vein.http.build_query_response(qres, q_route, false)
             },
+            3u32 | 4u32 | 6u32 => {
+                let body = vein.http.decode_json<EchoPayload>(req)?
+                http.Response.json<EchoPayload>(200u16, body)
+            },
+            5u32 => http.Response.empty(204u16),
             _ => fail vein.core.not_found("route", std.text.show(route_id)),
         }
     }
@@ -77,6 +114,13 @@ test "TestExchange dispatches both Inline and Worker lanes with full correlation
             let recs = h.drain_logs()
             let spans = h.drain_spans()
             expect_status(h_res, 200u16)?
+            assert expect_json<EchoPayload>(app.post_json_of<EchoPayload>("/items", EchoPayload { msg: "post" }), 200u16)?.msg == "post"
+            assert expect_json<EchoPayload>(app.put_json("/items/1", "{\"msg\":\"put-raw\"}"), 200u16)?.msg == "put-raw"
+            assert expect_json<EchoPayload>(app.put_json_of<EchoPayload>("/items/1", EchoPayload { msg: "put" }), 200u16)?.msg == "put"
+            assert expect_json<EchoPayload>(app.patch_json("/items/1", "{\"msg\":\"patch-raw\"}"), 200u16)?.msg == "patch-raw"
+            assert expect_json<EchoPayload>(app.patch_json_of<EchoPayload>("/items/1", EchoPayload { msg: "patch" }), 200u16)?.msg == "patch"
+            expect_status(app.query_json_of<EchoPayload>("/items/search", EchoPayload { msg: "q" }), 200u16)?
+            expect_status(app.delete("/items/1"), 204u16)?
             assert h_recs.len() == 1u64
             assert h_recs[0].level == .Debug
             expect_status(q_res, 200u16)?
@@ -85,9 +129,24 @@ test "TestExchange dispatches both Inline and Worker lanes with full correlation
             expect_redacted(recs.view_of(), "super-secret-tok")?
             expect_request_id_chain(q_res, recs.view_of(), spans.view_of(), "req_test_42")?
             expect_span_tree(spans.view_of(), "QUERY /items/search", "items.load")?
-            let follow = app.expect_location_roundtrip(q_res)?
-            expect_status(follow, 200u16)?
         }?
+    }
+
+    // Outer http.SseHub.MemoryWithKey must NOT be shadowed by TestExchange.
+    let sip_key = std.crypto.SipKey.from_bytes([1u8; 16])
+    provide {
+        std.sys.Clock.Test,
+        Harness.Runtime(h),
+    } {
+        provide {
+            http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {}),
+            SampleDispatcher,
+        } {
+            with_app(h) { app =>
+                let got = expect_json<EchoPayload>(app.get("/healthz"), 200u16)?
+                assert got.msg == "hub"
+            }?
+        }
     }
 }
 
@@ -173,5 +232,197 @@ test "Harness snapshots, App.query_json, check_head rejection, and negative asse
             assert (try expect_request_id_chain(q_ok, leaked.view_of(), [], "req_missing")).is_err()
             assert (try expect_span_tree([], "parent", "child")).is_err()
         }?
+    }
+}
+
+priv layer LoopbackRealtimeDispatcher: vein.http.Dispatcher {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        [
+            vein.http.RouteSpec {
+                id: 10u32,
+                method: .Get,
+                path: "/events",
+                lane: .Inline,
+                body_plan: .Discard,
+                sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
+            },
+            vein.http.RouteSpec {
+                id: 11u32,
+                method: .Query,
+                path: "/events",
+                lane: .Inline,
+                body_plan: .Buffer {},
+                sse: .Some(vein.http.SseOptions { heartbeat_ms: 0u64 }),
+            },
+            vein.http.RouteSpec {
+                id: 12u32,
+                method: .Get,
+                path: "/ws",
+                lane: .Inline,
+                body_plan: .Discard,
+                ws: .Some(vein.http.WsOptions {
+                    allowed_origins: ["https://app.example"],
+                    subprotocols: ["vein.echo.v1"],
+                    ping_interval_ms: 0u64,
+                    idle_timeout_ms: 0u64,
+                }),
+            },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request, sse: vein.http.SseRequest) -> vein.http.SseStart fails { vein.core.Error } {
+        match route_id {
+            10u32 => {
+                let lid = sse.last_event_id ?? "none"
+                vein.http.SseStart {}
+                    .with_topic("rt")
+                    .with_frame(vein.http.sse_frame("ready", lid, "get-ok:$lid"))
+            },
+            11u32 => {
+                let body = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+                vein.http.SseStart {}
+                    .with_topic("rt")
+                    .with_frame(vein.http.sse_frame("query_ready", "1", body))
+            },
+            _ => fail vein.core.not_found("sse_route", std.text.show(route_id)),
+        }
+    }
+    fn on_ws_message(_route_id: u32, _ctx: vein.core.Context, _info: vein.http.WsSessionInfo, msg: http.WsMessage, sender: vein.http.WsSender) {
+        match msg {
+            .Text(txt) => {
+                if txt == "close" {
+                    let _ = sender.close(http.WS_CLOSE_NORMAL, "bye")
+                } else {
+                    let _ = sender.send_text("echo:$txt")
+                }
+            },
+            .Binary(b) => {
+                let _ = sender.send_binary(b.view_of())
+            },
+        }
+    }
+}
+
+priv fn run_tcp_realtime_checks(p: u16) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let ok_get = match try open_sse_tcp(p, "/events", .Some("7")) {
+        .Ok(s) => {
+            let parser = http.SseParser.new()
+            let r = try expect_sse_event(mut s, mut parser, "ready", "get-ok:7")
+            close_sse_stream(move s)
+            r.is_ok()
+        },
+        .Err(_) => false,
+    }
+    let ok_qry = match try open_sse_query_tcp(p, "/events", "{\"filter\":\"all\"}") {
+        .Ok(s) => {
+            let parser = http.SseParser.new()
+            let r = try next_sse_event(mut s, mut parser)
+            close_sse_stream(move s)
+            match r {
+                .Ok(.Some(ev)) => ev.event == "query_ready" && ev.data.contains("all"),
+                _ => false,
+            }
+        },
+        .Err(_) => false,
+    }
+    let ok_ws = match try connect_ws_tcp(p, "/ws", "https://app.example", .Some("vein.echo.v1")) {
+        .Ok(ws) => {
+            let deadline = std.sys.Clock.now() + 2_000_000_000u64
+            let s1 = try ws.send_text("hello", deadline)
+            let t1 = if s1.is_ok() { (try expect_ws_text(mut ws, "echo:hello", deadline)).is_ok() } else { false }
+            let s2 = try ws.send_binary([4u8, 5u8], deadline)
+            let t2 = if s2.is_ok() { (try expect_ws_binary(mut ws, [4u8, 5u8], deadline)).is_ok() } else { false }
+            let s3 = try ws.send_text("close", deadline)
+            let t3 = if s3.is_ok() { (try expect_ws_closed(mut ws, http.WS_CLOSE_NORMAL, deadline)).is_ok() } else { false }
+            ws.abort()
+            t1 && t2 && t3
+        },
+        .Err(_) => false,
+    }
+    ok_get && ok_qry && ok_ws
+}
+
+priv fn run_unix_realtime_checks(sock_path: str) -> bool needs { http.Tls, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let ok_get = match try open_sse_unix(sock_path, "/events", .Some("9")) {
+        .Ok(s) => {
+            let parser = http.SseParser.new()
+            let r = try expect_sse_event(mut s, mut parser, "ready", "get-ok:9")
+            close_sse_stream(move s)
+            r.is_ok()
+        },
+        .Err(_) => false,
+    }
+    let ok_qry = match try open_sse_query_unix(sock_path, "/events", "{\"unix\":true}") {
+        .Ok(s) => {
+            let parser = http.SseParser.new()
+            let r = try expect_sse_event(mut s, mut parser, "query_ready", "unix")
+            close_sse_stream(move s)
+            r.is_ok()
+        },
+        .Err(_) => false,
+    }
+    let ok_ws = match try connect_ws_unix(sock_path, "/ws", "https://app.example", .Some("vein.echo.v1")) {
+        .Ok(ws) => {
+            let deadline = std.sys.Clock.now() + 2_000_000_000u64
+            let s1 = try ws.send_text("unix-ws", deadline)
+            let t1 = if s1.is_ok() { (try expect_ws_text(mut ws, "echo:unix-ws", deadline)).is_ok() } else { false }
+            let s2 = try ws.send_text("close", deadline)
+            let t2 = if s2.is_ok() { (try expect_ws_closed(mut ws, http.WS_CLOSE_NORMAL, deadline)).is_ok() } else { false }
+            ws.abort()
+            t1 && t2
+        },
+        .Err(_) => false,
+    }
+    ok_get && ok_qry && ok_ws
+}
+
+test "vein.test loopback TCP and Unix SSE/WS helpers via with_live_tcp and with_live_unix" {
+    let sip_key = std.crypto.SipKey.from_bytes([7u8; 16])
+    let h = Harness.new(HarnessConfig { ring_capacity: 64u64 })
+    defer h.close()
+
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        http.TlsNone,
+        Harness.Runtime(h),
+    } {
+        provide {
+            http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {}),
+            LoopbackRealtimeDispatcher,
+        } {
+            let (ok_tcp, rc_tcp) = with_live_tcp { p => run_tcp_realtime_checks(p) }
+            assert ok_tcp
+            assert rc_tcp == 0u8
+        }
+    }
+
+    provide { std.sys.Host } {
+        provide {
+            std.sys.Stdio.Capture,
+            std.sys.Signals.Test,
+            std.tasks.PoolTasks,
+            http.TlsNone,
+            Harness.Runtime(h),
+        } {
+            provide {
+                http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {}),
+                LoopbackRealtimeDispatcher,
+            } {
+                let (ok_unix, rc_unix) = with_live_unix { sock => run_unix_realtime_checks(sock) }?
+                assert ok_unix
+                assert rc_unix == 0u8
+            }
+        }
     }
 }
