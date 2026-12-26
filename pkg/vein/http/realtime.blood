@@ -194,38 +194,17 @@ pub fn RealtimeHandle.try_send_ws_handover(rt: RealtimeHandle, move handover: Ws
 priv fn remove_ws_waker_locked(mut st: RealtimeState, session_id: u64) -> Option<std.sys.Waker> {
     match st.ws_waker_idx.remove(session_id) {
         .Some(rm_idx) => {
-            let popped = Vec.new_linear<WsWakerEntry>()
-            while st.ws_wakers.len() > 0u64 {
-                match try st.ws_wakers.pop_linear() {
-                    .Ok(e) => popped.push_linear(move e),
-                    .Err(_) => break,
-                }
-            }
-            let removed: Option<std.sys.Waker> = .None
-            let pos: u64 = 0u64
-            while popped.len() > 0u64 {
-                let entry = match try popped.pop_linear() {
-                    .Ok(e) => e,
-                    .Err(_) => break,
-                }
-                let WsWakerEntry { session_id: sid, waker } = move entry
-                if pos == rm_idx {
-                    match move removed {
-                        .Some(prev_w) => prev_w.release(),
-                        .None => (),
+            match try st.ws_wakers.swap_remove(rm_idx) {
+                .Ok(entry) => {
+                    if rm_idx < st.ws_wakers.len() {
+                        let moved_sid = st.ws_wakers[rm_idx].session_id
+                        st.ws_waker_idx.insert(moved_sid, rm_idx)
                     }
-                    removed = .Some(move waker)
-                } else {
-                    st.ws_waker_idx.insert(sid, st.ws_wakers.len())
-                    st.ws_wakers.push_linear(WsWakerEntry { session_id: sid, waker: move waker })
-                }
-                pos += 1u64
+                    let WsWakerEntry { session_id: _, waker } = move entry
+                    .Some(move waker)
+                },
+                .Err(_) => .None,
             }
-            popped.drain_with { move e =>
-                let WsWakerEntry { session_id: _, waker } = move e
-                waker.release()
-            }
-            removed
         },
         .None => .None,
     }

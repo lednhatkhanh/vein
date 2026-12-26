@@ -64,21 +64,19 @@ pub fn WsHub.close(move hub: WsHub) {
     }
 }
 
-priv fn drain_rooms_in_order(mut rooms: Vec<WsRoomBucket>) -> Vec<WsRoomBucket> {
-    let rev = Vec.new_linear<WsRoomBucket>()
-    while rooms.len() > 0u64 {
-        match try rooms.pop_linear() {
-            .Ok(b) => rev.push_linear(move b),
-            .Err(_) => break,
-        }
+priv fn remove_empty_room_locked(mut st: WsHubState, rm_idx: u64) {
+    let rm_name = st.rooms[rm_idx].name.clone()
+    let _ = st.room_idx.remove(rm_name)
+    match try st.rooms.swap_remove(rm_idx) {
+        .Ok(b) => {
+            let WsRoomBucket { name: _, members } = move b
+            release_member_vec(move members)
+        },
+        .Err(_) => return,
     }
-    rev
-}
-
-priv fn release_room_vec(move rooms: Vec<WsRoomBucket>) {
-    rooms.drain_with { move b =>
-        let WsRoomBucket { name: _, members } = move b
-        release_member_vec(move members)
+    if rm_idx < st.rooms.len() {
+        let moved_name = st.rooms[rm_idx].name.clone()
+        st.room_idx.insert(moved_name, rm_idx)
     }
 }
 
@@ -140,34 +138,29 @@ pub fn WsHub.join(hub: WsHub, room: str, move sender: WsSender) fails { vein.cor
 pub fn WsHub.leave_all(hub: WsHub, conn_id: http.ConnId) {
     let removed: Vec<WsSender> = std.sync.Shared.with_mutex(hub.state) { mut st =>
         let dropped: Vec<WsSender> = Vec.new_linear<WsSender>()
-        let rev = drain_rooms_in_order(mut st.rooms)
-        while rev.len() > 0u64 {
-            let b = match try rev.pop_linear() {
-                .Ok(x) => x,
-                .Err(_) => break,
-            }
-            let WsRoomBucket { name, members } = move b
-            let kept: Vec<WsHubMember> = Vec.new_linear<WsHubMember>()
-            for m in move members {
-                let WsHubMember { conn_id: cid, sender } = move m
-                if cid == conn_id {
-                    if st.total_members > 0u64 {
-                        st.total_members -= 1u64
+        let ri = st.rooms.len()
+        while ri > 0u64 {
+            ri -= 1u64
+            let mi = st.rooms[ri].members.len()
+            while mi > 0u64 {
+                mi -= 1u64
+                if st.rooms[ri].members[mi].conn_id == conn_id {
+                    match try st.rooms[ri].members.swap_remove(mi) {
+                        .Ok(m) => {
+                            let WsHubMember { conn_id: _, sender } = move m
+                            if st.total_members > 0u64 {
+                                st.total_members -= 1u64
+                            }
+                            dropped.push_linear(move sender)
+                        },
+                        .Err(_) => (),
                     }
-                    dropped.push_linear(move sender)
-                } else {
-                    kept.push_linear(WsHubMember { conn_id: cid, sender: move sender })
                 }
             }
-            if kept.len() > 0u64 {
-                st.room_idx.insert(name.clone(), st.rooms.len())
-                st.rooms.push_linear(WsRoomBucket { name, members: move kept })
-            } else {
-                let _ = st.room_idx.remove(name)
-                release_member_vec(move kept)
+            if st.rooms[ri].members.len() == 0u64 {
+                remove_empty_room_locked(mut st, ri)
             }
         }
-        release_room_vec(move rev)
         dropped
     }
     removed.drain_with { move s => s.release() }
@@ -196,60 +189,51 @@ priv fn broadcast_impl(hub: WsHub, room: str, is_text: bool, text: str, data: [u
     std.sync.Shared.with_mutex(hub.state) { mut st =>
         match st.room_idx.get_cloned_str(room) {
             .Some(target_idx) => {
-                let rev = drain_rooms_in_order(mut st.rooms)
-                let pos: u64 = 0u64
-                while rev.len() > 0u64 {
-                    let b = match try rev.pop_linear() {
-                        .Ok(x) => x,
-                        .Err(_) => break,
-                    }
-                    let WsRoomBucket { name, members } = move b
-                    if pos == target_idx {
-                        let kept: Vec<WsHubMember> = Vec.new_linear<WsHubMember>()
-                        for m in move members {
-                            let WsHubMember { conn_id, sender } = move m
-                            let outcome = if is_text {
-                                sender.try_enqueue_text_no_wake(text)
-                            } else {
-                                sender.try_enqueue_binary_no_wake(data)
-                            }
-                            match outcome {
-                                .Sent => {
-                                    sent += 1u64
-                                    wakes.push_linear(sender.share_waker())
-                                    kept.push_linear(WsHubMember { conn_id, sender: move sender })
-                                },
-                                .Full => {
-                                    sender.mark_evicted()
-                                    wakes.push_linear(sender.share_waker())
-                                    st.evicted_count += 1u64
-                                    if st.total_members > 0u64 {
-                                        st.total_members -= 1u64
-                                    }
-                                    evicted_senders.push_linear(move sender)
-                                },
-                                .Closed => {
-                                    if st.total_members > 0u64 {
-                                        st.total_members -= 1u64
-                                    }
-                                    evicted_senders.push_linear(move sender)
-                                },
-                            }
-                        }
-                        if kept.len() > 0u64 {
-                            st.room_idx.insert(name.clone(), st.rooms.len())
-                            st.rooms.push_linear(WsRoomBucket { name, members: move kept })
-                        } else {
-                            let _ = st.room_idx.remove(name)
-                            release_member_vec(move kept)
-                        }
+                let mi = st.rooms[target_idx].members.len()
+                while mi > 0u64 {
+                    mi -= 1u64
+                    let outcome = if is_text {
+                        st.rooms[target_idx].members[mi].sender.try_enqueue_text_no_wake(text)
                     } else {
-                        st.room_idx.insert(name.clone(), st.rooms.len())
-                        st.rooms.push_linear(WsRoomBucket { name, members: move members })
+                        st.rooms[target_idx].members[mi].sender.try_enqueue_binary_no_wake(data)
                     }
-                    pos += 1u64
+                    match outcome {
+                        .Sent => {
+                            sent += 1u64
+                            wakes.push_linear(st.rooms[target_idx].members[mi].sender.share_waker())
+                        },
+                        .Full => {
+                            st.rooms[target_idx].members[mi].sender.mark_evicted()
+                            wakes.push_linear(st.rooms[target_idx].members[mi].sender.share_waker())
+                            st.evicted_count += 1u64
+                            match try st.rooms[target_idx].members.swap_remove(mi) {
+                                .Ok(m) => {
+                                    let WsHubMember { conn_id: _, sender } = move m
+                                    if st.total_members > 0u64 {
+                                        st.total_members -= 1u64
+                                    }
+                                    evicted_senders.push_linear(move sender)
+                                },
+                                .Err(_) => (),
+                            }
+                        },
+                        .Closed => {
+                            match try st.rooms[target_idx].members.swap_remove(mi) {
+                                .Ok(m) => {
+                                    let WsHubMember { conn_id: _, sender } = move m
+                                    if st.total_members > 0u64 {
+                                        st.total_members -= 1u64
+                                    }
+                                    evicted_senders.push_linear(move sender)
+                                },
+                                .Err(_) => (),
+                            }
+                        },
+                    }
                 }
-                release_room_vec(move rev)
+                if st.rooms[target_idx].members.len() == 0u64 {
+                    remove_empty_room_locked(mut st, target_idx)
+                }
             },
             .None => (),
         }

@@ -26,6 +26,11 @@ pub fn auth_registry() -> vein.core.Registry {
         vein.core.FieldDef.str("password"),
         vein.core.FieldDef.opt_str("tenant_id"),
     ]))
+    reg.add_type(vein.core.TypeDef.input("CredentialsForm", [
+        vein.core.FieldDef.str("email"),
+        vein.core.FieldDef.str("password"),
+    ], "HTML form login credentials"))
+    reg.add_type(vein.core.TypeDef.output("EmptyOutput", [], "Empty redirect response body"))
     reg.add_type(vein.core.TypeDef.output("UserOutput", [
         vein.core.FieldDef.str("id"),
         vein.core.FieldDef.str("email"),
@@ -75,13 +80,14 @@ pub fn auth_registry() -> vein.core.Registry {
         name: "login_form",
         kind: .Mutation,
         doc: "Browser HTML form login returning 303 redirect with opaque session cookie",
-        input_type: .Some("CredentialsInput"),
-        output_type: "LoginOutput",
+        input_type: .Some("CredentialsForm"),
+        output_type: "EmptyOutput",
         http: .Some(vein.core.HttpBinding {
             method: "POST",
             path: "/login/form",
             lane: .Worker,
             accepted_media_types: ["application/x-www-form-urlencoded"],
+            produced_media_types: [],
             success_status: 303u16,
         }),
         security: .Public,
