@@ -1,0 +1,96 @@
+:root {
+    --bg: #ffffff;
+    --fg: #111827;
+    --muted: #4b5563;
+    --border: #e5e7eb;
+    --surface: #f9fafb;
+    --accent: #b91c1c;
+    --code-bg: #f3f4f6;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0b0f17;
+        --fg: #f3f4f6;
+        --muted: #9ca3af;
+        --border: #1f2937;
+        --surface: #111827;
+        --accent: #f87171;
+        --code-bg: #1f2937;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
+    background: var(--bg);
+    color: var(--fg);
+}
+
+.site-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.875rem 1.5rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+}
+
+.brand {
+    font-weight: 700;
+    color: var(--fg);
+    text-decoration: none;
+}
+
+.site-shell {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr);
+    gap: 2rem;
+    max-width: 72rem;
+    margin: 0 auto;
+    padding: 2rem 1.5rem;
+}
+
+.sidebar nav {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.sidebar a,
+.prose a {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.prose a:hover,
+.sidebar a:hover {
+    text-decoration: underline;
+}
+
+.prose code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: var(--code-bg);
+    padding: 0.1rem 0.35rem;
+    border-radius: 0.25rem;
+    font-size: 0.9em;
+}
+
+.site-footer {
+    border-top: 1px solid var(--border);
+    padding: 1rem 1.5rem;
+    color: var(--muted);
+    font-size: 0.875rem;
+    text-align: center;
+}
+
+@media (max-width: 768px) {
+    .site-shell {
+        grid-template-columns: 1fr;
+    }
+}

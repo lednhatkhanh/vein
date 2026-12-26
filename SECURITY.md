@@ -1,0 +1,44 @@
+# Security Policy
+
+## Supported Versions
+
+| Version | Blood Toolchain | Status |
+|---|---|---|
+| `0.1.x` | `blood 0.0.23` (`#d1b78d0b`) | Pre-alpha; best-effort security fixes |
+
+## Security Boundary
+
+Vein is designed to run behind a trusted TLS-terminating reverse proxy (Caddy, Envoy `v1.40+`, or nginx):
+
+- **External TLS & HTTP/2/HTTP/3 termination:** Forward plain HTTP/1.1 over loopback TCP or a private Unix domain socket (`BoundServer.bind_unix`).
+- **External edge authentication:** Verify JWTs, OIDC sessions, and mTLS at the reverse proxy (Caddy `forward_auth`, Envoy `jwt_authn`), passing identity headers (`X-Auth-Subject`, `X-Auth-Scopes`) alongside a shared secret header (`X-Vein-Proxy-Secret` / `vein.config.NonEmptySecret`) on TCP hops.
+- **Banned unaudited crypto/TLS:** Vein prohibits `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, and cryptographic `std.crypto.*` primitives. Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, and `std.crypto.Wipe`. Enforced automatically by `vein doctor --strict`.
+
+## Threat Model & Built-In Mitigations
+
+| Threat | Mitigation |
+|---|---|
+| **Untrusted header spoofing (HTTP, SSE, WS)** | `vein.http.ProxyAuth` wraps all four `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), clears pre-existing `ctx.principal`, rejects control chars/`> 256`-byte subjects, and verifies `NonEmptySecret` with constant-time comparison. |
+| **CRLF / Request-ID injection** | `vein.trace.validate_request_id` restricts incoming `X-Request-Id` to printable ASCII without spaces/controls and `<= 128` bytes; invalid values are replaced with fresh CSPRNG IDs. |
+| **RFC 10008 `QUERY` parser differentials & cache poisoning** | `canonicalize_json` rejects duplicate object keys (including Unicode escapes), nesting beyond `std.json.MAX_DEPTH`, and trailing non-whitespace bytes. `validate_content_type` disables sniffing (`400`/`415` + RFC 9651 `Accept-Query`). `QueryCache` requires explicit `scope_key` and defaults to `Cache-Control: private` (`no-store` when `sensitive: true`). |
+| **HashDoS** | `QueryCache`, `SseHub`, and `WsHub` use keyed `std.SipHash` / `std.SecureMap.with_key(std.crypto.SipKey)` rather than unseeded maps. |
+| **WebSocket CSWSH & DoS** | Compile-time rejection of wildcard `allowed_origins: ["*"]`, mandatory explicit `Origin` checks (`403`), inline-only upgrade (`BodyPlan.Discard`), client frame masking (`1002`), frame/message size caps (`1009`), UTF-8 checks (`1007`), bounded `max_ws_connections` (`503` + `Retry-After`), `defer` fd cleanup, and `1001 Going Away` drain. |
+| **SSE slow-client starvation** | Bounded per-subscriber queues disconnect slow clients and automatically trigger `SseHub.unsubscribe_all` on close. |
+| **Log injection & secret leakage** | `vein.log.Redactor` strips ECMA-48 CSI/OSC (without swallowing trailing UTF-8), C0/C1, and `U+2028`/`U+2029`; redacts sensitive keys and omits `QUERY`/SSE/WS payload bodies by default; `format_jsonl_line` enforces RFC 7493 reserved-key guarding and the `<= 14 KiB` CRI line cap. |
+| **Production tracer predictability** | `vein.trace.new_prod_tracer_state()` uses CSPRNG IDs; `vein doctor --strict` rejects non-test `Tracer.seeded` / `IdGenerator.seeded`. |
+| **Config secret exposure** | `vein.config.NonEmptySecret` wraps `std.Redacted<str>`; `explain_sources` prints origins without values; `vein doctor --strict` flags unignored `.env` files and plain `str` secret fields. |
+
+## Verification
+
+```sh
+./scripts/check.sh            # fmt, check, lint, dead, tests, builds, doctor --strict, drift
+./scripts/security-check.sh   # ASan, UBSan, and VM fuzz checks on pkg/vein/http and pkg/vein/log
+```
+
+## Reporting a Vulnerability
+
+Please report suspected vulnerabilities privately to **Khanh Le (`lednhatkhanh@gmail.com`)** or via GitHub private security advisories on the repository rather than opening a public issue. Include:
+
+- Affected package/version and Blood toolchain version
+- Minimal reproduction steps or wire transcript
+- Impact assessment and suggested remediation (if known)

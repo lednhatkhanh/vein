@@ -1,0 +1,159 @@
+namespace tasks_api
+
+pub const ROUTE_HEALTH: u32 = vein.http.PROBE_HEALTH_ID
+pub const ROUTE_READY: u32 = vein.http.PROBE_READY_ID
+pub const ROUTE_LIST_TASKS: u32 = 10u32
+pub const ROUTE_CREATE_TASK: u32 = 11u32
+pub const ROUTE_GET_TASK: u32 = 12u32
+pub const ROUTE_UPDATE_TASK: u32 = 13u32
+pub const ROUTE_DELETE_TASK: u32 = 14u32
+pub const ROUTE_SEARCH_TASKS: u32 = 15u32
+
+pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
+    id: ROUTE_SEARCH_TASKS,
+    method: .Query,
+    path: "/tasks/search",
+    lane: .Worker,
+    body_plan: .Worker {},
+    accepted_media_types: ["application/json"],
+    produced_media_types: ["application/json"],
+    op_name: "search_tasks",
+    compat_post_fallback: true,
+    deprecation_at: .Some(1_767_225_600i64),
+    sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+}
+
+pub fn tasks_routes() -> Vec<vein.http.RouteSpec> {
+    let reg = tasks_registry()
+    let ids: [u32] = [
+        ROUTE_HEALTH,
+        ROUTE_READY,
+        ROUTE_LIST_TASKS,
+        ROUTE_CREATE_TASK,
+        ROUTE_GET_TASK,
+        ROUTE_UPDATE_TASK,
+        ROUTE_DELETE_TASK,
+        ROUTE_SEARCH_TASKS,
+    ]
+    let out: Vec<vein.http.RouteSpec> = []
+    for i in 0..reg.ops.len() {
+        match try vein.http.RouteSpec.from_op(ids[i], reg.ops[i]) {
+            .Ok(r) => out.push(r),
+            .Err(_) => (),
+        }
+    }
+    out
+}
+
+priv fn validate_title(title: str) fails { vein.core.Error } {
+    let v = vein.core.Violations.new()
+    v.require_non_empty("$.title", title)
+    v.require_max_len("$.title", title, 200u64)
+    v.finish("invalid_title", "task title must be 1..=200 bytes")?
+}
+
+priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
+    let input = try { std.json.decode_bytes<SearchTasksInput>(body_bytes)? } catch {
+        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_search_query", "expected JSON object with string field 'q'"),
+    }
+    let v = vein.core.Violations.new()
+    v.require_max_len("$.q", input.q, 200u64)
+    v.finish("query_too_long", "field 'q' must be <= 200 bytes")?
+    input.q
+}
+
+pub layer TasksDispatcher(
+    query_cache: vein.http.QueryCache,
+): vein.http.Dispatcher needs { TaskStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.sys.Clock } {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        tasks_routes()
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match vein.http.dispatch_probe(route_id) {
+            .Some(res) => return res,
+            .None => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        let (eff_id, is_post_fallback) = match vein.http.classify_route_id(route_id) {
+            .Primary(id) => (id, false),
+            .PostFallback(id) => (id, true),
+        }
+        let trace_id = match ctx.trace {
+            .Some(sc) => sc.trace_id.to_hex(),
+            .None => ctx.request_id.clone(),
+        }
+        match eff_id {
+            ROUTE_LIST_TASKS => {
+                let p = vein.http.require_scope(ctx, "tasks:read")?
+                let done_filter = vein.http.query_bool(req, "done")?
+                let items = vein.trace.in_span_result(mut ctx, "tasks.store.list", .Internal) { mut _child =>
+                    try TaskStore.list(p.subject, done_filter, trace_id)
+                }?
+                http.Response.json<TaskListOutput>(200u16, TaskListOutput { tasks: items })
+            },
+            ROUTE_CREATE_TASK => {
+                let p = vein.http.require_scope(ctx, "tasks:write")?
+                let input = vein.http.decode_json<CreateTaskInput>(req)?
+                validate_title(input.title)?
+                let created = vein.trace.in_span_result(mut ctx, "tasks.store.create", .Internal) { mut _child =>
+                    try TaskStore.create(p.subject, input.title, trace_id)
+                }?
+                http.Response.json<Task>(201u16, created)
+            },
+            ROUTE_GET_TASK => {
+                let p = vein.http.require_scope(ctx, "tasks:read")?
+                let id = vein.http.path_u64(req, 0u64, "id")?
+                let task = vein.trace.in_span_result(mut ctx, "tasks.store.get", .Internal) { mut _child =>
+                    try TaskStore.get(p.subject, id.to_i64(), trace_id)
+                }?
+                http.Response.json<Task>(200u16, task)
+            },
+            ROUTE_UPDATE_TASK => {
+                let p = vein.http.require_scope(ctx, "tasks:write")?
+                let id = vein.http.path_u64(req, 0u64, "id")?
+                let input = vein.http.decode_json<UpdateTaskInput>(req)?
+                match input.title {
+                    .Some(t) => validate_title(t)?,
+                    .None => (),
+                }
+                let updated = vein.trace.in_span_result(mut ctx, "tasks.store.update", .Internal) { mut _child =>
+                    try TaskStore.update(p.subject, id.to_i64(), input.title, input.done, trace_id)
+                }?
+                http.Response.json<Task>(200u16, updated)
+            },
+            ROUTE_DELETE_TASK => {
+                let p = vein.http.require_scope(ctx, "tasks:write")?
+                let id = vein.http.path_u64(req, 0u64, "id")?
+                let deleted = vein.trace.in_span_result(mut ctx, "tasks.store.delete", .Internal) { mut _child =>
+                    try TaskStore.delete(p.subject, id.to_i64(), trace_id)
+                }?
+                if !deleted {
+                    fail vein.core.not_found("task", std.text.show(id))
+                }
+                http.Response.json<DeleteTaskOutput>(200u16, DeleteTaskOutput { id: id.to_i64(), deleted: true })
+            },
+            ROUTE_SEARCH_TASKS => {
+                let p = vein.http.require_scope(ctx, "tasks:read")?
+                query_cache.get_or_compute(SEARCH_ROUTE, p.subject, req, is_post_fallback) { _acc, raw_body =>
+                    match try parse_search_query(raw_body) {
+                        .Err(e) => .Err(e),
+                        .Ok(q) => {
+                            let res = vein.trace.in_span_result(mut ctx, "tasks.store.search", .Internal) { mut _child =>
+                                try TaskStore.search(p.subject, q, trace_id)
+                            }
+                            match res {
+                                .Ok(items) => {
+                                    let json = std.json.encode<TaskListOutput>(TaskListOutput { tasks: items })
+                                    .Ok((200u16, std.bytes.of_str(json)))
+                                },
+                                .Err(e) => .Err(e),
+                            }
+                        },
+                    }
+                }?
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}

@@ -35,6 +35,13 @@ trap 'rm -rf "$TMPDIR_BUILD"' EXIT
 blood build --dev cmd/vein-cli -o "$TMPDIR_BUILD/vein-cli"
 blood build --dev examples/notes-api -o "$TMPDIR_BUILD/notes-api"
 blood build --dev examples/realtime-chat -o "$TMPDIR_BUILD/realtime-chat"
+blood build --dev examples/tasks-api -o "$TMPDIR_BUILD/tasks-api"
+blood build --dev site -o "$TMPDIR_BUILD/vein-docs"
+
+"$TMPDIR_BUILD/vein-docs" --export-static "$TMPDIR_BUILD/site-dist" >/dev/null
+test -s "$TMPDIR_BUILD/site-dist/index.html"
+test -s "$TMPDIR_BUILD/site-dist/llms.txt"
+test -s "$TMPDIR_BUILD/site-dist/static/site.css"
 
 "$TMPDIR_BUILD/vein-cli" doctor --strict --json
 
@@ -45,6 +52,10 @@ blood build --dev examples/realtime-chat -o "$TMPDIR_BUILD/realtime-chat"
 "$TMPDIR_BUILD/realtime-chat" --export-registry | diff -u examples/realtime-chat/registry.json -
 "$TMPDIR_BUILD/realtime-chat" --export-openapi | diff -u examples/realtime-chat/openapi.json -
 (cd examples/realtime-chat && "$TMPDIR_BUILD/vein-cli" openapi --check --json)
+
+"$TMPDIR_BUILD/tasks-api" --export-registry | diff -u examples/tasks-api/registry.json -
+"$TMPDIR_BUILD/tasks-api" --export-openapi | diff -u examples/tasks-api/openapi.json -
+(cd examples/tasks-api && "$TMPDIR_BUILD/vein-cli" openapi --check --json)
 
 "$TMPDIR_BUILD/vein-cli" new drift-check --dir "$TMPDIR_BUILD/drift-check" --preset production-proxy --json >/dev/null
 diff -u templates/production-proxy/Caddyfile "$TMPDIR_BUILD/drift-check/deploy/Caddyfile"

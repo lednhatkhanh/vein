@@ -2,7 +2,7 @@
 
 > **Toolchain:** `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`).
 >
-> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-019`), [docs/spike-notes.md](./docs/spike-notes.md) (Phase 0 findings), [AGENTS.md](./AGENTS.md) (agent work-loop).
+> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-020`), [docs/spike-notes.md](./docs/spike-notes.md) (Phase 0 findings), [AGENTS.md](./AGENTS.md) (agent work-loop).
 
 Vein is an **agent-first, human-ergonomic** backend framework layered directly over Blood `v0.0.23`'s `std` and first-party `pkg/*` primitives (`ADR-019`). Framework internals stay strictly explicit (`caps`, lanes, budgets, linear teardown), while consumer APIs expose **one canonical, statically inspectable (`blood map --sig`), low-ceremony path** per task — zero hidden magic, zero speculative `v0.2+` dead seams.
 
@@ -34,15 +34,19 @@ Vein is an **agent-first, human-ergonomic** backend framework layered directly o
 
 ```text
 vein/
-  workspace.blood              // members: ["pkg/vein/*", "cmd/*", "examples/*"] + deduplicated grants
+  workspace.blood              // members: ["pkg/vein/*", "cmd/*", "examples/*", "benchmarks/vein", "site"] + deduplicated grants
   blood-lint.json              // { "lexicon": true }
+  CHANGELOG.md                 // Release notes for v0.1.0
+  LICENSE                      // MIT License
+  SECURITY.md                  // Threat model, boundary & vulnerability reporting
   README.md                    // Overview, quick start, package & CLI reference
   PLAN.md                      // Architecture reference (this file)
   ROADMAP.md                   // Single official roadmap & execution tracker
   AGENTS.md                    // Agent rules & finish-gate work-loop
   .agents/{hooks,skills/vein-dev/}
-  docs/{PHILOSOPHY,DECISIONS,spike-notes}.md
-  scripts/{check,fmt-check,regen}.sh
+  benchmarks/                  // Reproducible 2x3 harness (vein, go, rust, loadgen)
+  docs/{PHILOSOPHY,DECISIONS,benchmarks,spike-notes}.md
+  scripts/{check,fmt-check,regen,security-check}.sh
   skills/vein/SKILL.md         // Compact consumer & agent cheat sheet (<= 250 lines)
   templates/production-proxy/  // Single-source Caddy, Envoy v1.40+, nginx, K8s & CI blueprints
   pkg/vein/
@@ -58,6 +62,8 @@ vein/
   examples/
     notes-api/                 // HTTP + RFC 10008 QUERY + QueryCache + trace chain + OpenAPI 3.2 drift check
     realtime-chat/             // SSE (GET + QUERY) + RFC 6455 WebSocket WsHub fan-out + SIGTERM 1001 drain
+    tasks-api/                 // Authenticated pkg/sql (sql.sqlite) CRUD + ProxyAuth + scopes + OpenAPI {id}
+  site/                        // vein-docs — dogfooded Vein + htmx docs skeleton, --export-static & /llms.txt (ADR-020)
 ```
 
 **Dependency DAG:** `vein.core` -> `{vein.config, vein.log}` -> `vein.trace` -> `vein.http` -> `vein.test`. `vein-cli` depends solely on `vein.core`. Zero SQL/Redis dependencies exist inside `vein.*` (`ADR-002`). See [README.md](./README.md#workspace-packages) for package `caps` ceilings and CLI flags.
@@ -69,7 +75,7 @@ vein/
 - **Right-sized `vein.core` for `v0.1.0` (`ADR-019` / `P3-6`):**
   - `OpKind` (`Query`, `Mutation`, `Stream`, `BidiStream`), `ExecutionLane` (`Inline`, `Worker`), `FieldViolation`, and 13-variant `vein.core.Error`.
   - Explicit `mut ctx: vein.core.Context` (`request_id`, `protocol`, `principal`, `trace`, `parent_span_id`, `trace_state`, `baggage`, `deadline_ns`, `cancelled: bool` — never non-`Portable` `CancelToken`).
-  - Speculative `v0.2+` GraphQL/Federation placeholders (`SelectionMask`, `LoaderSlot`, `Error.path`, `ErrorMode.PartialFields`, `TypeRef.format_sdl`, `ArgDef`, `EntityKeyRef`, `OpDef.{cost_weight,error_mode,needs_tags}`) are pruned in `P3-6` so `blood map --sig 'vein.core.*'` stays high-signal for coding agents.
+  - Speculative `v0.2+` GraphQL/Federation placeholders (`SelectionMask`, `LoaderSlot`, `Error.path`, `ErrorMode.PartialFields`, `TypeRef.format_sdl`, `ArgDef`, `EntityKeyRef`, `OpDef.{cost_weight,error_mode,needs_tags}`) were pruned in `P3-6` so `blood map --sig 'vein.core.*'` stays high-signal for coding agents.
 - **Two-tier Blood-native composition (`ADR-014`, `ADR-019`):**
   1. **Wrapping `layer`s** on `shareable service vein.http.Dispatcher` (wrapping **all four ingress hooks**: `dispatch_inline`, `dispatch_worker`, `dispatch_sse`, and `on_ws_upgrade`, forwarding remaining hooks via `..`) and on domain `service`s.
   2. **Plain typed Blood functions** for route guards (`require_principal`, `require_scope`) and request helpers (`decode_json<T>`, `path_*`, `query_*`, `Violations`) with visible `needs`/`fails`.
@@ -101,7 +107,7 @@ http.BoundServer
   4. Cancel `ServerLifecycle.shutdown_source()`, wake active WebSockets to send RFC 6455 `1001 Going Away` and join `run_ws_supervisor`, close/join `WorkerPool`, and safely unlink Unix `.sock` (`stat.kind == .Other`).
   5. Run ordered `on_shutdown` flush (`flush_traces_and_logs`: OTLP spans -> `AsyncDrain` logs) and log `shutdown.complete`.
 - **RFC 10008 `QUERY` & single-source OpenAPI `3.2.0` (`ADR-007`, `ADR-008`, `ADR-019`):**
-  - Strict no-sniff `Content-Type` (`400`/`415` + RFC 9651 `Accept-Query`), `Accept` (`406`), `Vary: Accept`, weak/list `If-None-Match` (`304`), `Cache-Control: private` default, `scope_key`-isolated SipHash `QueryCache` (`canonicalize_json` depth/trailing-byte/duplicate-key checks), and opt-in `compat_post_fallback` (RFC 9745 `Deprecation: @<epoch>` + `Sunset`). Stateful `QueryHandleStore` (`handles.blood`) is deferred to `v0.2+` in `P3-6` (`ADR-019`) so `v0.1.0` ships zero single-replica-only stateful traps.
+  - Strict no-sniff `Content-Type` (`400`/`415` + RFC 9651 `Accept-Query`), `Accept` (`406`), `Vary: Accept`, weak/list `If-None-Match` (`304`), `Cache-Control: private` default, `scope_key`-isolated SipHash `QueryCache` (`canonicalize_json` depth/trailing-byte/duplicate-key checks), and opt-in `compat_post_fallback` (RFC 9745 `Deprecation: @<epoch>` + `Sunset`). Stateful `QueryHandleStore` (`handles.blood`) was deferred to `v0.2+` in `P3-6` (`ADR-019`) so `v0.1.0` ships zero single-replica-only stateful traps.
   - `vein.core.openapi_json` is the single canonical OpenAPI `3.2.0` exporter (native `paths.<p>.query`, SSE `text/event-stream` `itemSchema`, WS `101`, `M3.4` `{param}` path/query parameters, and `RouteSpec.from_op` / `verify_registry_routes` drift prevention).
 
 ---
@@ -110,15 +116,16 @@ http.BoundServer
 
 - **Observability (`vein.log`, `vein.trace`):** atomic CRI-safe `<= 14 KiB` JSONL (`std.json.Writer`, RFC 7493 guard) + `PrettyDev`, priority-drop `AsyncSink`/`AsyncDrain`, ECMA-48 CSI/C1/`U+2028`/secret `Redactor` (never logging `QUERY`/SSE/WS bodies), `RequestIdPolicy`, W3C `traceparent`/`tracestate`/allowlisted `baggage`, `ClientPropagator` / `send_traced`, CSPRNG `new_prod_tracer_state()`, `Tracer.BatchWithProbes`, and `flush_traces_and_logs`.
 - **Testing (`vein.test`):** socket-free `Harness` + `Harness.Runtime` + `with_app` (driving both `Inline` and `Worker` lanes via `TestExchange`) + loopback TCP/`/tmp` Unix SSE & WS clients (`open_sse_*`, `connect_ws_*`, `expect_sse_event`, `expect_ws_*`, plus `M3.4` `with_live_tcp`/`with_live_unix` and typed `expect_json<T>`).
-- **Agent-first CLI (`vein-cli`, `ADR-012`, `ADR-019`):** non-interactive `cli.Spec` + `checked_opt` fail-closed parsing + `std.json.Writer` envelopes (`schema_version: 1`, exit codes `0`/`1`/`2`/`3`). `M3.4` removes the dead `vein db` stub, single-sources `vein new` templates with `schema.blood` + `run_service`, and tunes `vein doctor --strict` for zero heuristic false positives.
+- **Agent-first CLI (`vein-cli`, `ADR-012`, `ADR-019`):** non-interactive `cli.Spec` + `checked_opt` fail-closed parsing + `std.json.Writer` envelopes (`schema_version: 1`, exit codes `0`/`1`/`2`/`3`). `M3.4` removed the dead `vein db` stub, single-sourced `vein new` templates with `schema.blood` + `ServiceRuntime`, and tuned `vein doctor --strict` for zero heuristic false positives.
 
 ---
 
-## 6. Remaining `v0.1.0` & Post-`v0.1.0` Architecture
+## 6. `v0.1.0` Release Baseline & Post-`v0.1.0` Tracks
 
 Exact tasks and exit criteria live in [ROADMAP.md](./ROADMAP.md):
 - **`M3.4` (Done, `ADR-018` & `ADR-019`):** pruned `v0.2+` seams, `handles.blood`/`openapi.blood`, and test-only/duplicate helpers; added OpenAPI `{param}` export + `RouteSpec.from_op`/`verify_registry_routes`, zero-closure `ServiceRuntime` + `ServeConfig.from_runtime`, all-4-hook `ProxyAuth`, typed extractors/`Violations`/`QueryCache.get_or_compute`, `vein.test` typed JSON + `@inline with_live_tcp`/`with_live_unix`, standalone `.Git` `vein new`, `vein guide realtime`, and zero-FP `vein doctor`.
-- **`M3.5` (`P3-10`–`P3-13`, `v0.1.0` Release Gate):** adversarial security & sanitizer suite (`SECURITY.md`), right-sized **2×3** benchmarks (Vein `--opt` vs. Go `net/http` & Rust Axum/Hono), authenticated `pkg/sql` CRUD example (`vein guide db`), and `LICENSE`/`CHANGELOG.md`/`vein --version`.
+- **`M3.5` (Done, `v0.1.0` Release Gate):** adversarial security & ASan/UBSan/VM-fuzz suite (`pkg/vein/http/security_tests.blood`, `scripts/security-check.sh`, `SECURITY.md`), reproducible 2×3 benchmarks (Vein `--release --opt 3` vs. Go `net/http` & Rust Axum in `benchmarks/` + `docs/benchmarks.md`), authenticated `pkg/sql` (`sql.sqlite`) CRUD example (`examples/tasks-api`, `vein guide db`), and `LICENSE`/`CHANGELOG.md`/`vein --version`.
+- **`M3.6` (In Progress, `ADR-020` — gates `v0.1.0` tag):** dogfooded Vein + htmx documentation site in `site/` (`vein-docs`) using Blood `md`/`html` + `http.Response.html` + `http.serve_file`, `HX-Request` fragments, `Accept: text/markdown`, `/llms.txt`, and `--export-static <dir>`. `P3-14` (`ADR-020` & skeleton) done; `P3-15`–`P3-16` (full docs, `/llms-full.txt`, `syntax`, `mermaid`, `fuzzy` search, playground & deploy) remain before tagging `v0.1.0`.
 - **Post-`v0.1.0` (`v0.2+`):** Phase 4 `vein.grpc` & code-first `vein.gql` (`graphql-sse`/`graphql-ws` over Phase 3 SSE/WS, `std.meta` `@derive`) and standalone `marrow.*` SQL / Redis tracks.
 
 ---
@@ -128,7 +135,7 @@ Exact tasks and exit criteria live in [ROADMAP.md](./ROADMAP.md):
 | Risk | Mitigation |
 |---|---|
 | Agent hallucination or context bloat from noisy APIs | Keep one canonical API per task; prune `v0.2+` placeholders and duplicate aliases (`ADR-019`); keep `needs`/`fails` inspectable in `blood map --sig 'vein.*'`. |
-| `.env` settings dropped or `AsyncDrain`/OTLP unpumped | `ServeConfig.from_runtime(cfg)` + `vein.http.run_service` (`P3-7`) wire all `RuntimeConfig` knobs, pump `AsyncDrain`/OTLP, and flush in shutdown order. |
+| `.env` settings dropped or `AsyncDrain`/OTLP unpumped | `ServeConfig.from_runtime(cfg)` + `vein.http.ServiceRuntime` (`P3-7`) wire all `RuntimeConfig` knobs, pump `AsyncDrain`/OTLP, and flush in shutdown order. |
 | Auth bypass on SSE/WebSocket or TCP header spoofing | `ProxyAuth` (`P3-8`) wraps all 4 `Dispatcher` ingress hooks (`inline`, `worker`, `sse`, `ws_upgrade`), strips untrusted headers, and supports `NonEmptySecret` proxy verification. |
 | Invalid OpenAPI `3.2.0` on CRUD routes or route drift | Auto-extract `{param}` path parameters in `vein.core.openapi_json` and verify `Registry` against `Dispatcher.routes()` via `RouteSpec.from_op` / `verify_registry_routes` (`P3-6`). |
 | Unaudited crypto/TLS shipped to prod | External TLS + edge JWT termination; `vein doctor --strict` blocks `pkg/{tls,jwt,secp256k1,...}`, `run_tls*`, BLAKE3, and cryptographic `std.crypto.*` (allowing `SipKey`/`Secret*`/`Wipe`). |

@@ -1,0 +1,22 @@
+Package {
+    name: "tasks-api"
+    entry: "tasks_api.main"
+    caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]
+    test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "vein.core" }
+        Dep { name: "vein.config", caps: [.Env, .Fs] }
+        Dep { name: "vein.log", caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
+        Dep { name: "vein.trace", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+        Dep { name: "vein.http", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    ]
+    test_deps: [
+        Dep { name: "vein.test", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    ]
+}

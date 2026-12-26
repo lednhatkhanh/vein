@@ -1,0 +1,116 @@
+namespace vein_docs
+
+priv const DEFAULT_INDEX_MD: str = "# Vein\n\nMinimal **Vein + htmx** documentation skeleton (`ADR-020`). Full docs land in `P3-15`–`P3-16`.\n\n- [Raw Markdown](/index.md)\n- [LLM Index](/llms.txt)\n"
+
+pub struct DocPage {
+    pub slug: str
+    pub title: str
+    pub summary: str
+    pub markdown: str
+}
+
+/// Loads documentation pages from `content_root` (skeleton currently loads `index.md`).
+pub fn load_pages(content_root: str) -> Vec<DocPage> needs { std.sys.Fs } {
+    let index_path = std.path.join(content_root, "index.md")
+    let read_res: Option<str> = try std.sys.Fs.read_text(index_path)
+    let markdown = read_res ?? DEFAULT_INDEX_MD
+    [
+        DocPage {
+            slug: "index",
+            title: "Vein Documentation",
+            summary: "Agent-first, human-ergonomic backend framework for Blood v0.0.23.",
+            markdown,
+        },
+    ]
+}
+
+/// Renders Markdown to sanitized HTML (`md.to_html` escapes raw HTML and validates link URLs).
+pub fn render_markdown(markdown: str) -> html.Html {
+    html.Html.raw_trusted(md.to_html(markdown))
+}
+
+/// Renders the htmx-swappable prose fragment for a single documentation page.
+pub fn render_fragment(page: DocPage) -> html.Html {
+    let body = render_markdown(page.markdown)
+    html"<article class=\"prose\">$body</article>"
+}
+
+/// Renders the full HTML5 document shell with `hx-boost="true"` progressive enhancement.
+pub fn render_layout(page: DocPage, pages: [DocPage]) -> html.Html {
+    let fragment = render_fragment(page)
+    let nav_buf = html.Buffer.new()
+    for i in 0..pages.len() {
+        let p = pages[i]
+        let href = if p.slug == "index" { "/" } else { "/${p.slug}" }
+        nav_buf.element("a", [("href", href)], p.title)
+    }
+    nav_buf.element("a", [("href", "/llms.txt")], "llms.txt")
+    let nav_html = nav_buf.finish()
+    let title = page.title
+    html"""
+        <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>$title</title><link rel="stylesheet" href="/static/site.css"></head><body hx-boost="true"><header class="site-header"><a class="brand" href="/">Vein Docs</a><a href="/index.md">Markdown</a></header><div class="site-shell"><aside class="sidebar"><nav>$nav_html</nav></aside><main id="doc-content">$fragment</main></div><footer class="site-footer">Powered by Vein + htmx (pure Blood v0.0.23)</footer></body></html>
+        """
+}
+
+/// Builds the concise `/llms.txt` index for coding agents.
+pub fn render_llms_txt(pages: [DocPage]) -> str {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.23.\n\n## Docs\n\n")
+    for i in 0..pages.len() {
+        let p = pages[i]
+        buf.push_str("- [${p.title}](/${p.slug}.md): ${p.summary}\n")
+    }
+    buf.to_str() ?? ""
+}
+
+/// Returns `true` when the client requests raw Markdown via `Accept: text/markdown`.
+pub fn wants_markdown(req: http.Request) -> bool {
+    match req.header("accept") {
+        .Some(v) => v.lower().contains("text/markdown"),
+        .None => false,
+    }
+}
+
+/// Returns `true` when htmx requests a fragment swap via `HX-Request: true`.
+pub fn is_htmx_request(req: http.Request) -> bool {
+    match req.header("hx-request") {
+        .Some(v) => std.text.eq_ignore_ascii_case(v.trim(), "true"),
+        .None => false,
+    }
+}
+
+priv fn write_doc_file(path: str, content: str) needs { std.sys.Fs } fails { vein.core.Error } {
+    match try std.sys.write_text(path, content) {
+        .Ok(()) => (),
+        .Err(_) => fail vein.core.internal("write_failed:$path"),
+    }
+}
+
+/// Exports the static site bundle (`index.html`, `index.md`, `llms.txt`, `static/site.css`).
+pub fn export_static(
+    out_dir: str,
+    pages: [DocPage],
+    static_root: str,
+) -> u64 needs { std.sys.Fs } fails { vein.core.Error } {
+    if pages.len() == 0u64 {
+        fail vein.core.internal("empty_docs")
+    }
+    let static_out = std.path.join(out_dir, "static")
+    match try std.sys.Fs.make_dir_all(static_out) {
+        .Ok(()) => (),
+        .Err(_) => fail vein.core.internal("mkdir_failed:$static_out"),
+    }
+    let home = pages[0]
+    let html_doc = render_layout(home, pages)
+    write_doc_file(std.path.join(out_dir, "index.html"), html_doc.into_str())?
+    write_doc_file(std.path.join(out_dir, "index.md"), home.markdown)?
+    write_doc_file(std.path.join(out_dir, "llms.txt"), render_llms_txt(pages))?
+    let css_src = std.path.join(static_root, "site.css")
+    let css_opt: Option<str> = try std.sys.Fs.read_text(css_src)
+    let css = match css_opt {
+        .Some(text) => text,
+        .None => fail vein.core.internal("read_failed:$css_src"),
+    }
+    write_doc_file(std.path.join(static_out, "site.css"), css)?
+    4u64
+}

@@ -1,0 +1,98 @@
+namespace vein_docs
+
+pub const ROUTE_HOME: u32 = 1u32
+pub const ROUTE_HOME_MD: u32 = 2u32
+pub const ROUTE_LLMS_TXT: u32 = 3u32
+pub const ROUTE_STATIC_CSS: u32 = 4u32
+
+pub fn docs_routes() -> Vec<vein.http.RouteSpec> {
+    let routes = vein.http.probe_routes()
+    routes.push(vein.http.RouteSpec {
+        id: ROUTE_HOME,
+        method: .Get,
+        path: "/",
+        lane: .Inline,
+        body_plan: .Discard,
+        produced_media_types: ["text/html", "text/markdown"],
+        op_name: "docs_home",
+    })
+    routes.push(vein.http.RouteSpec {
+        id: ROUTE_HOME_MD,
+        method: .Get,
+        path: "/index.md",
+        lane: .Inline,
+        body_plan: .Discard,
+        produced_media_types: ["text/markdown"],
+        op_name: "docs_home_markdown",
+    })
+    routes.push(vein.http.RouteSpec {
+        id: ROUTE_LLMS_TXT,
+        method: .Get,
+        path: "/llms.txt",
+        lane: .Inline,
+        body_plan: .Discard,
+        produced_media_types: ["text/plain"],
+        op_name: "docs_llms_txt",
+    })
+    routes.push(vein.http.RouteSpec {
+        id: ROUTE_STATIC_CSS,
+        method: .Get,
+        path: "/static/site.css",
+        lane: .Inline,
+        body_plan: .Discard,
+        produced_media_types: ["text/css"],
+        op_name: "docs_static_css",
+    })
+    routes
+}
+
+pub layer DocsDispatcher(content_root: str, static_root: str): vein.http.Dispatcher needs { vein.http.ServerLifecycle, std.sys.Fs } {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        docs_routes()
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        match vein.http.dispatch_probe(route_id) {
+            .Some(res) => return res,
+            .None => (),
+        }
+        match route_id {
+            ROUTE_HOME => {
+                let pages = load_pages(content_root)
+                let home = pages[0]
+                if wants_markdown(req) {
+                    http.Response.text(200u16, home.markdown.clone())
+                        .with_content_type("text/markdown; charset=utf-8")
+                        .with_header("Vary", "Accept, HX-Request")
+                } else if is_htmx_request(req) {
+                    http.Response.html(200u16, render_fragment(home))
+                        .with_header("Vary", "Accept, HX-Request")
+                } else {
+                    http.Response.html(200u16, render_layout(home, pages.view_of()))
+                        .with_header("Vary", "Accept, HX-Request")
+                }
+            },
+            ROUTE_HOME_MD => {
+                let pages = load_pages(content_root)
+                http.Response.text(200u16, pages[0].markdown.clone())
+                    .with_content_type("text/markdown; charset=utf-8")
+            },
+            ROUTE_LLMS_TXT => {
+                let pages = load_pages(content_root)
+                http.Response.text(200u16, render_llms_txt(pages.view_of()))
+                    .with_content_type("text/plain; charset=utf-8")
+            },
+            ROUTE_STATIC_CSS => {
+                http.serve_file(
+                    std.path.OsPath.from_str(static_root),
+                    "site.css",
+                    req,
+                    http.FileOptions { cache_control: .Some("public, max-age=300") },
+                )
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+}

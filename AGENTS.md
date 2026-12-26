@@ -18,7 +18,7 @@ Consult these sources before designing or changing APIs, architecture, or behavi
 
 - [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) — **Official roadmap & execution tracker** (check `## Current Status` first; never create shadow `TODO.md` files).
 - [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
-- [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-019`).
+- [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-020`).
 - [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) & [README.md](file:///Users/klausle/workspace/vein/README.md) — Architecture reference, package `caps` table, and CLI index.
 - [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](file:///Users/klausle/workspace/vein/.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
 - [docs/spike-notes.md](file:///Users/klausle/workspace/vein/docs/spike-notes.md) — Empirical Blood `v0.0.23` mechanics & pitfalls.
@@ -40,7 +40,8 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, E
 4. **Regenerate artifacts** — after editing `examples/*/schema.blood` or `cmd/vein-cli/`:
    - `./scripts/regen.sh`
 5. **Finish gate (mandatory before completing any task)**:
-   - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api` & `realtime-chat`, runs `vein doctor --strict`, and verifies zero OpenAPI/registry drift)
+   - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api`, `realtime-chat`, `tasks-api` & `vein-docs` + `--export-static` smoke check, runs `vein doctor --strict`, and verifies zero OpenAPI/registry/Caddyfile drift)
+   - `./scripts/security-check.sh` (runs `--asan`, `--ubsan`, and VM `--fuzz` on `pkg/vein/http` and `pkg/vein/log`)
 
 ## Code & Style Rules
 
@@ -56,6 +57,10 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, E
 
 - `examples/notes-api/registry.json`
 - `examples/notes-api/openapi.json`
+- `examples/realtime-chat/registry.json`
+- `examples/realtime-chat/openapi.json`
+- `examples/tasks-api/registry.json`
+- `examples/tasks-api/openapi.json`
 
 A `PreToolUse` hook denies direct edits to these files. Change their sources and run `./scripts/regen.sh`.
 

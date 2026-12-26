@@ -443,3 +443,81 @@ test "async sink handles BrokenPipe and formats pretty with redaction" {
         assert std.sys.Stdio.Capture.stdout_text()?.contains("drain_loop")
     }
 }
+
+test "security: adversarial CRI/ECMA-48/C1/U+2028/RFC 7493 log injection and secret redaction" {
+    // Unclosed CSI followed by valid multi-byte UTF-8 preserves UTF-8 text.
+    let csi_utf8 = sanitize_str("pre\x1b[31café")
+    assert !csi_utf8.contains("\x1b")
+    assert csi_utf8 == "preafé"
+    let csi_utf8_unclosed = sanitize_str("pre\x1b[31é")
+    assert !csi_utf8_unclosed.contains("\x1b")
+    assert csi_utf8_unclosed == "preé"
+
+    // C1 controls (U+0080..=U+009F) and Unicode LS/PS (U+2028, U+2029) stripped.
+    let ctrl_sample = sanitize_str("a\u{0085}b\u{009b}c\u{2028}d\u{2029}e\x00f\r\ng")
+    assert !ctrl_sample.contains("\u{0085}")
+    assert !ctrl_sample.contains("\u{009b}")
+    assert !ctrl_sample.contains("\u{2028}")
+    assert !ctrl_sample.contains("\u{2029}")
+    assert !ctrl_sample.contains("\r")
+    assert !ctrl_sample.contains("\n")
+    assert !ctrl_sample.contains("\x00")
+
+    // OSC terminated by BEL and ST removed without leaking title payload.
+    assert sanitize_str("x\x1b]0;forged\x07y") == "xy"
+    assert sanitize_str("x\x1b]0;forged\x1b\\y") == "xy"
+
+    // RFC 7493 reserved and duplicate keys never corrupt envelope structure.
+    let dup_rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Warn,
+        target: "vein.sec",
+        ts_ns: 999i64,
+        ctx: .None,
+        parent_id: .None,
+        msg: "sec check",
+        fields: [
+            log.OwnedField.str("level", "fake_debug"),
+            log.OwnedField.str("target", "fake.target"),
+            log.OwnedField.str("msg", "fake msg"),
+            log.OwnedField.str("custom", "one"),
+            log.OwnedField.str("custom", "two"),
+        ],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let line = format_jsonl_line(dup_rec, DEFAULT_MAX_LINE_BYTES)
+    let cur = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+    assert cur.field("level")?.as_str()? == "warn"
+    assert cur.field("target")?.as_str()? == "vein.sec"
+    assert cur.field("msg")?.as_str()? == "sec check"
+}
+
+@tag("fuzz")
+test "fuzz: sanitize_str and format_jsonl_line produce valid single-line CRI JSONL within cap" (seed: u64, mut t: std.Tape) {
+    let raw_msg = t.utf8(120u64)
+    let raw_val = t.utf8(64u64)
+    let clean_msg = sanitize_str(raw_msg)
+    let clean_val = sanitize_str(raw_val)
+    let rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Info,
+        target: "vein.fuzz",
+        ts_ns: 42i64,
+        ctx: .None,
+        parent_id: .None,
+        msg: clean_msg,
+        fields: [log.OwnedField.str("k", clean_val)],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let line = format_jsonl_line(rec, DEFAULT_MAX_LINE_BYTES)
+    assert line.len() <= DEFAULT_MAX_LINE_BYTES
+    assert !line.contains("\n")
+    assert !line.contains("\r")
+    assert !line.contains("\x1b")
+    assert !line.contains("\u{2028}")
+    assert !line.contains("\u{2029}")
+    let cur = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+    assert cur.field("level")?.as_str()? == "info"
+}

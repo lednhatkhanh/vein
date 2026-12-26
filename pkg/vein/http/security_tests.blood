@@ -1,0 +1,555 @@
+namespace vein.http
+
+priv const SEC_ROUTE_INLINE_PRIV: u32 = 1u32
+priv const SEC_ROUTE_WORKER_PRIV: u32 = 2u32
+priv const SEC_ROUTE_SSE: u32 = 3u32
+priv const SEC_ROUTE_WS: u32 = 4u32
+
+priv fn sec_ws_opts() -> WsOptions {
+    WsOptions {
+        allowed_origins: ["https://app.example"],
+        allow_missing_origin: false,
+        max_frame_bytes: 64u64,
+        max_message_bytes: 96u64,
+        max_outbound_queue: 16u64,
+        ping_interval_ms: 0u64,
+        idle_timeout_ms: 0u64,
+        close_timeout_ms: 500u64,
+    }
+}
+
+priv fn sec_sse_opts() -> SseOptions {
+    SseOptions {
+        max_queue_bytes: 16_384u64,
+        heartbeat_ms: 0u64,
+        write_timeout_ms: 2_000u64,
+        max_topics_per_stream: 4u64,
+    }
+}
+
+priv fn sec_json_resp(status: u16, json: str) -> http.Response {
+    http.Response {
+        status,
+        content_type: "application/json",
+        headers: "",
+        body: .Text(json.clone()),
+    }
+}
+
+priv layer SecurityTestDispatcher: Dispatcher needs { ServerLifecycle, http.SseHub } {
+    fn routes() -> Vec<RouteSpec> {
+        [
+            RouteSpec { id: PROBE_HEALTH_ID, method: .Get, path: "/healthz", lane: .Inline, body_plan: .Discard, is_probe: true },
+            RouteSpec { id: SEC_ROUTE_INLINE_PRIV, method: .Get, path: "/priv/inline", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: SEC_ROUTE_WORKER_PRIV, method: .Get, path: "/priv/worker", lane: .Worker, body_plan: .Discard },
+            RouteSpec { id: SEC_ROUTE_SSE, method: .Get, path: "/priv/events", lane: .Inline, body_plan: .Discard, sse: .Some(sec_sse_opts()) },
+            RouteSpec { id: SEC_ROUTE_WS, method: .Get, path: "/priv/ws", lane: .Inline, body_plan: .Discard, ws: .Some(sec_ws_opts()) },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        if route_id == PROBE_HEALTH_ID {
+            let sub = match ctx.principal {
+                .Some(p) => p.subject.clone(),
+                .None => "none",
+            }
+            return sec_json_resp(200u16, "{\"principal\":\"$sub\"}")
+        }
+        if route_id == SEC_ROUTE_INLINE_PRIV {
+            let p = require_principal(ctx)?
+            return sec_json_resp(200u16, "{\"subject\":\"${p.subject}\"}")
+        }
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        if route_id == SEC_ROUTE_WORKER_PRIV {
+            let p = require_principal(ctx)?
+            return sec_json_resp(200u16, "{\"subject\":\"${p.subject}\"}")
+        }
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_sse(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request, _sse: SseRequest) -> SseStart fails { vein.core.Error } {
+        if route_id == SEC_ROUTE_SSE {
+            let p = require_principal(ctx)?
+            return SseStart {}.with_topic("sec").with_frame(sse_frame("auth", "1", p.subject))
+        }
+        fail vein.core.not_found("sse_route", std.text.show(route_id))
+    }
+    fn on_ws_upgrade(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request, info: WsUpgradeInfo) -> WsAccept fails { vein.core.Error } {
+        if route_id == SEC_ROUTE_WS {
+            let _ = require_principal(ctx)?
+            return WsAccept { subprotocol: info.selected_subprotocol.clone(), session_tag: "sec" }
+        }
+        fail vein.core.not_found("ws_route", std.text.show(route_id))
+    }
+    fn on_ws_message(_route_id: u32, _ctx: vein.core.Context, _info: WsSessionInfo, msg: http.WsMessage, sender: WsSender) {
+        match msg {
+            .Text(txt) => {
+                let _ = sender.send_text("ok:$txt")
+            },
+            .Binary(b) => {
+                let _ = sender.send_binary(b.view_of())
+            },
+        }
+    }
+}
+
+priv fn sec_body_text(res: http.Response) -> str {
+    match res.body {
+        .Text(s) => s.clone(),
+        .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? "",
+        .Empty => "",
+        .SizedEmpty { .. } => "",
+    }
+}
+
+priv fn sec_make_req(req_t: http.TestReq) -> http.Request fails { http.TestReqError, http.Rejected } {
+    let raw = req_t.to_http1_bytes()?
+    let head_end = find_head_end(raw.view_of())
+    let head = http.parse_head(raw.view_of(), head_end)?
+    let body_len = if raw.len() > head_end { raw.len() - head_end } else { 0u64 }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw.view_of())
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: head_end.to_u32(), len: body_len.to_u32() } }, move rx)
+}
+
+priv fn sec_ws_cap_check(p: u16, ok_hdrs: str, close_frame: [u8]) -> bool needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let evs: Vec<std.sys.PollEvent> = []
+    for _ in 0..40 {
+        let (fd_cap1, r_cap1) = sec_open_ws_raw(p, "/priv/ws", ok_hdrs)?
+        defer std.sys.Net.close_quiet(move fd_cap1)
+        if r_cap1.starts_with("HTTP/1.1 101") {
+            let r_cap2 = sec_raw_http(p, sec_ws_upgrade_req("/priv/ws", ok_hdrs))?
+            if !r_cap2.starts_with("HTTP/1.1 503") || !r_cap2.lower().contains("retry-after:") {
+                return false
+            }
+            std.sys.Net.send(fd_cap1, close_frame)?
+            let _ = sec_recv_ws_close_code(fd_cap1)?
+            return true
+        }
+        let _ = try std.sys.Poll.wait(mut poller, mut evs, .Some(5_000_000u64))
+    }
+    false
+}
+
+priv fn sec_raw_http(port: u16, req_str: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(req_str).view_of())?
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut buf, 4096u64)?
+    std.text.from_utf8_slice(buf.view_of()) ?? ""
+}
+
+priv fn sec_ws_upgrade_req(path: str, headers: str) -> str {
+    "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n$headers\r\n"
+}
+
+priv fn sec_recv_ws_close_code(fd: std.os.Fd) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let total: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut total, 1024u64)?
+        if n == 0u64 { return 0u16 }
+        let s = total.view_of()
+        let pos: u64 = 0u64
+        while pos + 2u64 <= s.len() {
+            let opcode = s[pos] & 0x0fu8
+            let plen = (s[pos + 1u64] & 0x7fu8).to_u64()
+            let hdr: u64 = 2u64
+            let real_len = if plen == 126u64 {
+                if pos + 4u64 > s.len() { break }
+                hdr = 4u64
+                (s[pos + 2u64].to_u64() << 8u64) | s[pos + 3u64].to_u64()
+            } else {
+                plen
+            }
+            if pos + hdr + real_len > s.len() { break }
+            if opcode == 0x08u8 && real_len >= 2u64 {
+                return ((s[pos + hdr].to_u16()) << 8u16) | s[pos + hdr + 1u64].to_u16()
+            }
+            pos = pos + hdr + real_len
+        }
+    }
+}
+
+priv fn sec_open_ws_raw(port: u16, path: str, extra_headers: str) -> (std.os.Fd, str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 2i64, nsec: 0i64 }))?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(sec_ws_upgrade_req(path, extra_headers)).view_of())?
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut buf, 2048u64)?
+    let resp = std.text.from_utf8_slice(buf.view_of()) ?? ""
+    (move fd, resp)
+}
+
+test "security: CRLF and control-char injection rejected in Request-Id and ProxyAuth" {
+    // Request-ID injection attempts never echo verbatim.
+    let bad_ids: [str] = [
+        "req\r\nX-Injected: evil",
+        "req\nline2",
+        "req\x00nul",
+        "req\x7fdel",
+        "req with space",
+        "",
+    ]
+    for i in 0..bad_ids.len() {
+        assert !vein.trace.validate_request_id(bad_ids[i])
+    }
+    let long_id: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..130 {
+        long_id.push_byte('a')
+    }
+    assert !vein.trace.validate_request_id(long_id.to_str()?)
+
+    // ProxyAuth rejects control chars and oversized X-Auth-Subject values with 401.
+    let secret = config.Value.from_config<vein.config.NonEmptySecret>("edge-secret-sec", "proxy_secret", .Default { key: "proxy_secret" })?
+    let auth_cfg = ProxyAuthConfig {
+        proxy_secret_header: "x-vein-proxy-secret",
+        proxy_secret: .Some(secret),
+        require_auth_by_default: true,
+        public_paths: ["/healthz", "/readyz"],
+    }
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_layer = lc.share()
+    defer lc_layer.release()
+
+    let overlong_sub: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..260 {
+        overlong_sub.push_byte('u')
+    }
+    let bad_subs: [str] = [
+        "alice\r\nadmin",
+        "alice\nbob",
+        "alice\x00",
+        "alice\x1f",
+        "alice\x7f",
+        overlong_sub.to_str()?,
+    ]
+
+    provide {
+        http.SseHub.None,
+        ServerLifecycle.Live(lc_layer),
+        SecurityTestDispatcher,
+        ProxyAuth(auth_cfg),
+    } {
+        // Public healthz clears any pre-existing/spoofed principal.
+        let r_pub = sec_make_req(http.TestReq.get("/healthz").header("X-Auth-Subject", "admin").header("X-Auth-Scopes", "*"))?
+        let ctx_pub = vein.core.Context.new("req_pub", .Http)
+        ctx_pub.principal = .Some(vein.core.Principal { subject: "preexisting", scopes: ["admin"] })
+        let res_pub = Dispatcher.dispatch_inline(PROBE_HEALTH_ID, mut ctx_pub, mut r_pub)?
+        assert res_pub.status == 200u16
+        assert sec_body_text(res_pub).contains("\"principal\":\"none\"")
+
+        // Wrong or missing proxy secret fails 401 on worker route too.
+        let r_w_missing = sec_make_req(http.TestReq.get("/priv/worker").header("X-Auth-Subject", "admin").header("X-Auth-Scopes", "*"))?
+        let ctx_wm = vein.core.Context.new("req_wm", .Http)
+        match try Dispatcher.dispatch_worker(SEC_ROUTE_WORKER_PRIV, mut ctx_wm, mut r_w_missing) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+        let r_w_wrong = sec_make_req(http.TestReq.get("/priv/worker").header("X-Vein-Proxy-Secret", "wrong-secret").header("X-Auth-Subject", "admin"))?
+        let ctx_ww = vein.core.Context.new("req_ww", .Http)
+        match try Dispatcher.dispatch_worker(SEC_ROUTE_WORKER_PRIV, mut ctx_ww, mut r_w_wrong) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+
+        // Control-char and >256-byte subjects fail 401 (either rejected at TestReq wire build or by ProxyAuth).
+        for i in 0..bad_subs.len() {
+            let built: Option<http.Request> = try sec_make_req(
+                http.TestReq.get("/priv/inline")
+                    .header("X-Vein-Proxy-Secret", "edge-secret-sec")
+                    .header("X-Auth-Subject", bad_subs[i])
+            )
+            match built {
+                .None => (),
+                .Some(r_sub) => {
+                    let ctx_b = vein.core.Context.new("req_bad_sub", .Http)
+                    match try Dispatcher.dispatch_inline(SEC_ROUTE_INLINE_PRIV, mut ctx_b, mut r_sub) {
+                        .Err(e) => assert error_status(e) == 401u16,
+                        .Ok(_) => assert false,
+                    }
+                },
+            }
+        }
+        // Also bypass TestReq to feed a raw 260-byte subject directly into ProxyAuth on the wire.
+        let raw_over = "GET /priv/inline HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-secret-sec\r\nX-Auth-Subject: ${overlong_sub.to_str()?}\r\n\r\n"
+        let over_bytes = std.bytes.of_str(raw_over)
+        let over_head = http.parse_head(over_bytes.view_of(), over_bytes.len())?
+        let over_req = http.Request.from_wire(
+            http.WireRequest { head: over_head, body: std.bytes.Span { off: over_bytes.len().to_u32(), len: 0u32 } },
+            std.bytes.Bytes.from_vec(move over_bytes),
+        )
+        let ctx_ov = vein.core.Context.new("req_ov", .Http)
+        match try Dispatcher.dispatch_inline(SEC_ROUTE_INLINE_PRIV, mut ctx_ov, mut over_req) {
+            .Err(e) => assert error_status(e) == 401u16,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "security: QUERY parser differentials, duplicate/unicode keys, nesting, trailing bytes, and tenant isolation" {
+    // 1. Duplicate top-level, nested, and Unicode-escaped duplicate keys rejected.
+    let dup_cases: [str] = [
+        "{\"a\":1,\"a\":2}",
+        "{\"x\":{\"k\":1,\"k\":2}}",
+        "{\"a\":1,\"\\u0061\":2}",
+    ]
+    for i in 0..dup_cases.len() {
+        match try canonicalize_json(std.bytes.of_str(dup_cases[i]).view_of()) {
+            .Err(e) => assert e.code() == "duplicate_json_key",
+            .Ok(_) => assert false,
+        }
+    }
+
+    // 2. Trailing bytes rejected.
+    let trailing_cases: [str] = [
+        "{\"q\":\"a\"} extra",
+        "{\"q\":\"a\"}{\"q\":\"b\"}",
+        "123 456",
+    ]
+    for i in 0..trailing_cases.len() {
+        match try canonicalize_json(std.bytes.of_str(trailing_cases[i]).view_of()) {
+            .Err(e) => assert e.code() == "trailing_json_bytes",
+            .Ok(_) => assert false,
+        }
+    }
+
+    // 3. Deep nesting past std.json.MAX_DEPTH rejected without stack overflow.
+    let deep: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..(std.json.MAX_DEPTH + 16u64) {
+        deep.push_byte('[')
+    }
+    for _ in 0..(std.json.MAX_DEPTH + 16u64) {
+        deep.push_byte(']')
+    }
+    match try canonicalize_json(deep.view_of()) {
+        .Err(e) => assert e.code() == "json_too_deep",
+        .Ok(_) => assert false,
+    }
+
+    // 4. Different SipKeys produce distinct cache digests for identical payloads (HashDoS protection).
+    let k1 = std.crypto.SipKey.from_bytes([1u8; 16])
+    let k2 = std.crypto.SipKey.from_bytes([2u8; 16])
+    let qc1 = QueryCache.new(k1, 32u64, 60_000_000_000u64)?
+    defer { qc1.close(); qc1.release() }
+    let qc2 = QueryCache.new(k2, 32u64, 60_000_000_000u64)?
+    defer { qc2.close(); qc2.release() }
+    let body = std.bytes.of_str("{\"q\":\"secret\"}")
+    let d1 = qc1.compute_key(1u32, "tenant-a", "application/json", "application/json", body.view_of(), false)?
+    let d2 = qc2.compute_key(1u32, "tenant-a", "application/json", "application/json", body.view_of(), false)?
+    assert d1.digest != d2.digest
+
+    // 5. Cross-tenant isolation and Cache-Control defaults on QueryCache.get_or_compute.
+    let route_priv = RouteSpec { id: 7u32, method: .Query, path: "/search", lane: .Worker, accepted_media_types: ["application/json"], produced_media_types: ["application/json"] }
+    let route_sens = RouteSpec { id: 8u32, method: .Query, path: "/secret-search", lane: .Worker, accepted_media_types: ["application/json"], produced_media_types: ["application/json"], sensitive: true }
+    let req_q = sec_make_req(http.TestReq.new(.Query, "/search").header("Content-Type", "application/json").body_json("{\"q\":\"x\"}"))?
+    let req_q2 = sec_make_req(http.TestReq.new(.Query, "/search").header("Content-Type", "application/json").body_json("{\"q\":\"x\"}"))?
+    let req_s = sec_make_req(http.TestReq.new(.Query, "/secret-search").header("Content-Type", "application/json").body_json("{\"q\":\"x\"}"))?
+    let req_415 = sec_make_req(http.TestReq.new(.Query, "/search").header("Content-Type", "text/plain").body_text("q=x"))?
+
+    provide { std.sys.Clock.Test } {
+        let ra = qc1.get_or_compute(route_priv, "tenant-a", req_q, false) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"tenant\":\"a\"}")))
+        }?
+        let rb = qc1.get_or_compute(route_priv, "tenant-b", req_q2, false) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"tenant\":\"b\"}")))
+        }?
+        assert sec_body_text(ra).contains("\"tenant\":\"a\"")
+        assert sec_body_text(rb).contains("\"tenant\":\"b\"")
+        assert ra.header("cache-control") == .Some("private")
+
+        let rs = qc1.get_or_compute(route_sens, "tenant-a", req_s, false) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"ok\":true}")))
+        }?
+        assert rs.header("cache-control") == .Some("no-store")
+
+        let r415 = try qc1.get_or_compute(route_priv, "tenant-a", req_415, false) { _acc, _b => .Ok((200u16, [])) }
+        match r415 {
+            .Err(e) => assert error_status(e) == 415u16,
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "security: live TCP ProxyAuth spoofing on SSE/WS, CSWSH origins, frame abuse, and WS connection cap" {
+    let secret = config.Value.from_config<vein.config.NonEmptySecret>("edge-live-secret", "proxy_secret", .Default { key: "proxy_secret" })?
+    let auth_cfg = ProxyAuthConfig {
+        proxy_secret_header: "x-vein-proxy-secret",
+        proxy_secret: .Some(secret),
+        require_auth_by_default: true,
+        public_paths: ["/healthz", "/readyz"],
+    }
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_layer = lc.share()
+    defer lc_layer.release()
+    let port_box = std.sync.Shared.new_mutex<u16>(0u16)
+    defer std.sync.Shared.release_mutex(move port_box)
+    let port_cb = port_box.share()
+    defer std.sync.Shared.release_mutex(move port_cb)
+    let port_ch = std.sync.Channel.new<u16>(1u64)
+    defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 41u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(42u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+
+    provide {
+        std.sys.Signals.Test,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Stdio.Capture,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        http.SseHub.MemoryWithKey(std.crypto.SipKey.from_bytes([9u8; 16]), http.SseHubConfig {}),
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        ServerLifecycle.Live(lc_layer),
+        SecurityTestDispatcher,
+        ProxyAuth(auth_cfg),
+    } {
+        let cfg = ServeConfig {
+            host: http.LOOPBACK,
+            port: 0u16,
+            workers: 1u64,
+            max_in_flight: 16u64,
+            drain_ms: 500u64,
+            max_ws_connections: 1u64,
+            retry_after_secs: .Some(7u64),
+        }
+        scope {
+            let srv = fork {
+                serve_tcp_with_lifecycle(
+                    cfg,
+                    lc_layer,
+                    { h =>
+                        let bound_p = h.port()
+                        std.sync.Shared.with_mutex(port_cb) { mut p => p = bound_p }
+                        let _ = port_ch.try_send(bound_p)
+                    },
+                    { => () },
+                )
+            }
+            defer {
+                std.sys.Signals.TestControl.inject(.Term)
+                let _ = std.tasks.Task.join_ok(move srv)
+            }
+            let p = port_ch.recv()?
+
+            // 1. Live SSE rejects spoofed X-Auth-Subject without valid proxy secret.
+            let sse_spoof = sec_raw_http(p, "GET /priv/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nX-Auth-Subject: admin\r\n\r\n")?
+            assert sse_spoof.starts_with("HTTP/1.1 401")
+
+            // 2. Live WS rejects spoofed X-Auth-Subject without valid proxy secret.
+            let ws_spoof = sec_raw_http(p, sec_ws_upgrade_req("/priv/ws", "Origin: https://app.example\r\nX-Auth-Subject: admin\r\n"))?
+            assert ws_spoof.starts_with("HTTP/1.1 401")
+
+            // 3. Live WS CSWSH origin bypass attempts rejected with 403.
+            let bad_origins: [str] = [
+                "",
+                "Origin: https://app.example.evil.com\r\n",
+                "Origin: http://app.example\r\n",
+                "Origin: https://app.example.attacker\r\n",
+            ]
+            for i in 0..bad_origins.len() {
+                let hdrs = "${bad_origins[i]}X-Vein-Proxy-Secret: edge-live-secret\r\nX-Auth-Subject: alice\r\n"
+                let resp = sec_raw_http(p, sec_ws_upgrade_req("/priv/ws", hdrs))?
+                assert resp.starts_with("HTTP/1.1 403")
+            }
+
+            // 4. Unmasked client frame -> 1002.
+            let ok_hdrs = "Origin: https://app.example\r\nX-Vein-Proxy-Secret: edge-live-secret\r\nX-Auth-Subject: alice\r\n"
+            let (fd_unmask, r_unmask) = sec_open_ws_raw(p, "/priv/ws", ok_hdrs)?
+            defer std.sys.Net.close_quiet(move fd_unmask)
+            assert r_unmask.starts_with("HTTP/1.1 101")
+            std.sys.Net.send(fd_unmask, [0x81u8, 0x02u8, 'h', 'i'])?
+            assert sec_recv_ws_close_code(fd_unmask)? == http.WS_CLOSE_PROTOCOL_ERROR
+
+            // 5. Oversized frame (> 64 bytes) -> 1009.
+            let (fd_big, r_big) = sec_open_ws_raw(p, "/priv/ws", ok_hdrs)?
+            defer std.sys.Net.close_quiet(move fd_big)
+            assert r_big.starts_with("HTTP/1.1 101")
+            let mask: [u8; 4] = [0x11u8, 0x22u8, 0x33u8, 0x44u8]
+            let big_payload: std.bytes.Bytes = std.bytes.Bytes.new()
+            for _ in 0..80 { big_payload.push_byte('x') }
+            let big_frame = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, big_payload.view_of(), .Some(mask))
+            std.sys.Net.send(fd_big, big_frame.view_of())?
+            assert sec_recv_ws_close_code(fd_big)? == http.WS_CLOSE_MESSAGE_TOO_BIG
+
+            // 6. Invalid UTF-8 text frame -> 1007.
+            let (fd_utf8, r_utf8) = sec_open_ws_raw(p, "/priv/ws", ok_hdrs)?
+            defer std.sys.Net.close_quiet(move fd_utf8)
+            assert r_utf8.starts_with("HTTP/1.1 101")
+            let bad_utf8 = http.ws_encode_frame(true, http.WS_OPCODE_TEXT, [0xffu8, 0xfeu8], .Some(mask))
+            std.sys.Net.send(fd_utf8, bad_utf8.view_of())?
+            assert sec_recv_ws_close_code(fd_utf8)? == http.WS_CLOSE_INVALID_PAYLOAD
+
+            // 7. Connection cap (max_ws_connections: 1): 2nd concurrent gets 503 + Retry-After;
+            //    after 1st closes, 3rd succeeds.
+            let close_frame = http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, [0x03u8, 0xe8u8], .Some(mask))
+            assert sec_ws_cap_check(p, ok_hdrs, close_frame.view_of())?
+
+            // Wait briefly for permit release via poll (no sleep).
+            let poller = std.sys.Poll.open()?
+            defer { let _ = try std.sys.Poll.close(mut poller) }
+            let evs: Vec<std.sys.PollEvent> = []
+            let cap3_ok: bool = false
+            for _ in 0..40 {
+                let (fd_try, r_try) = sec_open_ws_raw(p, "/priv/ws", ok_hdrs)?
+                defer std.sys.Net.close_quiet(move fd_try)
+                if r_try.starts_with("HTTP/1.1 101") {
+                    cap3_ok = true
+                    std.sys.Net.send(fd_try, close_frame.view_of())?
+                    let _ = sec_recv_ws_close_code(fd_try)?
+                    break
+                }
+                let _ = try std.sys.Poll.wait(mut poller, mut evs, .Some(5_000_000u64))
+            }
+            assert cap3_ok
+        }
+    }
+}
+
+@tag("fuzz")
+test "fuzz: canonicalize_json is crash-free and idempotent on arbitrary bytes" (seed: u64, mut t: std.Tape) {
+    let raw = t.bytes(96u64)
+    match try canonicalize_json(raw.view_of()) {
+        .Ok(norm) => {
+            let norm2 = canonicalize_json(norm.view_of())?
+            assert norm2 == norm
+        },
+        .Err(e) => assert !e.code().is_empty(),
+    }
+}
+
+@tag("fuzz")
+test "fuzz: RFC 9651 Accept-Query, Content-Type, Accept, and Cache-Control helpers never trap" (seed: u64, mut t: std.Tape) {
+    let s1 = t.ascii(48u64)
+    let s2 = t.ascii(48u64)
+    match try normalize_accept_query_item(s1) {
+        .Ok(norm) => assert norm.contains("/"),
+        .Err(e) => assert !e.code().is_empty(),
+    }
+    match try validate_content_type(.Some(s1.clone()), ["application/json", "application/graphql"]) {
+        .Ok(ct) => assert ct == "application/json" || ct == "application/graphql",
+        .Err(e) => assert error_status(e) == 400u16 || error_status(e) == 415u16,
+    }
+    match try negotiate_accept(.Some(s2.clone()), ["application/json", "text/event-stream"]) {
+        .Ok(acc) => assert acc == "application/json" || acc == "text/event-stream",
+        .Err(e) => assert error_status(e) == 406u16,
+    }
+    let _ = has_cache_directive(.Some(s1), s2)
+}

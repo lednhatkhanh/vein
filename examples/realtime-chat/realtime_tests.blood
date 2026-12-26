@@ -13,7 +13,7 @@ test "realtime-chat registry validates and exports OpenAPI 3.2.0 itemSchema and 
     assert oa.contains("\"Sec-WebSocket-Accept\"")
 }
 
-priv fn wait_for_sse_subs(topic: str, want: u64) -> bool needs { http.SseHub, std.sys.Clock, std.sys.Poll } {
+priv fn wait_for_sse_and_ws(ws_hub: vein.http.WsHub, topic: str, want: u64) -> bool needs { http.SseHub, std.sys.Clock, std.sys.Poll } {
     let start_ns = std.sys.Clock.now()
     let poller = match try std.sys.Poll.open() {
         .Ok(p) => p,
@@ -27,11 +27,11 @@ priv fn wait_for_sse_subs(topic: str, want: u64) -> bool needs { http.SseHub, st
     }
     let evs: Vec<std.sys.PollEvent> = []
     loop {
-        if http.SseHub.subscriber_count(topic) == want {
+        if http.SseHub.subscriber_count(topic) == want && ws_hub.member_count(topic) == want {
             return true
         }
         let now_ns = std.sys.Clock.now()
-        if now_ns >= start_ns && (now_ns - start_ns) >= 1_000_000_000u64 {
+        if now_ns >= start_ns && (now_ns - start_ns) >= 3_000_000_000u64 {
             return false
         }
         match try std.sys.Poll.wait(mut poller, mut evs, .Some(5_000_000u64)) {
@@ -41,7 +41,7 @@ priv fn wait_for_sse_subs(topic: str, want: u64) -> bool needs { http.SseHub, st
     }
 }
 
-priv fn run_chat_tcp_client(p: u16) -> bool needs { http.Tls, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals.TestControl } {
+priv fn run_chat_tcp_client(p: u16, ws_hub: vein.http.WsHub) -> bool needs { http.Tls, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals.TestControl } {
     let s_get = match try vein.test.open_sse_tcp(p, "/events/feed", .Some("10")) {
         .Ok(s) => s,
         .Err(_) => return false,
@@ -77,8 +77,8 @@ priv fn run_chat_tcp_client(p: u16) -> bool needs { http.Tls, http.SseHub, std.s
         },
     }
 
-    let subs_ok = wait_for_sse_subs(CHAT_DEFAULT_ROOM, 2u64)
-    let deadline = std.sys.Clock.now() + 2_000_000_000u64
+    let subs_ok = wait_for_sse_and_ws(ws_hub, CHAT_DEFAULT_ROOM, 2u64)
+    let deadline = std.sys.Clock.now() + 5_000_000_000u64
 
     // Sending from ws1 fans out to both WS clients AND both SSE streams!
     let sent_ok = (try ws1.send_text("hello-realtime", deadline)).is_ok()
@@ -131,7 +131,7 @@ test "realtime-chat end-to-end TCP SSE/QUERY/WS fan-out and SIGTERM 1001 drain" 
             let (ok, rc) = vein.test.with_live_tcp(
                 vein.http.ServeConfig { port: 0u16, workers: 1u64, max_in_flight: 16u64, drain_ms: 500u64 },
             ) { p =>
-                run_chat_tcp_client(p)
+                run_chat_tcp_client(p, ws_hub)
             }
             assert ok
             assert rc == 0u8

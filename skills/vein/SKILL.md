@@ -8,7 +8,7 @@ description: Build, test, inspect, and ship Vein backend services on Blood v0.0.
 **Agent-first, human-ergonomic** backend framework over Blood `v0.0.23` (`#d1b78d0b`), targeting **`v0.1.0`** (`ADR-018`, `ADR-019`).
 
 - **Core rules:** Agent-first ergonomics (explicit inside `pkg/vein/*`, low-ceremony & statically inspectable `needs`/`fails` outside — one canonical API per task, zero hidden magic, zero `v0.2+` speculative/test-only bloat), track latest Blood (zero back-compat shims, OpenAPI `3.2.0`-only), standards-first (`ADR-015`), maximize Blood power, never trade safety/correctness for speed, built-in 5-stage graceful shutdown, zero SQL/Redis deps inside `vein.*`.
-- **Contributors:** Read `docs/PHILOSOPHY.md` (10-point checklist), `docs/DECISIONS.md` (`ADR-001`–`ADR-019`), and `ROADMAP.md` before changing framework code.
+- **Contributors:** Read `docs/PHILOSOPHY.md` (10-point checklist), `docs/DECISIONS.md` (`ADR-001`–`ADR-020`), and `ROADMAP.md` before changing framework code.
 - **Fast inner loop:**
   1. `./scripts/check.sh fast pkg/vein/<pkg>` (or `blood test`)
   2. `vein openapi --check --json`
@@ -33,7 +33,7 @@ description: Build, test, inspect, and ship Vein backend services on Blood v0.0.
 - `vein map [--registry-json <path>] [--filter <text>] [--json]`
 - `vein openapi [--registry-json <path>] [--out <path>] [--check] [--dry-run] [--json]`
 - `vein doctor [--root <path>] [--strict] [--json]`
-- `vein guide [topic] [--json]` (`realtime` included) · `vein completion [bash|zsh|fish] [--json]`
+- `vein guide [topic] [--json]` (`db`, `realtime` included) · `vein completion [bash|zsh|fish] [--json]` · `vein --version`
 
 ## Write This / Not (`blood 0.0.23`)
 
@@ -67,4 +67,4 @@ description: Build, test, inspect, and ship Vein backend services on Blood v0.0.
 
 ## Security Boundary
 
-Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Never ship unaudited `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, or cryptographic `std.crypto.*` (`SipKey`, `Secret`, `SecretBytes`, `Wipe` are allowed).
+Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Never ship unaudited `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, or cryptographic `std.crypto.*` (`SipKey`, `Secret`, `SecretBytes`, `Wipe` are allowed). For SQL, keep zero SQL deps in `vein.*` and wrap Blood's `pkg/sql` behind an app-owned `shareable service` (see `examples/tasks-api/` and `vein guide db`). See `SECURITY.md` and `./scripts/security-check.sh`.

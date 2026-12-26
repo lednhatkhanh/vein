@@ -10,7 +10,7 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/*`. Fo
 ## Before Designing or Editing
 
 1. Walk through the **mandatory 10-point pre-change checklist** in `docs/PHILOSOPHY.md` — optimize for **coding agents #1, humans #2** (`ADR-019`: explicit inside `pkg/vein/*`, low-ceremony & statically inspectable `needs`/`fails` outside, one canonical API per task, zero hidden magic or dead `v0.2+` placeholders).
-2. Check settled ADRs in `docs/DECISIONS.md` (`ADR-001`–`ADR-019`; record a new ADR or mark an old one superseded/refined if changing a settled decision).
+2. Check settled ADRs in `docs/DECISIONS.md` (`ADR-001`–`ADR-020`; record a new ADR or mark an old one superseded/refined if changing a settled decision).
 3. Check `ROADMAP.md` (`## Current Status` and active `P<phase>-<n>` task ID) — never create shadow `TODO.md` files.
 
 ## Adding or Simplifying an API
@@ -40,8 +40,8 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/*`. Fo
 | `vein.http` | Socket-free `CompiledRoutes`/`AdapterExchangeCompiled` + live ephemeral TCP (`port: 0`) & `/tmp` Unix sockets (`TempDir.new_in("/tmp", "vs")`) with `Signals.Test` for HTTP, `QUERY`, SSE (`SseHub`), WebSockets (`WsHub`, `1002`/`1007`/`1009`/`1001` drain), and graceful shutdown. |
 | `vein.test` | `Harness` + `with_app` (`TestExchange` runs both `Inline` & `Worker` lanes) + loopback `open_sse_*` / `connect_ws_*` (`realtime.blood`). |
 | `vein-cli` | `MemFs` + `Stdio.Capture` + `Env.Test` + `Clock.Fixed`; keep `doctor --strict` free of heuristic false positives (`doctor.blood` uses exact repo-relative self-exclusions). |
-| `examples/*` | `notes-api` (`Harness` + `with_app` + `QueryCache` + `Client.Stub`) and `realtime-chat` (loopback TCP SSE `GET`/`QUERY` + WS `WsHub` fan-out + `SIGTERM` `1001` drain). |
+| `examples/*` | `notes-api` (`Harness` + `with_app` + `QueryCache` + `Client.Stub`), `realtime-chat` (loopback TCP SSE `GET`/`QUERY` + WS `WsHub` fan-out + `SIGTERM` `1001` drain), and `tasks-api` (`sql.sqlite` `shareable service` + `ProxyAuth` scopes + `QueryCache` + OpenAPI `{id}`/`query_params`). |
 
 ## Finish Gate
 
-Run `./scripts/check.sh` (`fmt-check.sh`, `blood --json check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`/`notes-api`/`realtime-chat`, `vein doctor --strict --json`, and OpenAPI/registry drift checks). Mark tasks `[x]` in `ROADMAP.md` **only** after `./scripts/check.sh` passes, and keep `skills/vein/SKILL.md` `<= 250` lines.
+Run `./scripts/check.sh` (`fmt-check.sh`, `blood --json check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`/`notes-api`/`realtime-chat`/`tasks-api`/`vein-docs` + `--export-static` smoke check, `vein doctor --strict --json`, and OpenAPI/registry drift checks) and `./scripts/security-check.sh` (`--asan`, `--ubsan`, and VM `--fuzz` on `pkg/vein/http` and `pkg/vein/log`). Mark tasks `[x]` in `ROADMAP.md` **only** after `./scripts/check.sh` passes, and keep `skills/vein/SKILL.md` `<= 250` lines.

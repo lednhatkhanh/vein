@@ -6,4 +6,9 @@ target/
 *.dylib
 /vein-cli
 /notes-api
+benchmarks/bin/
+benchmarks/rust/target/
+*.db
+*.db-wal
+*.db-shm
 *.tmp

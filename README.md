@@ -2,7 +2,7 @@
 
 **Agent-first, human-ergonomic** backend framework for **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30`) with explicit capability ceilings, RFC 10008 HTTP `QUERY`, first-class Server-Sent Events & RFC 6455 WebSockets, single-source OpenAPI `3.2.0`, CRI-safe structured logging, W3C/OTLP tracing, and built-in 5-stage graceful shutdown.
 
-**Status:** Phase 0 (`M0`: `6/6`), Phase 1 (`M1.1`–`M1.8`: `34/34`), Phase 2 (`M2.1`–`M2.2`: `6/6`), and Phase 3 `M3.1`–`M3.4` (`9/9`) complete · `67/67` tests passing · `0` lint findings · `0` dead definitions · Target **`v0.1.0`** at end of Phase 3 (`M3.5`: adversarial security suite, 2×3 benchmarks, `pkg/sql` CRUD example & release hygiene; see [ROADMAP.md](./ROADMAP.md)).
+**Status:** **`v0.1.0` Pre-Release (`M3.6` Docs Site In Progress)** — Phase 0 (`M0`: `6/6`), Phase 1 (`M1.1`–`M1.8`: `34/34`), Phase 2 (`M2.1`–`M2.2`: `6/6`), Phase 3 (`M3.1`–`M3.5`: `13/13`), and `M3.6` `P3-14` (`site/` Vein + htmx skeleton, `ADR-020`) complete · `78/78` tests passing (incl. adversarial security & VM fuzz) · `0` lint findings · `0` dead definitions · Holding `v0.1.0` tag until full docs (`P3-15`–`P3-16`) land; Phase 4 (`vein.grpc`, `vein.gql`) & `marrow.*` / Redis are post-`v0.1.0` (`v0.2+`; see [ROADMAP.md](./ROADMAP.md)).
 
 ## Key Capabilities
 
@@ -39,6 +39,11 @@ blood build --dev examples/notes-api -o /tmp/notes-api
 blood build --dev examples/realtime-chat -o /tmp/realtime-chat
 /tmp/realtime-chat                       # TCP on :8081 (or pass --unix /tmp/chat.sock)
 /tmp/realtime-chat --export-openapi      # Emit OpenAPI 3.2.0 with SSE itemSchema & WS 101
+
+# 3. Authenticated pkg/sql (sql.sqlite) CRUD + ProxyAuth + scopes + OpenAPI {id} reference app
+blood build --dev examples/tasks-api -o /tmp/tasks-api
+TASKS_DB_PATH=/tmp/tasks.db /tmp/tasks-api
+/tmp/tasks-api --export-openapi          # Emit OpenAPI 3.2.0 with {id} path & query params
 ```
 
 ### Run `vein-cli`
@@ -64,6 +69,8 @@ blood build --dev cmd/vein-cli -o /tmp/vein
 | `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | Agent-first CLI (`deps: [vein.core]`) |
 | `notes-api` | `examples/notes-api/` | full app ceiling | HTTP + RFC 10008 `QUERY` reference app & drift-checked `registry.json`/`openapi.json` |
 | `realtime-chat` | `examples/realtime-chat/` | full app ceiling | SSE (`GET` + `QUERY`) + WebSocket `WsHub` fan-out & `SIGTERM` `1001` drain reference app |
+| `tasks-api` | `examples/tasks-api/` | full app ceiling | Authenticated `pkg/sql` (`sql.sqlite`) CRUD + `ProxyAuth` + scopes + `QueryCache` + OpenAPI `{id}`/`query_params` reference app |
+| `vein-docs` | `site/` | full app ceiling | Dogfooded Vein + htmx docs site skeleton (`md`, `html`, `Accept: text/markdown`, `/llms.txt`, `--export-static`) |
 
 ## CLI Reference (`vein-cli`)
 
@@ -75,14 +82,27 @@ All commands support `--json` (versioned `std.json.Writer` envelope) and are non
 | `vein map` | `--registry-json <path>`, `--filter <text>`, `--json` | Dump routes, `SchemaIR`, and execution lanes from `registry.json` |
 | `vein openapi` | `--registry-json <path>`, `--out <path>`, `--check`, `--dry-run`, `--json` | Export or drift-check OpenAPI `3.2.0` via `vein.core.openapi_json` |
 | `vein doctor` | `--root <path>`, `--strict`, `--json` | Audit `blood-lint.json`, explicit `caps`, unaudited crypto/TLS/BLAKE3, `run_tls*`, raw `pkg/` output, seeded prod tracers, `.env` gitignore hygiene, unredacted definite secrets, and wildcard CORS/WS origins (`untraced_http_client` & broad `*token*` emit warnings) |
-| `vein guide [topic]` | `list`, `core`, `config`, `auth`, `http-query`, `realtime`, `logging`, `tracing`, `middleware`, `testing`, `deploy`, `traps`, `--json` | Print concise offline guide cards |
+| `vein guide [topic]` | `list`, `core`, `config`, `auth`, `db`, `http-query`, `realtime`, `logging`, `tracing`, `middleware`, `testing`, `deploy`, `traps`, `--json` | Print concise offline guide cards |
 | `vein completion [shell]` | `bash`, `zsh`, `fish`, `--json` | Generate shell completions |
+| `vein --version` | — | Print CLI version (`0.1.0`) |
 
 Exit codes: `0` success / zero drift · `1` runtime / I/O error · `2` usage / drift / `--strict` failure · `3` refused without `--force`.
 
+## Performance Highlights (`v0.1.0`)
+
+Measured on Apple M5 Pro (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, zero Vein safety shortcuts disabled; full methodology and caveats in [docs/benchmarks.md](./docs/benchmarks.md)):
+
+| Workload | Vein (`--release --opt 3`) | Go `net/http` (`1.27.5`) | Rust Axum (`0.8.9`) |
+|---|---:|---:|---:|
+| `GET /ping` (RPS) | **107,262** | 67,973 | 89,832 |
+| `POST /items/{id}` (RPS) | 64,342 | 59,027 | **76,604** |
+| `QUERY /search` hit (RPS) | 60,237 | 56,718 | **78,004** |
+| `QUERY /search` miss (RPS) | 59,764 | 48,669 | **73,964** |
+| RSS (MiB) | 11.1 | 23.4 | **9.8** |
+
 ## Security Boundary
 
-Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally at Caddy, Envoy `v1.40+`, or nginx, and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Do not depend on unaudited Blood crypto/TLS packages (`pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, or cryptographic `std.crypto.*` primitives). Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`. Enforced by `vein doctor --strict`.
+Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally at Caddy, Envoy `v1.40+`, or nginx, and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Do not depend on unaudited Blood crypto/TLS packages (`pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, or cryptographic `std.crypto.*` primitives). Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`. Enforced by `vein doctor --strict` and verified by `./scripts/security-check.sh` (see [SECURITY.md](./SECURITY.md)).
 
 ## Documentation
 
@@ -90,8 +110,12 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally at Caddy,
 |---|---|
 | [ROADMAP.md](./ROADMAP.md) | Official roadmap, milestone tracker, and `v0.1.0` exit gates |
 | [PLAN.md](./PLAN.md) | Architecture reference, runtime dataflow, and risk register |
+| [SECURITY.md](./SECURITY.md) | Security boundary, threat model, mitigations, and reporting |
+| [docs/benchmarks.md](./docs/benchmarks.md) | Reproducible 2×3 cross-framework benchmarks & methodology |
+| [CHANGELOG.md](./CHANGELOG.md) | Release notes for `v0.1.0` |
+| [LICENSE](./LICENSE) | MIT License |
 | [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) | 7 core engineering principles & mandatory 10-point pre-change checklist |
-| [docs/DECISIONS.md](./docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-019`) |
+| [docs/DECISIONS.md](./docs/DECISIONS.md) | Settled Architecture Decision Records (`ADR-001`–`ADR-020`) |
 | [docs/spike-notes.md](./docs/spike-notes.md) | Empirical Phase 0 Blood `v0.0.23` mechanics & constraints |
 | [AGENTS.md](./AGENTS.md) | Contributor agent rules and finish-gate work-loop |
 | [skills/vein/SKILL.md](./skills/vein/SKILL.md) | Compact agent/consumer guide & "Write This / Not" cheat sheet |

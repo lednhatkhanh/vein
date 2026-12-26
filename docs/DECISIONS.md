@@ -29,6 +29,7 @@
 | [ADR-017](#adr-017-phase-3-realtime-http-sse--websocket-in-veinhttp--phase-4-peer-protocols) | Phase 3 Realtime HTTP (SSE & WebSocket in `vein.http`) & Phase 4 Peer Protocols | Accepted |
 | [ADR-018](#adr-018-v010-release-target--auth-ergonomics-security-suite-benchmarks-examples--packaging) | `v0.1.0` Release Target — Auth Ergonomics, Security Suite, Benchmarks, Examples & Packaging | Accepted (refined by [ADR-019](#adr-019-agent-first-ergonomics-p0-scaffoldopenapi-fixes--pre-v010-surface-simplification)) |
 | [ADR-019](#adr-019-agent-first-ergonomics-p0-scaffoldopenapi-fixes--pre-v010-surface-simplification) | Agent-First Ergonomics, P0 Scaffold/OpenAPI Fixes & Pre-`v0.1.0` Surface Simplification | Accepted |
+| [ADR-020](#adr-020-dogfooded-vein--htmx-documentation-site-site-with---export-static--agent-llmstxt) | Dogfooded Vein + htmx Documentation Site (`site/`) With `--export-static` & Agent `/llms.txt` | Accepted |
 
 ---
 
@@ -192,6 +193,16 @@
   6. **Lean scaffolds, zero-false-positive `vein doctor` & 2×3 benchmarks (`M3.4` `P3-9`, `M3.5` `P3-11`):** Include `schema.blood` and single-source Caddy/Envoy templates in `vein new` (no 5-file infra dump or string-template drift against `templates/production-proxy/`); keep deterministic security rules as `vein doctor --strict` errors while downgrading fragile 3-line `ClientPropagator` lookbacks and broad `token` substring matches to warnings; and right-size `P3-11` cross-framework benchmarks from 4×4 to **2 baselines** (Go `net/http` + Rust Axum or Hono/Bun) × **3 core HTTP/`QUERY` workloads** plus Vein's `blood bench`/`@budget` suite.
 - **Why:** Coding agents perform best when `blood map --sig 'vein.*'` is compact, unambiguous, and free of dead fields or duplicate entrypoints, and when common tasks (`main()`, CRUD JSON/params, cached `QUERY`, SSE/WS auth, loopback tests) take 5–15 inspectable lines instead of 90 lines of fragile manual plumbing. Fixing `.env` forwarding, `AsyncDrain`/OTLP pumping, OpenAPI `{param}` emission, and SSE/WS `ProxyAuth` coverage closes real bugs before external `v0.1.0` users or agents hit them.
 - **Consequences / Guardrails:** Keep `vein.core` strictly at `caps: []` and `deps: []`, and keep `vein-cli` depending only on `vein.core`. Reintroduce GraphQL/gRPC/`marrow.*` fields in `v0.2+` only when their packages are implemented. Drift-check both `examples/notes-api` and `examples/realtime-chat` OpenAPI specs in `./scripts/check.sh`.
+
+## ADR-020: Dogfooded Vein + htmx Documentation Site (`site/`) With `--export-static` & Agent `/llms.txt`
+- **Status:** Accepted (`M3.6` `P3-14`)
+- **Decision:** Build Vein's official documentation site as a pure-Blood dogfood app in **`site/`** (`vein-docs`) using **Vein + htmx** (`Option A`) and Blood `v0.0.23`'s first-party `md` (Markdown/GFM -> sanitized HTML, non-`(early)`) and `html` (auto-escaping `html"..."` / `html.Buffer`, `(early)`), expanding to `syntax`, `mermaid`, and `fuzzy` in `P3-15`–`P3-16`:
+  1. **Zero framework bloat (`ADR-002`, `ADR-019`):** Keep `md`, `html`, and future docs-only deps strictly inside `site/package.blood` — never inside `pkg/vein/*`.
+  2. **Progressive enhancement + agent negotiation on one route:** Serve full `<!DOCTYPE html>` shell (`hx-boost="true"`) on normal `GET /`, swappable `<article class="prose">` fragment on `HX-Request: true`, raw Markdown on `Accept: text/markdown` or `GET /index.md`, `/llms.txt` (plus `/llms-full.txt` in `P3-15`) for coding agents, and static assets via `http.serve_file` (`ETag`, `Cache-Control`). Always send `Vary: Accept, HX-Request` on negotiated HTML/Markdown responses.
+  3. **Dual hosting via `--export-static <dir>`:** Support both live server mode behind Caddy (for instant `QUERY`/SSE demos) and zero-ops CDN hosting via `vein-docs --export-static <dir>`.
+  4. **Gate `v0.1.0` tag on `M3.6`:** Hold the `v0.1.0` release tag and push until full docs (`P3-15`–`P3-16`) land; `P3-14` delivers the compiling, tested skeleton.
+- **Why:** Proves Vein with real dogfooding, keeps the repo 100% pure Blood with zero Node/`node_modules`, serves humans and coding agents from one source of truth, and eliminates hosting lock-in via `--export-static`.
+- **Consequences / Guardrails:** Keep `md.to_html` safe defaults (escaping raw HTML and validating link/image URLs; never enable `unsafe_html` on untrusted input). External `.Git` consumers referencing `pkg/vein/*` are completely unaffected by `site/`.
 
 ---
 

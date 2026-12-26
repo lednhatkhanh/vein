@@ -1,0 +1,415 @@
+{
+  "service_name": "tasks-api",
+  "version": "0.1.0",
+  "types": [
+    {
+      "name": "HealthOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "status",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Task",
+      "doc": "Task owned by an authenticated principal",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "id",
+              "kind": {
+                "Scalar": {
+                  "kind": "Int64",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "owner",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "title",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "done",
+              "kind": {
+                "Scalar": {
+                  "kind": "Bool",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "TaskListOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "tasks",
+              "kind": {
+                "List": {
+                  "item": {
+                    "Named": {
+                      "name": "Task",
+                      "non_null": true
+                    }
+                  },
+                  "item_non_null": true,
+                  "list_non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "DeleteTaskOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "id",
+              "kind": {
+                "Scalar": {
+                  "kind": "Int64",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "deleted",
+              "kind": {
+                "Scalar": {
+                  "kind": "Bool",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "CreateTaskInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "title",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UpdateTaskInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "title",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": false
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "done",
+              "kind": {
+                "Scalar": {
+                  "kind": "Bool",
+                  "non_null": false
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "SearchTasksInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "q",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ops": [
+    {
+      "name": "health",
+      "kind": "Query",
+      "doc": "Liveness probe",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/healthz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "ready",
+      "kind": "Query",
+      "doc": "Readiness probe wired to ServerLifecycle",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/readyz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "list_tasks",
+      "kind": "Query",
+      "doc": "List tasks belonging to the authenticated principal",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "TaskListOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/tasks",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [
+          {
+            "name": "done",
+            "kind": "Bool",
+            "required": false,
+            "doc": "Filter by completion status"
+          }
+        ],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "create_task",
+      "kind": "Mutation",
+      "doc": "Create a new task for the authenticated principal",
+      "deprecated": null,
+      "input_type": "CreateTaskInput",
+      "output_type": "Task",
+      "idempotent": false,
+      "http": {
+        "method": "POST",
+        "path": "/tasks",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 201,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "get_task",
+      "kind": "Query",
+      "doc": "Fetch a single task by ID",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "Task",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/tasks/{id}",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "update_task",
+      "kind": "Mutation",
+      "doc": "Update a task title or completion status",
+      "deprecated": null,
+      "input_type": "UpdateTaskInput",
+      "output_type": "Task",
+      "idempotent": false,
+      "http": {
+        "method": "PATCH",
+        "path": "/tasks/{id}",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "delete_task",
+      "kind": "Mutation",
+      "doc": "Delete a task owned by the authenticated principal",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "DeleteTaskOutput",
+      "idempotent": false,
+      "http": {
+        "method": "DELETE",
+        "path": "/tasks/{id}",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      }
+    },
+    {
+      "name": "search_tasks",
+      "kind": "Query",
+      "doc": "Search tasks belonging to the authenticated principal via RFC 10008 QUERY",
+      "deprecated": null,
+      "input_type": "SearchTasksInput",
+      "output_type": "TaskListOutput",
+      "idempotent": true,
+      "http": {
+        "method": "QUERY",
+        "path": "/tasks/search",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": true,
+        "sunset": "Wed, 01 Dec 2027 00:00:00 GMT",
+        "success_status": 200,
+        "deprecation_at": 1767225600
+      }
+    }
+  ]
+}

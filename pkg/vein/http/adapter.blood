@@ -59,13 +59,28 @@ pub fn dispatch_probe(
     ready_id: u32 = PROBE_READY_ID,
 ) -> Option<http.Response> needs { ServerLifecycle } {
     if route_id == health_id {
-        return .Some(http.Response.json(200u16, "{\"status\":\"ok\"}"))
+        return .Some(http.Response {
+            status: 200u16,
+            content_type: "application/json",
+            headers: "",
+            body: .Text("{\"status\":\"ok\"}"),
+        })
     }
     if route_id == ready_id {
         return if ServerLifecycle.is_ready() {
-            .Some(http.Response.json(200u16, "{\"status\":\"ready\"}"))
+            .Some(http.Response {
+                status: 200u16,
+                content_type: "application/json",
+                headers: "",
+                body: .Text("{\"status\":\"ready\"}"),
+            })
         } else {
-            .Some(http.Response.json(503u16, "{\"status\":\"draining\"}"))
+            .Some(http.Response {
+                status: 503u16,
+                content_type: "application/json",
+                headers: "",
+                body: .Text("{\"status\":\"draining\"}"),
+            })
         }
     }
     .None

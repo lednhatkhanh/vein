@@ -63,6 +63,19 @@ test "vein guide and completion under Stdio.Capture" {
         assert out_rt.contains("allowed_origins")
         std.sys.Stdio.Capture.clear_stdout()
 
+        let rc_db = run_cli(["guide", "db", "--json"])
+        assert rc_db == EXIT_OK
+        let out_db = std.sys.Stdio.Capture.stdout_text()?
+        assert out_db.contains("pkg/sql")
+        assert out_db.contains("shareable service")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        let rc_ver = run_cli(["--version"])
+        assert rc_ver == EXIT_OK
+        let out_ver = std.sys.Stdio.Capture.stdout_text()?
+        assert out_ver.contains("0.1.0")
+        std.sys.Stdio.Capture.clear_stdout()
+
         let rc_comp = run_cli(["completion", "zsh"])
         assert rc_comp == EXIT_OK
         let out_comp = std.sys.Stdio.Capture.stdout_text()?

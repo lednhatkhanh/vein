@@ -1,0 +1,129 @@
+namespace bench_vein
+
+priv const ROUTE_PING: u32 = 1u32
+priv const ROUTE_ITEM: u32 = 2u32
+priv const ROUTE_SEARCH: u32 = 3u32
+
+@derive(std.Json)
+priv struct PingOutput {
+    pub status: str
+}
+
+@derive(std.Json)
+priv struct ItemInput {
+    pub name: str
+    pub count: i64
+}
+
+@derive(std.Json)
+priv struct ItemOutput {
+    pub id: u64
+    pub name: str
+    pub count: i64
+}
+
+@derive(std.Json)
+priv struct SearchInput {
+    pub q: str
+}
+
+@derive(std.Json)
+priv struct SearchOutput {
+    pub query: str
+    pub count: u64
+    pub matches: Vec<str>
+}
+
+priv const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
+    id: ROUTE_SEARCH,
+    method: .Query,
+    path: "/search",
+    lane: .Worker,
+    body_plan: .Worker {},
+    accepted_media_types: ["application/json"],
+    produced_media_types: ["application/json"],
+    op_name: "search",
+}
+
+priv fn bench_routes() -> Vec<vein.http.RouteSpec> {
+    [
+        vein.http.RouteSpec { id: ROUTE_PING, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard, is_probe: true },
+        vein.http.RouteSpec { id: ROUTE_ITEM, method: .Post, path: "/items/{id}", lane: .Worker, body_plan: .Worker {}, accepted_media_types: ["application/json"] },
+        SEARCH_ROUTE,
+    ]
+}
+
+priv layer BenchDispatcher(
+    query_cache: vein.http.QueryCache,
+): vein.http.Dispatcher needs { std.sys.Clock } {
+    fn routes() -> Vec<vein.http.RouteSpec> {
+        bench_routes()
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        if route_id == ROUTE_PING {
+            return http.Response.json<PingOutput>(200u16, PingOutput { status: "ok" })
+        }
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            ROUTE_ITEM => {
+                let id = vein.http.path_u64(req, 0u64, "id")?
+                let input = vein.http.decode_json<ItemInput>(req)?
+                let v = vein.core.Violations.new()
+                v.require_non_empty("$.name", input.name)
+                v.require_max_len("$.name", input.name, 128u64)
+                if input.count < 0i64 {
+                    v.push("$.count", "min_value", "must be >= 0")
+                }
+                v.finish("invalid_item", "item validation failed")?
+                http.Response.json<ItemOutput>(200u16, ItemOutput { id, name: input.name, count: input.count })
+            },
+            ROUTE_SEARCH => {
+                let tenant = req.header("x-tenant") ?? "default"
+                query_cache.get_or_compute(SEARCH_ROUTE, tenant, req, false) { _acc, raw_body =>
+                    let decoded = try { std.json.decode_bytes<SearchInput>(raw_body)? } catch {
+                        std.json.Bad { .. } => return .Err(vein.core.unprocessable("invalid_search", "expected JSON object with 'q'")),
+                    }
+                    let json = std.json.encode<SearchOutput>(SearchOutput {
+                        query: decoded.q,
+                        count: 2u64,
+                        matches: ["alpha", "beta"],
+                    })
+                    .Ok((200u16, std.bytes.of_str(json)))
+                }?
+            },
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let sip_key = match try std.crypto.SipKey.random() {
+            .Ok(k) => k,
+            .Err(_) => return 1u8,
+        }
+        let qc = match try vein.http.QueryCache.new(sip_key, 4096u64, 60_000_000_000u64) {
+            .Ok(c) => c,
+            .Err(_) => return 1u8,
+        }
+        defer { qc.close(); qc.release() }
+        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+            name: "bench-vein",
+            probe_paths: ["/ping"],
+            unsample_probes: true,
+        }) {
+            .Run(s) => s,
+            .Exit(code) => return code,
+        }
+        defer svc.release()
+        provide {
+            vein.http.ServiceRuntime.Runtime(svc),
+            http.SseHub.None,
+            BenchDispatcher(qc),
+        } {
+            svc.serve()
+        }
+    }
+}

@@ -1,0 +1,113 @@
+namespace tasks_api
+
+/// Authoritative `vein.core.Registry` for `tasks-api`.
+/// Demonstrates `pkg/sql` (`sql.sqlite`) CRUD behind a `shareable service`,
+/// `ProxyAuth` + scope guards, OpenAPI 3.2.0 `{id}` path & `query_params`,
+/// and RFC 10008 `QUERY` with `QueryCache` tenant isolation.
+pub fn tasks_registry() -> vein.core.Registry {
+    let reg = vein.core.Registry.new("tasks-api", "0.1.0")
+    reg.add_type(vein.core.TypeDef.output("HealthOutput", [vein.core.FieldDef.str("status")]))
+    reg.add_type(vein.core.TypeDef.output("Task", [
+        vein.core.FieldDef.int64("id"),
+        vein.core.FieldDef.str("owner"),
+        vein.core.FieldDef.str("title"),
+        vein.core.FieldDef.bool("done"),
+    ], "Task owned by an authenticated principal"))
+    reg.add_type(vein.core.TypeDef.output("TaskListOutput", [
+        vein.core.FieldDef.list_of("tasks", "Task"),
+    ]))
+    reg.add_type(vein.core.TypeDef.output("DeleteTaskOutput", [
+        vein.core.FieldDef.int64("id"),
+        vein.core.FieldDef.bool("deleted"),
+    ]))
+    reg.add_type(vein.core.TypeDef.input("CreateTaskInput", [
+        vein.core.FieldDef.str("title"),
+    ]))
+    reg.add_type(vein.core.TypeDef.input("UpdateTaskInput", [
+        vein.core.FieldDef.opt_str("title"),
+        vein.core.FieldDef { name: "done", kind: vein.core.scalar_ref(.Bool, false) },
+    ]))
+    reg.add_type(vein.core.TypeDef.input("SearchTasksInput", [
+        vein.core.FieldDef.str("q"),
+    ]))
+
+    reg.add_op(vein.core.OpDef {
+        name: "health",
+        kind: .Query,
+        doc: "Liveness probe",
+        output_type: "HealthOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "ready",
+        kind: .Query,
+        doc: "Readiness probe wired to ServerLifecycle",
+        output_type: "HealthOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "list_tasks",
+        kind: .Query,
+        doc: "List tasks belonging to the authenticated principal",
+        output_type: "TaskListOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding {
+            method: "GET",
+            path: "/tasks",
+            lane: .Worker,
+            query_params: [
+                vein.core.QueryParamDef { name: "done", kind: .Bool, required: false, doc: "Filter by completion status" },
+            ],
+        }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "create_task",
+        kind: .Mutation,
+        doc: "Create a new task for the authenticated principal",
+        input_type: .Some("CreateTaskInput"),
+        output_type: "Task",
+        http: .Some(vein.core.HttpBinding { method: "POST", path: "/tasks", lane: .Worker, success_status: 201u16 }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "get_task",
+        kind: .Query,
+        doc: "Fetch a single task by ID",
+        output_type: "Task",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/tasks/{id}", lane: .Worker }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "update_task",
+        kind: .Mutation,
+        doc: "Update a task title or completion status",
+        input_type: .Some("UpdateTaskInput"),
+        output_type: "Task",
+        http: .Some(vein.core.HttpBinding { method: "PATCH", path: "/tasks/{id}", lane: .Worker }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "delete_task",
+        kind: .Mutation,
+        doc: "Delete a task owned by the authenticated principal",
+        output_type: "DeleteTaskOutput",
+        http: .Some(vein.core.HttpBinding { method: "DELETE", path: "/tasks/{id}", lane: .Worker }),
+    })
+    reg.add_op(vein.core.OpDef {
+        name: "search_tasks",
+        kind: .Query,
+        doc: "Search tasks belonging to the authenticated principal via RFC 10008 QUERY",
+        input_type: .Some("SearchTasksInput"),
+        output_type: "TaskListOutput",
+        idempotent: true,
+        http: .Some(vein.core.HttpBinding {
+            method: "QUERY",
+            path: "/tasks/search",
+            lane: .Worker,
+            compat_post_fallback: true,
+            sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+            deprecation_at: .Some(1_767_225_600i64),
+        }),
+    })
+    reg
+}

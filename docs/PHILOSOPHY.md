@@ -2,7 +2,7 @@
 
 > **Required reading before proposing or making any architectural, API, or behavioral change in Vein.**
 >
-> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-019`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
+> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-020`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
 
 ---
 
@@ -10,7 +10,7 @@
 
 1. **Agent-First, Human-Second Ergonomics (Explicit Inside, Low-Ceremony Outside)**
    - **Optimize for coding agents #1, human developers #2 (`ADR-019`):** When trade-offs arise between clever human sugar/DSLs and machine-verifiable clarity, **agent accuracy and context efficiency win every time**.
-   - **Explicit inside `pkg/vein/*`, ergonomic for app authors:** Enforce strict explicit-over-implicit discipline inside framework internals (`caps`, lane/body budgets, linear handle teardown, security boundaries), while exposing **low-ceremony, pit-of-success consumer APIs** (`run_service`, `ServeConfig.from_runtime`, `RouteSpec.from_op`, `decode_json<T>`, `Violations`, `QueryCache.get_or_compute`, `ProxyAuth`, typed `vein.test` helpers). Eliminating 90-line repetitive wiring saves agent tokens, prevents agent wiring bugs (dropped `.env` keys, unwired `AsyncDrain`, missing handle owner checks), and makes Vein pleasant for humans too.
+   - **Explicit inside `pkg/vein/*`, ergonomic for app authors:** Enforce strict explicit-over-implicit discipline inside framework internals (`caps`, lane/body budgets, linear handle teardown, security boundaries), while exposing **low-ceremony, pit-of-success consumer APIs** (`ServiceRuntime`, `ServeConfig.from_runtime`, `RouteSpec.from_op`, `decode_json<T>`, `Violations`, `QueryCache.get_or_compute`, `ProxyAuth`, typed `vein.test` helpers). Eliminating 90-line repetitive wiring saves agent tokens, prevents agent wiring bugs (dropped `.env` keys, unwired `AsyncDrain`, missing handle owner checks), and makes Vein pleasant for humans too.
    - **Never oversimplify via hidden magic:** Every ergonomic helper MUST remain a plain, statically typed Blood function, struct with explicit defaults, or `layer` with inspectable `needs`/`fails` in `blood map --sig 'vein.*'` — never hidden thread-locals, reflection, stringly conventions, or opaque codegen.
    - **One canonical API, zero unnecessary or speculative code (`ADR-019`):** Leave zero dead, duplicate, or "better-implemented-later" code in `v0.1.0`. Audit `blood lint --dead`'s `"only tests use it"` report regularly: if a feature requires `v0.2+` infrastructure to work in multi-replica production (e.g., stateful `QueryHandleStore` handles needing shared Redis/`marrow.*`, GraphQL/gRPC fields, `vein db` stubs), **leave it out of `v0.1.0` rather than shipping half-wired placeholders** that pollute `blood map --sig`.
 

@@ -1,0 +1,57 @@
+namespace vein_docs
+
+priv fn find_flag_value(args: [str], flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+priv fn resolve_env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(key) {
+        .Some(v) if !v.trim().is_empty() => v,
+        _ => fallback.clone(),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let content_root = resolve_env_or("VEIN_DOCS_CONTENT", "site/content")
+    let static_root = resolve_env_or("VEIN_DOCS_STATIC", "site/static")
+
+    match find_flag_value(args.view_of(), "--export-static") {
+        .Some(out_dir) => {
+            let pages = load_pages(content_root)
+            return match try export_static(out_dir, pages.view_of(), static_root) {
+                .Ok(count) => match try std.sys.Stdio.write_out("ok: exported $count static files to $out_dir\n") {
+                    .Ok(()) => 0u8,
+                    .Err(_) => 1u8,
+                },
+                .Err(e) => match try std.sys.Stdio.write_err_bytes("error: ${e.message()}\n") {
+                    .Ok(()) => 1u8,
+                    .Err(_) => 1u8,
+                },
+            }
+        },
+        .None => (),
+    }
+
+    provide { http.Client.Host } {
+        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+            name: "vein-docs",
+        }) {
+            .Run(s) => s,
+            .Exit(code) => return code,
+        }
+        defer svc.release()
+        provide {
+            vein.http.ServiceRuntime.Runtime(svc),
+            http.SseHub.None,
+            DocsDispatcher(content_root, static_root),
+        } {
+            svc.serve()
+        }
+    }
+}
