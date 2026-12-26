@@ -1,28 +1,33 @@
 Vein terminates **TLS, HTTP/2, HTTP/3, and edge JWT/OIDC/`forward_auth`** externally at a trusted reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**), forwarding plain HTTP/1.1 over loopback TCP or `BoundServer.bind_unix`.
 
-## 1. All-Ingress Crypto-Free `ProxyAuth` (`main.blood`)
+## 1. All-Ingress `AuthLayer` & Crypto-Free `ProxyAuth` (`main.blood`)
 
-`vein.http.ProxyAuth` wraps **all four `Dispatcher` ingress hooks** (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`) so realtime routes never bypass auth:
+`vein.http.AuthLayer` wraps **all four `Dispatcher` ingress hooks** (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`) over a `shareable service Authenticator` stack (`ProxyAuth`, `SessionAuth`, `JwtAuth`) so realtime routes never bypass auth:
 
 ```blood
 let auth_cfg = vein.http.ProxyAuthConfig {
+    tenant_header: "x-auth-tenant",
     proxy_secret_header: if proxy_secret.is_some() { "x-vein-proxy-secret" } else { "" },
     proxy_secret,
-    require_auth_by_default: true,
-    public_paths: ["/healthz", "/readyz"],
+}
+let policy = match try vein.http.AuthPolicy.from_registry(tasks_registry(), tasks_routes().view_of()) {
+    .Ok(p) => p,
+    .Err(_) => return 1u8,
 }
 provide {
     vein.http.ServiceRuntime.Runtime(svc),
     http.SseHub.None,
     TaskStore.Sqlite(db_path, db_lock),
-    TasksDispatcher(qc),
+    vein.http.Authenticator.None,
     vein.http.ProxyAuth(auth_cfg),
+    TasksDispatcher(qc),
+    vein.http.AuthLayer(policy),
 } {
     svc.serve()
 }
 ```
 
-## 2. Guard Routes with `require_scope` / `require_principal`
+## 2. Guard Routes with `require_scope` / `require_principal` / `require_tenant`
 
 ```blood
 let p = vein.http.require_scope(ctx, "tasks:write")?
@@ -53,9 +58,14 @@ pub layer RequestGuard: vein.http.Dispatcher needs { vein.http.Dispatcher, std.L
 
 ```caddyfile
 api.example.com {
+    # Strip client-supplied identity headers before forward_auth.
+    request_header -X-Auth-Subject
+    request_header -X-Auth-Scopes
+    request_header -X-Auth-Tenant
+    request_header -X-Vein-Proxy-Secret
     # forward_auth auth.internal:9000 {
     #     uri /verify
-    #     copy_headers X-Auth-Subject X-Auth-Scopes
+    #     copy_headers X-Auth-Subject X-Auth-Scopes X-Auth-Tenant
     # }
     reverse_proxy unix//run/vein/app.sock {
         flush_interval -1
@@ -74,9 +84,9 @@ api.example.com {
 
 ```sh
 vein doctor --strict --json
-./scripts/security-check.sh   # ASan, UBSan, and VM fuzz on pkg/vein/http and pkg/vein/log
+./scripts/security-check.sh   # ASan, UBSan, and VM fuzz on pkg/vein/http, pkg/vein/log, and pkg/vein/auth
 ```
 
-## Banned Unaudited Crypto & TLS
+## Banned Unaudited Crypto & Quarantined `vein.auth` (`ADR-023`)
 
-Prohibited: `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, and cryptographic `std.crypto.*`. Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.
+Prohibited everywhere: `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, and `run_tls*`. Per **`ADR-023`**, `pkg/jwt` and cryptographic `std.crypto.*` are quarantined strictly inside opt-in **`pkg/vein/auth/`** (`JwtAuth`, SHA-256 `SessionAuth`, OWASP `PasswordHasher` — emits an advisory `pre_audit_vein_auth` warning in `vein doctor --strict` and a `Production` startup `Warn`; see `examples/auth-api`). Allowed exceptions everywhere: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.

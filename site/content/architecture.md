@@ -1,6 +1,6 @@
 Vein follows a strict bottom-up dependency DAG with explicit capability ceilings (`caps`) on every `package.blood` and deduplicated transitive `grants` in `workspace.blood`.
 
-## 6-Package Bottom-Up DAG
+## Bottom-Up DAG (`vein.auth` Opt-In)
 
 ```mermaid
 flowchart TD
@@ -8,7 +8,8 @@ flowchart TD
     config["vein.config (Env, Fs)"]
     log["vein.log (Stdio, Fs, Env, Clock, Scheduler)"]
     trace["vein.trace (W3C + OTLP)"]
-    http["vein.http (lanes + QUERY + SSE/WS)"]
+    http["vein.http (lanes + QUERY + SSE/WS + AuthLayer)"]
+    auth["vein.auth (opt-in quarantined, ADR-023)"]
     test["vein.test (test_deps only)"]
     cli["vein-cli (cmd/vein-cli)"]
     docs["vein-docs (site/ — ADR-022)"]
@@ -17,6 +18,7 @@ flowchart TD
     core --> log
     log --> trace
     trace --> http
+    http --> auth
     http --> test
     core --> cli
     http --> docs
@@ -52,3 +54,4 @@ Workspace {
 | `ADR-020` | Superseded by `ADR-022` (original `Vein + htmx` docs site design) |
 | `ADR-021` | Framework-owned `OPTIONS` discovery & CORS preflight handling |
 | `ADR-022` | Static-first GitHub Pages docs site (`site/`) with `pkg/mermaid` & unified client search |
+| `ADR-023` | Pluggable crypto-free core auth seams (`AuthLayer`, `Authenticator`, cookies/CSRF) & quarantined opt-in `vein.auth` |

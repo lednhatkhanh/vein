@@ -126,12 +126,15 @@ pub fn RouteSpec.from_op(
         fail vein.core.invalid_input("missing_ws_options", "BidiStream operation '${op.name}' requires explicit WsOptions")
     }
     let is_bodyless = method == .Get || method == .Head || method == .Delete || method == .Options
-    let body_plan: http.BodyPlan = if ws.is_some() || (is_bodyless && op.input_type.is_none()) {
+    let no_body_expected = op.input_type.is_none() && (is_bodyless || hb.accepted_media_types.len() == 0u64)
+    let body_plan: http.BodyPlan = if ws.is_some() {
         .Discard
-    } else if hb.lane == .Inline {
-        .Buffer { max_bytes: .Some(hb.max_body) }
+    } else if hb.lane == .Worker {
+        .Worker { max_bytes: .Some(if no_body_expected { 0u64 } else { hb.max_body }) }
+    } else if no_body_expected {
+        .Discard
     } else {
-        .Worker { max_bytes: .Some(hb.max_body) }
+        .Buffer { max_bytes: .Some(hb.max_body) }
     }
     RouteSpec {
         id,
@@ -681,9 +684,14 @@ priv fn emit_http_access(
     bytes_out: u64,
     is_probe: bool,
 ) needs { std.Log } {
-    let (principal_sub, auth_scheme, tenant_id) = match ctx.principal {
-        .Some(p) => (p.subject.clone(), p.scheme.clone(), match p.tenant_id { .Some(t) => t.clone(), .None => "" }),
-        .None => ("", "", ""),
+    let (principal_sub, auth_scheme, tenant_id, session_ref) = match ctx.principal {
+        .Some(p) => (
+            p.subject.clone(),
+            p.scheme.clone(),
+            match p.tenant_id { .Some(t) => t.clone(), .None => "" },
+            match p.session_ref { .Some(r) => r.clone(), .None => "" },
+        ),
+        .None => ("", "", "", ""),
     }
     vein.log.emit_access(ctx, vein.log.AccessRecord {
         protocol: .Http,
@@ -695,6 +703,7 @@ priv fn emit_http_access(
         principal: principal_sub,
         auth_scheme,
         tenant_id,
+        session_ref,
         query_cache: "",
         error_code: error_code.clone(),
         bytes_in,

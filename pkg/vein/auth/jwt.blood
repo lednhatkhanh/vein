@@ -1,0 +1,464 @@
+namespace vein.auth
+
+/// Key material paired with an explicit `jwt.Algorithm` (no separate `allowed_algs` list).
+/// Keys are stored in `vein.config.NonEmptySecret` (redacted in logs/config errors).
+/// For `HS256`/`HS384`/`HS512`, raw key bytes must meet RFC 7518 minimum lengths (32/48/64 bytes).
+/// For `EdDSA`, supply 64 hex chars (32-byte Ed25519 seed for signing or 32-byte public key for verifying).
+pub struct JwtKey {
+    pub kid: str = ""
+    pub alg: jwt.Algorithm
+    pub secret: vein.config.NonEmptySecret
+}
+
+/// Configuration for opt-in, pre-audit `vein.auth` JWT signing and verification (`ADR-023`).
+pub struct JwtConfig {
+    pub scheme_name: str = "bearer"
+    pub issuer: str
+    pub audience: str
+    pub clock_skew_secs: u64 = 30u64
+    pub expected_typ: Option<str> = .None
+    pub tenant_claim: str = "tenant_id"
+    pub max_token_bytes: u64 = 8_192u64
+    pub signing_key: Option<JwtKey> = .None
+    pub verify_keys: Vec<JwtKey> = []
+}
+
+/// Verified JWT claims mapped cleanly onto `vein.core.Principal`.
+@derive(Eq, Show)
+pub struct JwtClaims {
+    pub sub: str
+    pub scopes: Vec<str> = []
+    pub tenant_id: Option<str> = .None
+    pub exp: i64
+    pub nbf: Option<i64> = .None
+    pub iat: Option<i64> = .None
+    pub jti: Option<str> = .None
+}
+
+@derive(Eq, Show, std.Json)
+priv struct JwtWirePayload {
+    pub iss: str
+    pub aud: str
+    pub sub: str
+    pub exp: i64
+    @std.Json(omit_empty: true) pub nbf: Option<i64> = .None
+    @std.Json(omit_empty: true) pub iat: Option<i64> = .None
+    @std.Json(omit_empty: true) pub jti: Option<str> = .None
+    @std.Json(omit_empty: true) pub scope: str = ""
+    @std.Json(omit_empty: true) pub tenant_id: Option<str> = .None
+}
+
+priv fn decode_key_bytes(k: JwtKey, for_signing: bool) -> Vec<u8> fails { vein.core.Error } {
+    let raw = k.secret.expose().to_owned()
+    match k.alg {
+        .HS256 | .HS384 | .HS512 => {
+            let bs = std.bytes.of_str(raw)
+            if bs.len() < k.alg.min_hmac_key_len() {
+                fail vein.core.invalid_input("invalid_jwt_key", "HMAC key is shorter than minimum required bytes for ${k.alg.as_str()}")
+            }
+            bs
+        },
+        .EdDSA => {
+            let kind_label = if for_signing { "seed" } else { "public key" }
+            let trimmed = raw.trim()
+            if trimmed.len() == 64u64 {
+                let decoded = try { std.enc.hex_decode_vec(trimmed)? } catch {
+                    std.Malformed { .. } => fail vein.core.invalid_input("invalid_jwt_key", "EdDSA $kind_label must be 64 hex chars (32 bytes)"),
+                }
+                if decoded.len() != 32u64 {
+                    wipe_vec_u8(mut decoded)
+                    fail vein.core.invalid_input("invalid_jwt_key", "EdDSA $kind_label must decode to exactly 32 bytes")
+                }
+                decoded
+            } else {
+                let decoded = try { std.enc.base64_decode_vec_with(std.bytes.of_str(trimmed).view_of(), .UrlNoPad, .Strict)? } catch {
+                    std.Malformed { .. } => fail vein.core.invalid_input("invalid_jwt_key", "EdDSA $kind_label must be 32 bytes encoded as hex or unpadded base64url"),
+                }
+                if decoded.len() != 32u64 {
+                    wipe_vec_u8(mut decoded)
+                    fail vein.core.invalid_input("invalid_jwt_key", "EdDSA $kind_label must decode to exactly 32 bytes")
+                }
+                decoded
+            }
+        },
+    }
+}
+
+priv fn build_verifying_key(k: JwtKey) -> jwt.VerifyingKey fails { vein.core.Error } {
+    let bytes = decode_key_bytes(k, false)?
+    defer wipe_vec_u8(mut bytes)
+    let res = try {
+        match k.alg {
+            .HS256 => jwt.VerifyingKey.hs256(bytes.view_of())?,
+            .HS384 => jwt.VerifyingKey.hs384(bytes.view_of())?,
+            .HS512 => jwt.VerifyingKey.hs512(bytes.view_of())?,
+            .EdDSA => jwt.VerifyingKey.ed25519_public(bytes.view_of())?,
+        }
+    } catch {
+        _ => fail vein.core.invalid_input("invalid_jwt_key", "invalid JWT verifying key"),
+    }
+    res
+}
+
+priv fn build_signing_key(k: JwtKey) -> jwt.SigningKey fails { vein.core.Error } {
+    let bytes = decode_key_bytes(k, true)?
+    defer wipe_vec_u8(mut bytes)
+    let res = try {
+        match k.alg {
+            .HS256 => jwt.SigningKey.hs256(bytes.view_of())?,
+            .HS384 => jwt.SigningKey.hs384(bytes.view_of())?,
+            .HS512 => jwt.SigningKey.hs512(bytes.view_of())?,
+            .EdDSA => jwt.SigningKey.ed25519_seed(bytes.view_of())?,
+        }
+    } catch {
+        _ => fail vein.core.invalid_input("invalid_jwt_key", "invalid JWT signing key"),
+    }
+    res
+}
+
+priv fn emit_pre_audit_warning(profile: vein.config.Profile, component: str) needs { std.Log } {
+    if profile.is_production() {
+        std.Log.log(.Warn, "vein.auth", "pre_audit_vein_auth", [
+            .Str("component", component),
+            .Str("status", "pre_audit_blood_crypto"),
+            .Str("adr", "ADR-023"),
+        ], .None)
+    }
+}
+
+/// Validates `JwtConfig` at startup and emits a single `Warn` log in `Production` noting
+/// pre-audit Blood crypto status (`ADR-023`).
+pub fn JwtConfig.init(raw: JwtConfig, profile: vein.config.Profile) -> JwtConfig needs { std.Log } fails { vein.core.Error } {
+    if raw.scheme_name.trim().is_empty() {
+        fail vein.core.invalid_input("invalid_jwt_config", "scheme_name must not be empty")
+    }
+    if raw.issuer.trim().is_empty() {
+        fail vein.core.invalid_input("invalid_jwt_config", "issuer must not be empty")
+    }
+    if raw.audience.trim().is_empty() {
+        fail vein.core.invalid_input("invalid_jwt_config", "audience must not be empty")
+    }
+    if raw.clock_skew_secs > 300u64 {
+        fail vein.core.invalid_input("invalid_jwt_config", "clock_skew_secs must be <= 300")
+    }
+    if raw.max_token_bytes < 256u64 || raw.max_token_bytes > 16_384u64 {
+        fail vein.core.invalid_input("invalid_jwt_config", "max_token_bytes must be between 256 and 16384")
+    }
+    if raw.verify_keys.len() == 0u64 {
+        fail vein.core.invalid_input("invalid_jwt_config", "verify_keys must contain at least one key")
+    }
+    for i in 0..raw.verify_keys.len() {
+        let ki = raw.verify_keys[i]
+        if raw.verify_keys.len() > 1u64 && ki.kid.trim().is_empty() {
+            fail vein.core.invalid_input("invalid_jwt_config", "all verify_keys must specify non-empty kid when multiple keys are configured")
+        }
+        for j in (i + 1u64)..raw.verify_keys.len() {
+            if !ki.kid.is_empty() && raw.verify_keys[j].kid == ki.kid {
+                fail vein.core.conflict("duplicate_jwt_kid", "duplicate verify_key kid '${ki.kid}'")
+            }
+        }
+        let vk = build_verifying_key(ki)?
+        vk.wipe()
+    }
+    match raw.signing_key {
+        .Some(sk) => {
+            let built = build_signing_key(sk)?
+            built.wipe()
+        },
+        .None => (),
+    }
+    emit_pre_audit_warning(profile, "jwt")
+    raw.clone()
+}
+
+priv fn select_verify_key(config: JwtConfig, kid_opt: Option<str>) -> JwtKey fails { vein.core.Error } {
+    if config.verify_keys.len() == 0u64 {
+        fail vein.core.unauthenticated("invalid token", "Bearer error=\"invalid_token\"")
+    }
+    match kid_opt {
+        .Some(kid) => {
+            for i in 0..config.verify_keys.len() {
+                if config.verify_keys[i].kid == kid {
+                    return config.verify_keys[i].clone()
+                }
+            }
+            fail vein.core.unauthenticated("unknown token key id", "Bearer error=\"invalid_token\"")
+        },
+        .None => {
+            if config.verify_keys.len() == 1u64 {
+                config.verify_keys[0].clone()
+            } else {
+                fail vein.core.unauthenticated("missing token key id", "Bearer error=\"invalid_token\"")
+            }
+        },
+    }
+}
+
+priv fn parse_scope_str(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = raw.split(" ")
+    for i in 0..parts.len() {
+        let tok = parts[i].trim()
+        if !tok.is_empty() && !out.contains(tok) {
+            out.push(tok)
+        }
+    }
+    out
+}
+
+priv fn extract_scopes_from_json(payload_json: str) -> Vec<str> {
+    let cur = std.json.Cursor.new(std.bytes.of_str(payload_json).view_of())
+    match try cur.field("scope") {
+        .Ok(sv) => {
+            match try sv.as_str() {
+                .Ok(s) => return parse_scope_str(s),
+                .Err(_) => (),
+            }
+        },
+        .Err(_) => (),
+    }
+    let out: Vec<str> = []
+    match try cur.field("scp") {
+        .Ok(av) => {
+            let arr = av
+            loop {
+                match try arr.next_elem() {
+                    .Ok(.Some(elem)) => {
+                        match try elem.as_str() {
+                            .Ok(s) => {
+                                let t = s.trim()
+                                if !t.is_empty() && !out.contains(t) {
+                                    out.push(t)
+                                }
+                            },
+                            .Err(_) => (),
+                        }
+                    },
+                    _ => break,
+                }
+            }
+        },
+        .Err(_) => (),
+    }
+    out
+}
+
+priv fn extract_tenant_from_json(payload_json: str, tenant_claim: str) -> Option<str> {
+    if tenant_claim.trim().is_empty() {
+        return .None
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(payload_json).view_of())
+    match try cur.field(tenant_claim) {
+        .Ok(tv) => {
+            match try tv.as_str() {
+                .Ok(s) => {
+                    let t = s.trim()
+                    if t.is_empty() { .None } else { .Some(t) }
+                },
+                .Err(_) => .None,
+            }
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn format_scopes_space(scopes: [str]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..scopes.len() {
+        if i > 0u64 {
+            out.push_byte(' ')
+        }
+        out.push_str(scopes[i])
+    }
+    out.to_str() ?? ""
+}
+
+/// Signs a short-lived compact JWT using `config.signing_key`.
+pub fn sign_jwt(config: JwtConfig, claims: JwtClaims) -> str needs { std.sys.Clock } fails { vein.core.Error } {
+    let sk_cfg = match config.signing_key {
+        .Some(k) => k,
+        .None => fail vein.core.internal("jwt_signing_key_missing"),
+    }
+    if claims.sub.trim().is_empty() {
+        fail vein.core.invalid_input("invalid_jwt_claims", "sub claim must not be empty")
+    }
+    let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let sk = build_signing_key(sk_cfg)?
+    defer sk.wipe()
+
+    let hdr = jwt.Header {
+        alg: sk_cfg.alg,
+        typ: match config.expected_typ {
+            .Some(t) => .Some(t.clone()),
+            .None => .Some("JWT"),
+        },
+        cty: .None,
+        kid: if sk_cfg.kid.is_empty() { .None } else { .Some(sk_cfg.kid.clone()) },
+    }
+    let wire = JwtWirePayload {
+        iss: config.issuer.clone(),
+        aud: config.audience.clone(),
+        sub: claims.sub.clone(),
+        exp: claims.exp,
+        nbf: claims.nbf,
+        iat: match claims.iat { .Some(v) => .Some(v), .None => .Some(now_secs) },
+        jti: claims.jti.clone(),
+        scope: format_scopes_space(claims.scopes.view_of()),
+        tenant_id: claims.tenant_id.clone(),
+    }
+    try { jwt.sign_typed(hdr, wire, sk)? } catch {
+        _ => fail vein.core.internal("jwt_sign_failed"),
+    }
+}
+
+priv enum VerifyJwtFailure {
+    Expired
+    Invalid(str)
+}
+
+priv fn verify_jwt_inner(config: JwtConfig, token: str) -> Result<JwtClaims, VerifyJwtFailure> needs { std.sys.Clock } {
+    if token.is_empty() || token.len() > config.max_token_bytes {
+        return .Err(.Invalid("invalid token length"))
+    }
+    let limits = jwt.Limits {
+        max_token_bytes: config.max_token_bytes,
+        max_header_bytes: 4_096u64,
+        max_payload_bytes: config.max_token_bytes,
+        max_header_fields: 64u64,
+        max_payload_fields: 256u64,
+        max_audience_entries: 64u64,
+    }
+    let unverified = match try jwt.peek_header_with(token, limits) {
+        .Ok(h) => h,
+        .Err(_) => return .Err(.Invalid("invalid token header")),
+    }
+    let key_cfg = match try select_verify_key(config, unverified.kid) {
+        .Ok(k) => k,
+        .Err(_) => return .Err(.Invalid("unknown token key")),
+    }
+    let vk = match try build_verifying_key(key_cfg) {
+        .Ok(k) => k,
+        .Err(_) => return .Err(.Invalid("invalid verifying key")),
+    }
+    defer vk.wipe()
+
+    let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let val = jwt.Validation.new(key_cfg.alg, now_secs)
+    val.leeway = config.clock_skew_secs
+    val.require_exp = true
+    val.require_sub = true
+    val.require_iss = true
+    val.require_aud = true
+    val.issuer = .Some(config.issuer.clone())
+    val.audience = .Some(config.audience.clone())
+    val.required_typ = config.expected_typ.clone()
+    val.limits = limits
+
+    let verified = match try jwt.verify(token, vk, val) {
+        .Ok(tok) => tok,
+        .Err(jwt.Error.Expired { .. }) => return .Err(.Expired),
+        .Err(_) => return .Err(.Invalid("invalid token")),
+    }
+    let sub = match verified.claims.sub {
+        .Some(s) if !s.trim().is_empty() => s.trim(),
+        _ => return .Err(.Invalid("missing subject claim")),
+    }
+    let exp = match verified.claims.exp {
+        .Some(e) => e,
+        .None => return .Err(.Invalid("missing exp claim")),
+    }
+    let scopes = extract_scopes_from_json(verified.payload_json)
+    let tenant_id = extract_tenant_from_json(verified.payload_json, config.tenant_claim)
+    .Ok(JwtClaims {
+        sub,
+        scopes,
+        tenant_id,
+        exp,
+        nbf: verified.claims.nbf,
+        iat: verified.claims.iat,
+        jti: verified.claims.jti,
+    })
+}
+
+/// Pure JWT verifier usable inline on `on_ws_upgrade` for `.Worker`-minted WebSocket tickets.
+/// Browser clients should pass tickets via `Sec-WebSocket-Protocol` (or a single-use query param
+/// with mandatory reverse-proxy and access-log query-string scrubbing).
+pub fn verify_jwt(config: JwtConfig, token: str) -> JwtClaims needs { std.sys.Clock } fails { vein.core.Error } {
+    match verify_jwt_inner(config, token) {
+        .Ok(c) => c,
+        .Err(.Expired) => fail vein.core.unauthenticated("token expired", "Bearer error=\"invalid_token\""),
+        .Err(.Invalid(msg)) => fail vein.core.unauthenticated(msg, "Bearer error=\"invalid_token\""),
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
+    if s.len() < prefix_lower.len() {
+        return false
+    }
+    for i in 0..prefix_lower.len() {
+        if ascii_lower_byte(s.byte(i)) != prefix_lower.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn extract_bearer_token(header_val: str) -> Option<str> {
+    let trimmed = header_val.trim()
+    if !has_ascii_prefix_ci(trimmed, "bearer ") {
+        return .None
+    }
+    let tok = trimmed[7u64..trimmed.len()].trim()
+    if tok.is_empty() {
+        .None
+    } else {
+        .Some(tok)
+    }
+}
+
+/// Wrapping `vein.http.Authenticator` layer verifying `Authorization: Bearer <jwt>`.
+/// - Skips immediately via `hint.allows` when the route disallows this scheme.
+/// - Delegates inward when `Authorization` is absent.
+/// - Fails closed immediately on non-Bearer schemes (e.g., `Basic`), malformed, invalid, or
+///   expired Bearer tokens (never falls through to cookies or downgrade schemes).
+pub layer JwtAuth(config: JwtConfig): vein.http.Authenticator needs { vein.http.Authenticator, std.sys.Clock } {
+    fn authenticate(req: http.Request, hint: vein.http.AuthHint) -> vein.http.AuthOutcome {
+        if !hint.allows(config.scheme_name) {
+            return vein.http.Authenticator.authenticate(req, hint)
+        }
+        let raw_auth = match req.header("authorization") {
+            .Some(v) => v,
+            .None => return vein.http.Authenticator.authenticate(req, hint),
+        }
+        let token = match extract_bearer_token(raw_auth) {
+            .Some(t) => t,
+            .None => return .Rejected {
+                error: vein.core.unauthenticated("invalid authorization header", "Bearer error=\"invalid_token\""),
+                reason: .InvalidCredentials,
+                scheme_name: config.scheme_name.clone(),
+            },
+        }
+        match verify_jwt_inner(config, token) {
+            .Ok(claims) => .Authenticated(vein.core.Principal {
+                subject: claims.sub,
+                scopes: claims.scopes,
+                scheme: config.scheme_name.clone(),
+                tenant_id: claims.tenant_id,
+            }),
+            .Err(.Expired) => .Rejected {
+                error: vein.core.unauthenticated("token expired", "Bearer error=\"invalid_token\""),
+                reason: .Expired,
+                scheme_name: config.scheme_name.clone(),
+            },
+            .Err(.Invalid(_)) => .Rejected {
+                error: vein.core.unauthenticated("invalid token", "Bearer error=\"invalid_token\""),
+                reason: .InvalidCredentials,
+                scheme_name: config.scheme_name.clone(),
+            },
+        }
+    }
+}

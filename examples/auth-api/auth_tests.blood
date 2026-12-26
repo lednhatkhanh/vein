@@ -1,0 +1,149 @@
+namespace auth_api
+
+priv fn release_qc(move qc: vein.http.QueryCache) {
+    qc.close()
+    qc.release()
+}
+
+priv fn extract_cookie_pair(set_cookie: str) -> str {
+    match try set_cookie.find(";") {
+        .Ok(semi) => set_cookie[0u64..semi].clone(),
+        .Err(_) => set_cookie.clone(),
+    }
+}
+
+test "auth-api end-to-end: register, login (cookie + JWT), CSRF 403, logout, fail-closed Bearer, and QUERY cache scope" {
+    let reg = auth_registry()
+    reg.validate()?
+    let routes = auth_routes()
+    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), ["cookie"])?
+
+    let oa = vein.core.openapi_json(reg)
+    assert oa.contains("\"securitySchemes\"")
+    assert oa.contains("\"name\": \"__Host-sid\"")
+    assert oa.contains("\"bearerFormat\": \"JWT\"")
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "va")?
+        defer { let _ = try std.r#test.TempDir.close(move tmp) }
+        let db_path = tmp.join("auth.db")?
+        init_db(db_path)?
+
+        let db_lock = std.sync.Shared.new_mutex<bool>(false)
+        defer std.sync.Shared.release_mutex(move db_lock)
+        let qc = vein.http.QueryCache.new(std.crypto.SipKey.from_bytes([5u8; 16]), 64u64, 60_000_000_000u64)?
+        defer release_qc(move qc)
+
+        let jwt_secret = config.Value.from_config<vein.config.NonEmptySecret>("0123456789abcdef0123456789abcdef", "JWT_SIGNING_KEY", .Default { key: "JWT_SIGNING_KEY" })?
+        let key_def = vein.auth.JwtKey { kid: "k1", alg: .HS256, secret: jwt_secret }
+        let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+        defer h.close()
+
+        provide { std.sys.Clock.Test, std.sys.Random.Live, vein.test.Harness.Runtime(h) } {
+            std.sys.Clock.Test.reset()
+            std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+            let jwt_cfg = vein.auth.JwtConfig.init(vein.auth.JwtConfig {
+                issuer: "auth-api",
+                audience: "auth-api",
+                signing_key: .Some(key_def.clone()),
+                verify_keys: [key_def],
+            }, .Test)?
+            let session_cfg = vein.auth.SessionConfig.init(vein.auth.SessionConfig {
+                cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Test },
+                csrf: vein.http.CsrfPolicy {},
+            }, .Test)?
+            let hasher = vein.auth.PasswordHasher.new(vein.auth.PasswordHasherConfig.for_tests(), .Test, 4u64)?
+            defer hasher.release()
+            let dummy_phc = vein.auth.hash_password(hasher, "dummy-pw")?
+
+            provide {
+                UserStore.Sqlite(db_path, db_lock),
+                SessionStoreSqlite(db_path, db_lock),
+                vein.http.Authenticator.None,
+                vein.auth.SessionAuth(session_cfg),
+                vein.auth.JwtAuth(jwt_cfg),
+                AuthApiDispatcher(qc, hasher, dummy_phc, jwt_cfg, session_cfg),
+                vein.http.AuthLayer(policy),
+            } {
+                vein.test.with_app(h) { app =>
+                    // 1. Public healthz succeeds.
+                    vein.test.expect_status(app.get("/healthz"), 200u16)?
+
+                    // 2. Register user with tenant.
+                    let reg_res = app.post_json("/register", "{\"email\":\"a@example.com\",\"password\":\"correct horse battery staple\",\"tenant_id\":\"acme\"}")
+                    vein.test.expect_status(reg_res, 201u16)?
+
+                    // 3. Unknown email login fails 401 (dummy-hash path).
+                    let bad_user = app.post_json("/login", "{\"email\":\"ghost@example.com\",\"password\":\"wrong\"}")
+                    vein.test.expect_problem(bad_user, 401u16, "unauthenticated")?
+
+                    // 4. Cross-site login rejected 403 (login CSRF guard).
+                    let csrf_login = app.call(
+                        http.TestReq.post("/login")
+                            .header("Content-Type", "application/json")
+                            .header("Sec-Fetch-Site", "cross-site")
+                            .body_json("{\"email\":\"a@example.com\",\"password\":\"correct horse battery staple\"}")
+                    )
+                    vein.test.expect_problem(csrf_login, 403u16, "forbidden")?
+
+                    // 5. Valid login returns JWT + Set-Cookie.
+                    let login_res = app.post_json("/login", "{\"email\":\"a@example.com\",\"password\":\"correct horse battery staple\"}")
+                    let login_out = vein.test.expect_json<LoginOutput>(login_res, 200u16)?
+                    let set_cookie = match login_res.header("set-cookie") {
+                        .Some(sc) => sc.to_owned(),
+                        .None => {
+                            assert false
+                            ""
+                        },
+                    }
+                    let cookie_pair = extract_cookie_pair(set_cookie)
+
+                    // 6. GET /me with cookie returns principal + non-secret session_ref.
+                    let me_cookie = app.call(http.TestReq.get("/me").header("Cookie", cookie_pair))
+                    let me_out = vein.test.expect_json<MeOutput>(me_cookie, 200u16)?
+                    assert me_out.scheme == "cookie"
+                    assert me_out.tenant_id == .Some("acme")
+                    assert me_out.session_ref == .Some(login_out.session_ref)
+
+                    // 7. Malformed Bearer + valid cookie fails closed (401, never falls through).
+                    let fail_closed = app.call(
+                        http.TestReq.get("/me")
+                            .header("Authorization", "Bearer malformed.jwt.here")
+                            .header("Cookie", cookie_pair)
+                    )
+                    vein.test.expect_problem(fail_closed, 401u16, "unauthenticated")?
+
+                    // 8. Bearer QUERY /items/search returns 200 + Cache-Control: private + length-prefixed scope_key.
+                    let q_res = app.call(
+                        vein.test.query("/items/search")
+                            .header("Authorization", "Bearer ${login_out.access_token}")
+                            .header("Content-Type", "application/json")
+                            .body_json("{\"q\":\"hello\"}")
+                    )
+                    let q_out = vein.test.expect_json<SearchItemsOutput>(q_res, 200u16)?
+                    vein.test.expect_private_cache(q_res)?
+                    assert q_out.scope_key.starts_with("t4:acme;s")
+
+                    // 9. Cross-site forged POST /logout returns 403; same-origin revokes session.
+                    let csrf_logout = app.call(
+                        http.TestReq.post("/logout")
+                            .header("Cookie", cookie_pair)
+                            .header("Sec-Fetch-Site", "cross-site")
+                    )
+                    vein.test.expect_problem(csrf_logout, 403u16, "forbidden")?
+
+                    let ok_logout = app.call(
+                        http.TestReq.post("/logout")
+                            .header("Cookie", cookie_pair)
+                            .header("Sec-Fetch-Site", "same-origin")
+                    )
+                    vein.test.expect_status(ok_logout, 200u16)?
+
+                    // 10. Post-logout GET /me returns 401.
+                    let after_logout = app.call(http.TestReq.get("/me").header("Cookie", cookie_pair))
+                    vein.test.expect_problem(after_logout, 401u16, "unauthenticated")?
+                }?
+            }
+        }
+    }
+}

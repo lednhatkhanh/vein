@@ -1,0 +1,102 @@
+namespace auth_api
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+            name: "auth-api",
+            registry: .Some(auth_registry()),
+        }) {
+            .Run(s) => s,
+            .Exit(code) => return code,
+        }
+        defer svc.release()
+
+        let db_path = std.sys.Env.var("AUTH_DB_PATH") ?? "./auth-api.sqlite"
+        let raw_jwt_key = match std.sys.Env.var("JWT_SIGNING_KEY") {
+            .Some(v) if !v.trim().is_empty() => v,
+            _ => {
+                std.sys.Stdio.eprintln("auth-api: JWT_SIGNING_KEY is required")
+                return 2u8
+            },
+        }
+        let jwt_secret = match try config.Value.from_config<vein.config.NonEmptySecret>(raw_jwt_key, "JWT_SIGNING_KEY", .Env { name: "JWT_SIGNING_KEY" }) {
+            .Ok(s) => s,
+            .Err(_) => return 2u8,
+        }
+
+        if (try init_db(db_path)).is_err() {
+            return 1u8
+        }
+        let db_lock = std.sync.Shared.new_mutex<bool>(false)
+        defer std.sync.Shared.release_mutex(move db_lock)
+        let sip_key = match try std.crypto.SipKey.random() {
+            .Ok(k) => k,
+            .Err(_) => return 1u8,
+        }
+        let qc = match try vein.http.QueryCache.new(sip_key, 256u64, 30_000_000_000u64) {
+            .Ok(c) => c,
+            .Err(_) => return 1u8,
+        }
+        defer { qc.close(); qc.release() }
+
+        let key_def = vein.auth.JwtKey { kid: "primary", alg: .HS256, secret: jwt_secret }
+        let csrf = vein.http.CsrfPolicy.from_cors_origins(svc.config.options.cors_origins.view_of())
+        let cookie_pol = vein.http.CookiePolicy { base_name: "sid", profile: svc.profile }
+
+        provide { vein.http.ServiceRuntime.Runtime(svc) } {
+            let jwt_cfg = match try vein.auth.JwtConfig.init(vein.auth.JwtConfig {
+                issuer: "auth-api",
+                audience: "auth-api",
+                signing_key: .Some(key_def.clone()),
+                verify_keys: [key_def],
+            }, svc.profile) {
+                .Ok(c) => c,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("auth-api: invalid JWT config: ${e.message()}")
+                    return 2u8
+                },
+            }
+            let session_cfg = match try vein.auth.SessionConfig.init(vein.auth.SessionConfig {
+                cookie: cookie_pol,
+                csrf,
+            }, svc.profile) {
+                .Ok(c) => c,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("auth-api: invalid session config: ${e.message()}")
+                    return 2u8
+                },
+            }
+            let hasher = match try vein.auth.PasswordHasher.new(vein.auth.PasswordHasherConfig {}, svc.profile, svc.config.workers) {
+                .Ok(h) => h,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("auth-api: invalid hasher config: ${e.message()}")
+                    return 2u8
+                },
+            }
+            defer hasher.release()
+            let dummy_phc = match try vein.auth.hash_password(hasher, "dummy-constant-timing-sentinel") {
+                .Ok(p) => p,
+                .Err(_) => return 1u8,
+            }
+            let policy = match try vein.http.AuthPolicy.from_registry(auth_registry(), auth_routes().view_of(), ["cookie"]) {
+                .Ok(p) => p,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("auth-api: invalid auth policy: ${e.message()}")
+                    return 2u8
+                },
+            }
+            provide {
+                http.SseHub.None,
+                UserStore.Sqlite(db_path, db_lock),
+                SessionStoreSqlite(db_path, db_lock),
+                vein.http.Authenticator.None,
+                vein.auth.SessionAuth(session_cfg),
+                vein.auth.JwtAuth(jwt_cfg),
+                AuthApiDispatcher(qc, hasher, dummy_phc, jwt_cfg, session_cfg),
+                vein.http.AuthLayer(policy),
+            } {
+                svc.serve()
+            }
+        }
+    }
+}

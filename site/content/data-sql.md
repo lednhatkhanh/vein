@@ -127,8 +127,10 @@ provide {
     vein.http.ServiceRuntime.Runtime(svc),
     http.SseHub.None,
     TaskStore.Sqlite(db_path, db_lock),
-    TasksDispatcher(qc),
+    vein.http.Authenticator.None,
     vein.http.ProxyAuth(auth_cfg),
+    TasksDispatcher(qc),
+    vein.http.AuthLayer(policy),
 } {
     svc.serve()
 }

@@ -1,0 +1,509 @@
+{
+  "service_name": "auth-api",
+  "version": "0.1.0",
+  "types": [
+    {
+      "name": "HealthOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "status",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "CredentialsInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "email",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "password",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "tenant_id",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": false
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UserOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "id",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "email",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "tenant_id",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": false
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "LoginOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "access_token",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "session_ref",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "subject",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "LogoutOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "logged_out",
+              "kind": {
+                "Scalar": {
+                  "kind": "Bool",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "MeOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "subject",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "scheme",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "tenant_id",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": false
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "session_ref",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": false
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "SearchItemsInput",
+      "doc": "",
+      "kind": {
+        "InputObject": {
+          "fields": [
+            {
+              "name": "q",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "SearchItemsOutput",
+      "doc": "",
+      "kind": {
+        "OutputObject": {
+          "fields": [
+            {
+              "name": "scope_key",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            },
+            {
+              "name": "query",
+              "kind": {
+                "Scalar": {
+                  "kind": "Str",
+                  "non_null": true
+                }
+              },
+              "doc": "",
+              "deprecated": null
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ops": [
+    {
+      "name": "health",
+      "kind": "Query",
+      "doc": "Liveness probe",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/healthz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      },
+      "security": "Public"
+    },
+    {
+      "name": "ready",
+      "kind": "Query",
+      "doc": "Readiness probe wired to ServerLifecycle",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "HealthOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/readyz",
+        "lane": "Inline",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": true,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      },
+      "security": "Public"
+    },
+    {
+      "name": "register",
+      "kind": "Mutation",
+      "doc": "Register a new user account",
+      "deprecated": null,
+      "input_type": "CredentialsInput",
+      "output_type": "UserOutput",
+      "idempotent": false,
+      "http": {
+        "method": "POST",
+        "path": "/register",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 201,
+        "deprecation_at": null
+      },
+      "security": "Public"
+    },
+    {
+      "name": "login",
+      "kind": "Mutation",
+      "doc": "Authenticate with email/password; sets opaque session cookie and returns short-lived JWT",
+      "deprecated": null,
+      "input_type": "CredentialsInput",
+      "output_type": "LoginOutput",
+      "idempotent": false,
+      "http": {
+        "method": "POST",
+        "path": "/login",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      },
+      "security": "Public"
+    },
+    {
+      "name": "logout",
+      "kind": "Mutation",
+      "doc": "Revoke active cookie session and clear session cookie (CSRF-protected bodyless POST)",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "LogoutOutput",
+      "idempotent": false,
+      "http": {
+        "method": "POST",
+        "path": "/logout",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "cookie",
+              "scopes": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "me",
+      "kind": "Query",
+      "doc": "Return the authenticated principal",
+      "deprecated": null,
+      "input_type": null,
+      "output_type": "MeOutput",
+      "idempotent": true,
+      "http": {
+        "method": "GET",
+        "path": "/me",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": false,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      },
+      "security": "Inherit"
+    },
+    {
+      "name": "search_items",
+      "kind": "Query",
+      "doc": "Tenant-scoped RFC 10008 QUERY endpoint backed by QueryCache",
+      "deprecated": null,
+      "input_type": "SearchItemsInput",
+      "output_type": "SearchItemsOutput",
+      "idempotent": true,
+      "http": {
+        "method": "QUERY",
+        "path": "/items/search",
+        "lane": "Worker",
+        "max_body": 1048576,
+        "accepted_media_types": [
+          "application/json"
+        ],
+        "query_params": [],
+        "is_probe": false,
+        "compat_post_fallback": true,
+        "sunset": "",
+        "success_status": 200,
+        "deprecation_at": null
+      },
+      "security": {
+        "Require": {
+          "alternatives": [
+            {
+              "scheme": "bearer",
+              "scopes": [
+                "items:read"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "security_schemes": [
+    {
+      "name": "bearer",
+      "kind": {
+        "HttpBearer": {
+          "bearer_format": "JWT"
+        }
+      },
+      "description": "Short-lived JWT issued by POST /login"
+    },
+    {
+      "name": "cookie",
+      "kind": {
+        "ApiKeyCookie": {
+          "cookie_name": "sid"
+        }
+      },
+      "description": "Opaque SHA-256-hashed session cookie (`__Host-sid` in Production)"
+    }
+  ],
+  "default_security": [
+    {
+      "scheme": "bearer",
+      "scopes": []
+    },
+    {
+      "scheme": "cookie",
+      "scopes": []
+    }
+  ]
+}

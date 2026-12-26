@@ -19,6 +19,8 @@ pub struct Principal {
     pub scopes: Vec<str> = []
     pub scheme: str = ""
     pub tenant_id: Option<str> = .None
+    /// Non-secret server-side session handle/row ID (never the raw cookie secret token).
+    pub session_ref: Option<str> = .None
 }
 
 /// Returns an injective length-prefixed cache scope key for `QueryCache.get_or_compute`.

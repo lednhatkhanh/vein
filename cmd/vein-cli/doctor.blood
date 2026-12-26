@@ -13,41 +13,93 @@ priv fn strip_comments(content: str) -> str {
     out.to_str() ?? ""
 }
 
-priv fn scan_manifest_deps(path: str, content: str, severity: str, mut diags: Vec<Diagnostic>) {
+priv fn rel_to_root(root: str, path: str) -> str {
+    let nr = std.path.normalize(root)
+    let np = std.path.normalize(path)
+    if nr == "." || nr.is_empty() {
+        return np
+    }
+    let pref = if nr.ends_with("/") { nr } else { "$nr/" }
+    if np.starts_with(pref) {
+        np[pref.len()..np.len()].clone()
+    } else {
+        np
+    }
+}
+
+priv fn is_vein_auth_package_path(path: str) -> bool {
+    let norm = std.path.normalize(path)
+    norm.starts_with("pkg/vein/auth/") || norm == "pkg/vein/auth"
+}
+
+priv fn is_vein_auth_manifest(path: str, content: str) -> bool {
+    let norm = std.path.normalize(path)
+    if norm != "pkg/vein/auth/package.blood" {
+        return false
+    }
+    let cleaned = strip_comments(content).replace("\n", " ")
+    cleaned.contains("name: \"vein.auth\"") || cleaned.contains("name:\"vein.auth\"")
+}
+
+priv fn scan_manifest_deps(rel_path: str, content: str, allow_jwt: bool, severity: str, diag_path: str, mut diags: Vec<Diagnostic>) {
     let cleaned = strip_comments(content)
     let banned: [str] = ["\"tls\"", "\"tls.io\"", "\"http.tls\"", "\"jwt\"", "\"bls\"", "\"kzg\"", "\"merkle\"", "\"secp256k1\""]
     // Normalize whitespace across multi-line Dep/Grant declarations.
     let normalized = cleaned.replace("\n", " ")
     for j in 0..banned.len() {
         let b = banned[j]
-        if normalized.contains("name: $b") || normalized.contains("name:$b") || (path.ends_with("workspace.blood") && normalized.contains(b)) {
+        if allow_jwt && b == "\"jwt\"" {
+            continue
+        }
+        if normalized.contains("name: $b") || normalized.contains("name:$b") || (rel_path.ends_with("workspace.blood") && normalized.contains(b)) {
             diags.push(Diagnostic {
                 severity: severity.clone(),
                 code: "unaudited_dep",
                 message: "unaudited crypto/TLS package $b; terminate TLS externally",
-                path: path.clone(),
+                path: diag_path.clone(),
             })
         }
+    }
+    // Emit structured advisory warning (exit 0 even under --strict) when depending on opt-in vein.auth.
+    if rel_path.ends_with("package.blood") && (normalized.contains("name: \"vein.auth\"") || normalized.contains("name:\"vein.auth\"")) && !is_vein_auth_manifest(rel_path, content) {
+        diags.push(Diagnostic {
+            severity: "warning",
+            code: "pre_audit_vein_auth",
+            message: "depends on opt-in pre-audit pkg/vein/auth (ADR-023); terminate TLS/edge JWT externally for production",
+            path: diag_path.clone(),
+        })
     }
 }
 
 /// Surgically checks a single `.blood` source or manifest for unaudited crypto/TLS,
-/// BLAKE3 (`std.hash`), `run_tls*`, and raw prints/`dbg()` inside `pkg/` library files.
+/// BLAKE3 (`std.hash`), `run_tls*`, `PasswordHasherConfig.for_tests(` in non-test code,
+/// and raw prints/`dbg()` inside `pkg/` library files.
 /// Explicitly EXCLUDES `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, and `std.crypto.Wipe`.
-pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diagnostic> {
+/// Only Vein's own root-relative `pkg/vein/auth/` package (manifest name `"vein.auth"`) is
+/// exempted for raw `std.crypto.*` and `"jwt"` (never `tls`/`bls`/`kzg`/`merkle`/`secp256k1`/`blake3`).
+pub fn scan_unaudited_crypto(
+    path: str,
+    content: str,
+    severity: str,
+    allow_vein_auth_src: bool = true,
+    root: str = ".",
+) -> Vec<Diagnostic> {
     let diags: Vec<Diagnostic> = []
-    if path.ends_with("package.blood") || path.ends_with("workspace.blood") {
-        scan_manifest_deps(path, content, severity, mut diags)
+    let norm = rel_to_root(root, path)
+    if norm.ends_with("package.blood") || norm.ends_with("workspace.blood") {
+        let allow_jwt = allow_vein_auth_src && is_vein_auth_manifest(norm, content)
+        scan_manifest_deps(norm, content, allow_jwt, severity, path, mut diags)
         return diags
     }
 
-    let is_pkg_lib = path.contains("pkg/") && !path.ends_with("_tests.blood") && !path.ends_with("pkg/vein/log/sink.blood")
+    let is_vein_auth_src = allow_vein_auth_src && is_vein_auth_package_path(norm)
+    let is_pkg_lib = norm.contains("pkg/") && !norm.ends_with("_tests.blood") && !norm.ends_with("pkg/vein/log/sink.blood")
     let lines = content.lines()
     for i in 0..lines.len() {
         let line = lines[i].trim()
         if line.starts_with("//") { continue }
 
-        if line.contains("std.crypto.") {
+        if line.contains("std.crypto.") && !is_vein_auth_src {
             // Surgical exclusion: HashDoS SipKey and zeroization Secret/SecretBytes/Wipe are safe.
             let is_safe = line.contains("std.crypto.SipKey")
                 || line.contains("std.crypto.Secret")
@@ -78,8 +130,18 @@ pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diag
                 path: path.clone(),
             })
         }
+        if line.contains("PasswordHasherConfig.for_tests(")
+            && !norm.ends_with("_tests.blood")
+            && !(allow_vein_auth_src && norm == "pkg/vein/auth/password.blood") {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "test_argon2_in_prod",
+                message: "PasswordHasherConfig.for_tests() used outside *_tests.blood on line ${i + 1u64}",
+                path: path.clone(),
+            })
+        }
         if is_pkg_lib {
-            let allow_stdout_export = path.ends_with("pkg/vein/http/runtime.blood")
+            let allow_stdout_export = norm.ends_with("pkg/vein/http/runtime.blood")
             if line.contains("dbg(") || line.contains("std.os.print(") || (!allow_stdout_export && line.contains("Stdio.write_out(")) {
                 diags.push(Diagnostic {
                     severity: severity.clone(),
@@ -89,7 +151,7 @@ pub fn scan_unaudited_crypto(path: str, content: str, severity: str) -> Vec<Diag
                 })
             }
         }
-        let is_test_file = path.ends_with("_tests.blood") || path.contains("pkg/vein/test/")
+        let is_test_file = norm.ends_with("_tests.blood") || norm.contains("pkg/vein/test/")
         if !is_test_file && (line.contains("Tracer.seeded(") || line.contains("IdGenerator.seeded(")) {
             diags.push(Diagnostic {
                 severity: severity.clone(),
@@ -113,12 +175,20 @@ priv fn secret_field_severity(name: str, strict_severity: str) -> Option<str> {
         || lower.contains("api_key")
         || lower.contains("apikey")
         || lower.contains("private_key")
+        || lower.contains("signing_key")
+        || lower.contains("hmac_key")
+        || lower.contains("cookie_key")
+        || lower.contains("session_key")
+        || lower.contains("pepper")
+        || lower.contains("csrf_token")
+        || lower.contains("session_token")
         || lower.contains("auth_key")
         || lower.contains("access_token")
         || lower.contains("refresh_token")
         || lower.contains("id_token")
         || lower.contains("auth_token")
         || lower.contains("bearer_token")
+        || lower == "jwt"
     {
         return .Some(strict_severity.clone())
     }
@@ -303,6 +373,11 @@ priv fn cmd_doctor_parsed(root: str, strict: bool, as_json: bool) -> u8 needs { 
 
     let files: Vec<str> = []
     collect_files(root, mut files)
+    let auth_manifest_path = std.path.join(root, "pkg/vein/auth/package.blood")
+    let has_vein_auth_manifest = match read_text_opt(auth_manifest_path) {
+        .Some(txt) => is_vein_auth_manifest("pkg/vein/auth/package.blood", txt),
+        .None => false,
+    }
     for i in 0..files.len() {
         let path = files[i]
         if path.ends_with("package.blood") {
@@ -316,7 +391,7 @@ priv fn cmd_doctor_parsed(root: str, strict: bool, as_json: bool) -> u8 needs { 
                             path: path.clone(),
                         })
                     }
-                    let found = scan_unaudited_crypto(path, txt, sev)
+                    let found = scan_unaudited_crypto(path, txt, sev, has_vein_auth_manifest, root)
                     for j in 0..found.len() {
                         diags.push(found[j].clone())
                     }
@@ -325,12 +400,12 @@ priv fn cmd_doctor_parsed(root: str, strict: bool, as_json: bool) -> u8 needs { 
             }
         } else if path.ends_with("workspace.blood") {
             // Note: workspace.blood grants intentionally mention http transitive tls/tls.io;
-            // only warn on direct unaudited deps in package.blood.
+            // only warn on direct unaudited deps in package.blood. (pkg/jwt requires zero grants.)
             let _ = path
         } else if path.ends_with(".blood") && !is_doctor_self_file(path) {
             match read_text_opt(path) {
                 .Some(txt) => {
-                    let found = scan_unaudited_crypto(path, txt, sev)
+                    let found = scan_unaudited_crypto(path, txt, sev, has_vein_auth_manifest, root)
                     for j in 0..found.len() {
                         diags.push(found[j].clone())
                     }

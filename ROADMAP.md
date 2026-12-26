@@ -2,7 +2,7 @@
 
 > **Strategic Roadmap & Milestone Index:** Authoritative high-level roadmap and completed `v0.1.0` archive. **Post-`v0.1.0` live task tracking lives in [GitHub Issues](https://github.com/lednhatkhanh/vein/issues) and [Milestones](https://github.com/lednhatkhanh/vein/milestones)** (see [.agents/workflow.md](./.agents/workflow.md)). Do not create shadow `TODO.md` files.
 >
-> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-022`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
+> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-023`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
 
 ## Current Status
 
@@ -11,7 +11,7 @@
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
 | **Latest Release** | **`v0.1.0`** — published ([GitHub Release](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
 | **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `Backlog — Future Tracks`) |
-| **Next Milestone** | **`v0.1.1 — Docs Polish & Post-Launch`** ([`#1`](https://github.com/lednhatkhanh/vein/issues/1)), then **`v0.2.0 — Peer Protocols`** ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)) |
+| **Next Milestone** | **`v0.1.1 — Docs Polish & Post-Launch`** ([`#1`](https://github.com/lednhatkhanh/vein/issues/1), auth [`#17`](https://github.com/lednhatkhanh/vein/issues/17)–[`#19`](https://github.com/lednhatkhanh/vein/issues/19)), then **`v0.2.0 — Peer Protocols`** ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — enforced in GitHub Actions CI on every PR to `main` |
 
 **Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
@@ -207,6 +207,7 @@ Uses pure-Blood **`site/`** (`vein-docs`) built on `md`/`html`/`syntax`/`mermaid
 - [x] **`P3-15` — Full documentation content, benchmarks page, dual-theme Stitch design, README redesign, GitHub Pages & machine-readable bundle (`/llms.txt`, `/llms-full.txt`)**
   - Dual-theme Obsidian Ink & Archival Paper docs + `/benchmarks` site (17 Markdown docs, 18 exported HTML pages, 6 SVG logos, 10 dithered PNG illustrations, `⌘K` search, `--base-path`, `404.html`, `.nojekyll`, TOC anchors), `/llms.txt`, `/llms-full.txt`, raw `.md` mirrors, redesigned `README.md`, and `.github/workflows/pages.yml` deployed to GitHub Pages.
 - **`P3-16`** — Static-first docs polish (`pkg/syntax` highlighting, `pkg/mermaid` SVGs, unified client subsequence search, static `curl` recipes & mobile polish) -> tracked in **GitHub Issue [`#1`](https://github.com/lednhatkhanh/vein/issues/1)** (`v0.1.1 — Docs Polish & Post-Launch`).
+- **`v0.1.1` Auth (`ADR-023`)** — Blood `v0.0.23` auth/crypto spike (`#17`), crypto-free core seams (`AuthLayer`, `Authenticator`, OpenAPI `3.2.0` security, `cors_allow_credentials`, `#18`), and cookies/CSRF + quarantined opt-in `pkg/vein/auth/` + `examples/auth-api` (`#19`).
 
 **`v0.1.0` Release Status:** Tagged and published at [`v0.1.0`](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0).
 

@@ -1,0 +1,227 @@
+namespace vein.auth
+
+/// Persistent representation of an opaque server-side session.
+/// Only `token_hash_hex` (SHA-256 of the raw cookie secret) crosses `SessionStore`.
+/// `session_ref` is a separate non-secret handle safe to place on `Principal.session_ref` and logs.
+@derive(Eq, Show)
+pub struct StoredSession {
+    pub session_ref: str
+    pub token_hash_hex: str
+    pub subject: str
+    pub scopes: Vec<str> = []
+    pub tenant_id: Option<str> = .None
+    pub created_at_unix: i64
+    pub last_seen_unix: i64
+    pub expires_at_unix: i64
+}
+
+/// Errors returned by application-implemented `SessionStore` layers.
+@derive(Eq, Show)
+pub enum SessionStoreError {
+    Unavailable(str)
+    NotFound
+    Conflict(str)
+    Internal(str)
+}
+
+/// Caller-implemented shareable storage service for opaque sessions (zero SQL deps inside `vein.auth`).
+/// Applications should periodically delete expired rows (`expires_at_unix <= now`).
+pub shareable service SessionStore {
+    fn get_by_token_hash(token_hash_hex: str) -> Option<StoredSession> fails { SessionStoreError }
+    fn put(session: StoredSession) fails { SessionStoreError }
+    fn rotate(old_session_ref: str, new_session: StoredSession) fails { SessionStoreError }
+    fn touch(session_ref: str, last_seen_unix: i64) fails { SessionStoreError }
+    fn delete_by_id(session_ref: str) fails { SessionStoreError }
+}
+
+/// Configuration for `SessionAuth` and write-side session lifecycle helpers (`ADR-023`).
+pub struct SessionConfig {
+    pub scheme_name: str = "cookie"
+    pub cookie: vein.http.CookiePolicy
+    pub csrf: vein.http.CsrfPolicy = vein.http.CsrfPolicy {}
+    pub idle_ttl_secs: u64 = 1_800u64
+    pub absolute_ttl_secs: u64 = 86_400u64
+    pub touch_interval_secs: u64 = 300u64
+}
+
+/// Result of creating or rotating a session (`set_cookie` goes to `Set-Cookie` via `with_added_header`).
+pub struct CreatedSession {
+    pub session_ref: str
+    pub set_cookie: str
+}
+
+/// Validates `SessionConfig` and emits one `Warn` log in `Production` noting pre-audit Blood crypto.
+pub fn SessionConfig.init(raw: SessionConfig, profile: vein.config.Profile) -> SessionConfig needs { std.Log } fails { vein.core.Error } {
+    if raw.scheme_name.trim().is_empty() {
+        fail vein.core.invalid_input("invalid_session_config", "scheme_name must not be empty")
+    }
+    raw.cookie.validate()?
+    let max_ttl: u64 = 315_360_000u64
+    if raw.idle_ttl_secs == 0u64 || raw.idle_ttl_secs > max_ttl {
+        fail vein.core.invalid_input("invalid_session_config", "idle_ttl_secs must be between 1 and 315360000")
+    }
+    if raw.absolute_ttl_secs < raw.idle_ttl_secs || raw.absolute_ttl_secs > max_ttl {
+        fail vein.core.invalid_input("invalid_session_config", "absolute_ttl_secs must be between idle_ttl_secs and 315360000")
+    }
+    if raw.touch_interval_secs > max_ttl {
+        fail vein.core.invalid_input("invalid_session_config", "touch_interval_secs must be <= 315360000")
+    }
+    emit_pre_audit_warning(profile, "session")
+    raw.clone()
+}
+
+priv fn hash_session_token_hex(raw_token: str) -> str {
+    let bytes = std.bytes.of_str(raw_token)
+    let digest = std.crypto.sha256(bytes.view_of())
+    std.enc.hex_32(digest)
+}
+
+priv fn random_url_token(num_bytes: u64) -> str needs { std.sys.Random } fails { vein.core.Error } {
+    let buf = try { std.sys.Random.bytes(num_bytes)? } catch {
+        _ => fail vein.core.internal("session_csprng_failed"),
+    }
+    std.enc.base64_str(buf.view_of(), .UrlNoPad)
+}
+
+priv fn build_new_session(
+    config: SessionConfig,
+    subject: str,
+    scopes: Vec<str>,
+    tenant_id: Option<str>,
+) -> (StoredSession, str) needs { std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
+    if subject.trim().is_empty() {
+        fail vein.core.invalid_input("invalid_session_subject", "session subject must not be empty")
+    }
+    let raw_secret = random_url_token(32u64)?
+    let session_ref = random_url_token(16u64)?
+    let hash_hex = hash_session_token_hex(raw_secret)
+    let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let exp_secs = now_secs + config.absolute_ttl_secs.to_i64()
+    let set_cookie = config.cookie.format_set_cookie(raw_secret)?
+    let stored = StoredSession {
+        session_ref,
+        token_hash_hex: hash_hex,
+        subject: subject.trim(),
+        scopes: scopes.clone(),
+        tenant_id: tenant_id.clone(),
+        created_at_unix: now_secs,
+        last_seen_unix: now_secs,
+        expires_at_unix: exp_secs,
+    }
+    (stored, set_cookie)
+}
+
+/// Creates a new opaque session with a 256-bit OS CSPRNG secret stored SHA-256-hashed at rest.
+pub fn create_session(
+    config: SessionConfig,
+    subject: str,
+    scopes: Vec<str>,
+    tenant_id: Option<str> = .None,
+) -> CreatedSession needs { SessionStore, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
+    let (stored, set_cookie) = build_new_session(config, subject, scopes, tenant_id)?
+    let sref = stored.session_ref.clone()
+    try { SessionStore.put(stored)? } catch {
+        _ => fail vein.core.unavailable("session store unavailable"),
+    }
+    CreatedSession { session_ref: sref, set_cookie }
+}
+
+/// Atomically replaces `old_session_ref` with a fresh secret and fresh non-secret `session_ref`.
+pub fn rotate_session(
+    config: SessionConfig,
+    old_session_ref: str,
+    subject: str,
+    scopes: Vec<str>,
+    tenant_id: Option<str> = .None,
+) -> CreatedSession needs { SessionStore, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
+    let (stored, set_cookie) = build_new_session(config, subject, scopes, tenant_id)?
+    let sref = stored.session_ref.clone()
+    try { SessionStore.rotate(old_session_ref, stored)? } catch {
+        SessionStoreError.NotFound => fail vein.core.unauthenticated("session not found"),
+        _ => fail vein.core.unavailable("session store unavailable"),
+    }
+    CreatedSession { session_ref: sref, set_cookie }
+}
+
+/// Deletes `session_ref` from `SessionStore` and returns a clearing `Set-Cookie` header value.
+pub fn revoke_session(config: SessionConfig, session_ref: str) -> str needs { SessionStore } fails { vein.core.Error } {
+    match try SessionStore.delete_by_id(session_ref) {
+        .Ok(()) | .Err(SessionStoreError.NotFound) => (),
+        .Err(_) => fail vein.core.unavailable("session store unavailable"),
+    }
+    config.cookie.format_clear_cookie()?
+}
+
+/// Wrapping `vein.http.Authenticator` layer for opaque cookie sessions.
+/// - Skips immediately via `hint.allows`.
+/// - Refuses inline/WebSocket reactor execution (`500` misconfiguration).
+/// - Runs Go 1.25 CSRF check BEFORE `SessionStore.get_by_token_hash`.
+/// - Maps store read failures to `503 Unavailable` (never `401`).
+/// - Treats `SessionStore.touch` errors as best-effort `Warn` logs (never `503` on valid reads).
+pub layer SessionAuth(config: SessionConfig): vein.http.Authenticator needs { vein.http.Authenticator, SessionStore, std.sys.Clock, std.Log } {
+    fn authenticate(req: http.Request, hint: vein.http.AuthHint) -> vein.http.AuthOutcome {
+        if !hint.allows(config.scheme_name) {
+            return vein.http.Authenticator.authenticate(req, hint)
+        }
+        if hint.is_inline {
+            return .Rejected {
+                error: vein.core.internal("session_auth_inline_misconfig"),
+                reason: .BackendUnavailable,
+                scheme_name: config.scheme_name.clone(),
+            }
+        }
+        let raw_token = match config.cookie.extract_cookie(req) {
+            .Some(t) => t,
+            .None => return vein.http.Authenticator.authenticate(req, hint),
+        }
+        match vein.http.check_cookie_csrf(req, config.csrf) {
+            .Some(reason) => return .Rejected {
+                error: vein.core.forbidden("cross-site request rejected"),
+                reason,
+                scheme_name: config.scheme_name.clone(),
+            },
+            .None => (),
+        }
+        let hash_hex = hash_session_token_hex(raw_token)
+        let stored_opt = match try SessionStore.get_by_token_hash(hash_hex) {
+            .Ok(opt) => opt,
+            .Err(_) => return .Rejected {
+                error: vein.core.unavailable("session store unavailable"),
+                reason: .BackendUnavailable,
+                scheme_name: config.scheme_name.clone(),
+            },
+        }
+        let stored = match stored_opt {
+            .Some(s) => s,
+            .None => return .Rejected {
+                error: vein.core.unauthenticated("invalid session"),
+                reason: .InvalidCredentials,
+                scheme_name: config.scheme_name.clone(),
+            },
+        }
+        let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
+        let idle_expired = now_secs >= stored.last_seen_unix + config.idle_ttl_secs.to_i64()
+        if now_secs >= stored.expires_at_unix || idle_expired {
+            return .Rejected {
+                error: vein.core.unauthenticated("session expired"),
+                reason: .Expired,
+                scheme_name: config.scheme_name.clone(),
+            }
+        }
+        if now_secs >= stored.last_seen_unix + config.touch_interval_secs.to_i64() {
+            match try SessionStore.touch(stored.session_ref, now_secs) {
+                .Ok(()) => (),
+                .Err(_) => std.Log.log(.Warn, "vein.auth", "session_touch_failed", [
+                    .Str("session_ref", stored.session_ref),
+                ], .None),
+            }
+        }
+        .Authenticated(vein.core.Principal {
+            subject: stored.subject,
+            scopes: stored.scopes,
+            scheme: config.scheme_name.clone(),
+            tenant_id: stored.tenant_id,
+            session_ref: .Some(stored.session_ref),
+        })
+    }
+}

@@ -4,6 +4,8 @@ import os
 import sys
 
 GENERATED_SUFFIXES = (
+    "examples/auth-api/openapi.json",
+    "examples/auth-api/registry.json",
     "examples/notes-api/openapi.json",
     "examples/notes-api/registry.json",
     "examples/realtime-chat/openapi.json",

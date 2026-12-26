@@ -20,7 +20,7 @@ Consult these sources before designing or changing APIs, architecture, or behavi
 - [ROADMAP.md](./ROADMAP.md) — **Strategic roadmap & milestone index** linking to GitHub Milestones & Issues (never create shadow `TODO.md` files).
 - [docs/designs/README.md](./docs/designs/README.md) — EGM-reviewed design specs (`docs/designs/<slug>.md`).
 - [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
-- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-020`).
+- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-023`).
 - [PLAN.md](./PLAN.md) & [README.md](./README.md) — Architecture reference, package `caps` table, and CLI index.
 - [.agents/workflow.md](./.agents/workflow.md), [.agents/skills/vein-workflow/SKILL.md](./.agents/skills/vein-workflow/SKILL.md) & [.agents/agents/vein-reviewer.md](./.agents/agents/vein-reviewer.md) — Repo workflow config, EGM + GitHub PR runbook & fresh-context Goldfish diff reviewer.
 - [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
@@ -28,7 +28,7 @@ Consult these sources before designing or changing APIs, architecture, or behavi
 
 ## Security Boundary
 
-Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Never depend on unaudited `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, or cryptographic `std.crypto.*` primitives. Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`. Wrapping auth layers (`ProxyAuth`) MUST cover all 4 `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), and WebSocket `WsOptions.allowed_origins` MUST be explicit (never `"*"`).
+Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth` in production) externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Never depend on unaudited `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, or `run_tls*`. Per **`ADR-023`**, `pkg/jwt` and cryptographic `std.crypto.*` primitives are quarantined strictly inside opt-in **`pkg/vein/auth/`** (`pre_audit_vein_auth` advisory warning in `vein doctor --strict` + `Production` startup `Warn`). Allowed exceptions everywhere: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`. `AuthLayer` + `Authenticator` (`ProxyAuth`, `SessionAuth`, `JwtAuth`) MUST cover all 4 `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), and WebSocket `WsOptions.allowed_origins` MUST be explicit (never `"*"`).
 
 ## Agent Work-Loop
 
@@ -43,8 +43,8 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, E
 4. **Regenerate artifacts** — after editing `examples/*/schema.blood` or `cmd/vein-cli/`:
    - `./scripts/regen.sh`
 5. **Finish gate (mandatory before completing any task or opening a PR)**:
-   - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api`, `realtime-chat`, `tasks-api` & `vein-docs` + `--export-static` smoke check, runs `vein doctor --strict`, and verifies zero OpenAPI/registry/Caddyfile drift)
-   - `./scripts/security-check.sh` (runs `--asan`, `--ubsan`, and VM `--fuzz` on `pkg/vein/http` and `pkg/vein/log`)
+   - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api`, `realtime-chat`, `tasks-api`, `auth-api` & `vein-docs` + `--export-static` smoke check, runs `vein doctor --strict`, and verifies zero OpenAPI/registry/Caddyfile drift)
+   - `./scripts/security-check.sh` (runs `--asan`, `--ubsan`, and VM `--fuzz` on `pkg/vein/http`, `pkg/vein/log`, and `pkg/vein/auth`)
 6. **PR-only delivery & review (`main` is protected)**:
    - Always work on a branch (`feat/`, `fix/`, `refactor/`, `docs/`, `chore/`, `release/`) and open a PR with `Closes #<n>`. Never push directly to `main` or run `gh pr merge --admin` (blocked by `.agents/hooks/guard-git-main.py` and GitHub Rulesets).
    - Run the read-only `vein-reviewer` subagent (`.agents/agents/vein-reviewer.md`) on `git diff main...HEAD` before requesting `@lednhatkhanh` review & merge.
@@ -68,6 +68,8 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, E
 - `examples/realtime-chat/openapi.json`
 - `examples/tasks-api/registry.json`
 - `examples/tasks-api/openapi.json`
+- `examples/auth-api/registry.json`
+- `examples/auth-api/openapi.json`
 
 A `PreToolUse` hook denies direct edits to these files. Change their sources and run `./scripts/regen.sh`.
 

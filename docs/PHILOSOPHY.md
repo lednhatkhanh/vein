@@ -2,7 +2,7 @@
 
 > **Required reading before proposing or making any architectural, API, or behavioral change in Vein.**
 >
-> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-022`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
+> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-023`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
 
 ---
 
@@ -66,9 +66,9 @@ Run through all 10 points **before** writing code or proposing a design change:
 
 ## 3. Security & Correctness Non-Negotiables
 
-- **External TLS & edge auth termination:** Terminate TLS + HTTP/2/HTTP/3 (and JWT/`forward_auth` verification) externally at Caddy, Envoy `v1.40+`, or nginx; forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`.
-- **Banned unaudited crypto/TLS:** Never depend on `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/jwt`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`, or cryptographic `std.crypto.*` primitives. Allowed exceptions: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.
-- **All-ingress auth & spoofing defense:** Wrapping auth layers (`ProxyAuth`) MUST guard all four `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), strip untrusted identity headers, and optionally verify a constant-time `NonEmptySecret` proxy header on TCP hops.
+- **External TLS termination & quarantined `vein.auth` (`ADR-023`):** Terminate TLS + HTTP/2/HTTP/3 externally at Caddy, Envoy `v1.40+`, or nginx; forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Keep `vein.core`/`vein.http` crypto-free (`AuthLayer` + `Authenticator` + `ProxyAuth` + `CookiePolicy`/`CsrfPolicy`). Only Vein's opt-in quarantined `pkg/vein/auth/` package may import `pkg/jwt` or cryptographic `std.crypto.*`, and it emits advisory `pre_audit_vein_auth` warnings (`vein doctor --strict`, exit `0`) plus a `Production` startup `Warn`.
+- **Banned unaudited crypto/TLS:** Never depend on `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, or `run_tls*` anywhere, or on `pkg/jwt` / cryptographic `std.crypto.*` outside `pkg/vein/auth/`. Allowed exceptions everywhere: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.
+- **All-ingress auth & spoofing defense:** `AuthLayer` (wrapping `Authenticator` stacks such as `ProxyAuth`, `SessionAuth`, `JwtAuth`) MUST guard all four `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), clear pre-existing `ctx.principal`, fail closed on malformed credentials, strip untrusted identity headers, and optionally verify a constant-time `NonEmptySecret` proxy header on TCP hops.
 - **Realtime safety:** WebSocket routes are inline-only (`BodyPlan.Discard`), require an explicit non-wildcard `Origin` allowlist, enforce client masking (`1002`), message size (`1009`), UTF-8 (`1007`), bounded connection permits, `defer` fd cleanup, and `1001 Going Away` drain. SSE routes enforce bounded queues and automatic `unsubscribe_all` on close.
 - **HashDoS & `QUERY` cache isolation:** Use `std.SecureMap.with_key(sip_key)` and SipHash pre-hashing; require explicit `scope_key` on `QueryCache` (`QueryHandleStore` stateful handles are deferred post-`v0.1.0` until shared multi-replica backing exists).
 - **Safe encoding, CRI logs & bounded prod telemetry:** Percent-encode outbound query strings (`std.url.push_with_query(..., .Percent)`). Cap single-line JSONL at `<= 14 KiB` (`std.json.Writer`, RFC 7493 guard, ECMA-48 CSI/C1/`U+2028` redaction, zero raw `QUERY`/WS/SSE payload logging). Use CSPRNG `Tracer.Batch` / `BatchWithProbes` in production (never `MemoryCollector` or `Tracer.seeded`).

@@ -80,6 +80,9 @@ pub fn error_to_response(
         .RateLimited { retry_after_secs, .. } => {
             res.with_header("Retry-After", std.text.show(retry_after_secs))
         },
+        .Unavailable { retry_after_secs: .Some(secs), .. } => {
+            res.with_header("Retry-After", std.text.show(secs))
+        },
         .Unauthenticated { www_authenticate: err_chal, .. } => {
             let chal = if !err_chal.is_empty() { err_chal } else { www_authenticate }
             if !chal.is_empty() {

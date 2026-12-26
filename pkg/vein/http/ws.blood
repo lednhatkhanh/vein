@@ -562,9 +562,14 @@ priv fn emit_ws_close_log(
 ) needs { std.Log } {
     let trace_id = ctx.trace_id_hex() ?? ""
     let span_id = ctx.span_id_hex() ?? ""
-    let (principal_sub, auth_scheme, tenant_id) = match ctx.principal {
-        .Some(p) => (p.subject.clone(), p.scheme.clone(), match p.tenant_id { .Some(t) => t.clone(), .None => "" }),
-        .None => ("", "", ""),
+    let (principal_sub, auth_scheme, tenant_id, session_ref) = match ctx.principal {
+        .Some(p) => (
+            p.subject.clone(),
+            p.scheme.clone(),
+            match p.tenant_id { .Some(t) => t.clone(), .None => "" },
+            match p.session_ref { .Some(r) => r.clone(), .None => "" },
+        ),
+        .None => ("", "", "", ""),
     }
     let fields: [std.log.Field] = [
         .Str("request_id", ctx.request_id),
@@ -574,6 +579,7 @@ priv fn emit_ws_close_log(
         .Str("principal", principal_sub),
         .Str("auth_scheme", auth_scheme),
         .Str("tenant_id", tenant_id),
+        .Str("session_ref", session_ref),
         .Uint("duration_ms", summary.duration_ms),
         .Uint("frames_in", summary.frames_in),
         .Uint("frames_out", summary.frames_out),
