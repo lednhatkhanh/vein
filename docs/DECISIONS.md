@@ -30,6 +30,7 @@
 | [ADR-018](#adr-018-v010-release-target--auth-ergonomics-security-suite-benchmarks-examples--packaging) | `v0.1.0` Release Target — Auth Ergonomics, Security Suite, Benchmarks, Examples & Packaging | Accepted (refined by [ADR-019](#adr-019-agent-first-ergonomics-p0-scaffoldopenapi-fixes--pre-v010-surface-simplification)) |
 | [ADR-019](#adr-019-agent-first-ergonomics-p0-scaffoldopenapi-fixes--pre-v010-surface-simplification) | Agent-First Ergonomics, P0 Scaffold/OpenAPI Fixes & Pre-`v0.1.0` Surface Simplification | Accepted |
 | [ADR-020](#adr-020-dogfooded-vein--htmx-documentation-site-site-with---export-static--agent-llmstxt) | Dogfooded Vein + htmx Documentation Site (`site/`) With `--export-static` & Agent `/llms.txt` | Accepted |
+| [ADR-021](#adr-021-framework-owned-options-discovery--preflight-handling) | Framework-Owned `OPTIONS` Discovery & Preflight Handling | Accepted |
 
 ---
 
@@ -203,6 +204,12 @@
   4. **Gate `v0.1.0` tag on `M3.6`:** Hold the `v0.1.0` release tag and push until full docs (`P3-15`–`P3-16`) land; `P3-14` delivers the compiling, tested skeleton.
 - **Why:** Proves Vein with real dogfooding, keeps the repo 100% pure Blood with zero Node/`node_modules`, serves humans and coding agents from one source of truth, and eliminates hosting lock-in via `--export-static`.
 - **Consequences / Guardrails:** Keep `md.to_html` safe defaults (escaping raw HTML and validating link/image URLs; never enable `unsafe_html` on untrusted input). External `.Git` consumers referencing `pkg/vein/*` are completely unaffected by `site/`.
+
+## ADR-021: Framework-Owned `OPTIONS` Discovery & Preflight Handling
+- **Status:** Accepted
+- **Decision:** Keep `OPTIONS` responses framework-owned inside `vein.http.execute_request_compiled` (handling CORS preflight via `req.cors_preflight(compiled.cors_config)` and RFC 9110/10008 capability discovery via `Allow` + `Accept-Query` from `CompiledRoutes`). Do not add custom user `OPTIONS` handler dispatch, and do not forbid `"OPTIONS"` in `parse_http_method` or `Registry.validate`.
+- **Why:** `OPTIONS` in HTTP/REST APIs exists for CORS preflight and method/media-type discovery (`Allow` + `Accept-Query`). Centralizing it in `CompiledRoutes` prevents stale/inconsistent discovery headers and accidental CORS breakage without introducing breaking rejections on schemas/routes (`ADR-019`).
+- **Consequences / Guardrails:** Every registered path gets an auto-registered `OPTIONS` route unless explicitly listed, and `execute_request_compiled` intercepts `req.method() == .Options` uniformly before `Dispatcher`. Any future need for custom `OPTIONS` payloads should supersede this ADR explicitly.
 
 ---
 

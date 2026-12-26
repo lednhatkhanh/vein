@@ -1130,3 +1130,202 @@ test "check_request_head enforces Content-Type on POST/PUT/PATCH and QueryCache.
         assert qc.stats().hits_fresh == 1u64
     }
 }
+
+priv layer MethodNotAllowedTestDispatcher: Dispatcher {
+    fn routes() -> Vec<RouteSpec> {
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Get, path: "/notes", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 3u32, method: .Post, path: "/notes", lane: .Inline, body_plan: .Buffer {} },
+            RouteSpec { id: 4u32, method: .Get, path: "/items/{id}", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 5u32, method: .Query, path: "/search", lane: .Inline, body_plan: .Buffer {} },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        match route_id {
+            1u32 => http.Response.ok("pong"),
+            2u32 => http.Response.ok("notes"),
+            3u32 => http.Response.ok("created"),
+            4u32 => http.Response.ok("item"),
+            5u32 => http.Response.ok("results"),
+            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        }
+    }
+}
+
+priv fn span_str_attr(span: otel.SpanData, key: str) -> Option<str> {
+    for i in 0..span.attributes.len() {
+        let a = span.attributes[i]
+        if a.key == key {
+            match a.value {
+                .Str(v) => return .Some(v.clone()),
+                _ => return .None,
+            }
+        }
+    }
+    .None
+}
+
+priv fn span_int_attr(span: otel.SpanData, key: str) -> Option<i64> {
+    for i in 0..span.attributes.len() {
+        let a = span.attributes[i]
+        if a.key == key {
+            match a.value {
+                .Int(v) => return .Some(v),
+                _ => return .None,
+            }
+        }
+    }
+    .None
+}
+
+test "405 Method Not Allowed returns Problem Details, Allow, CORS, and low-cardinality spans" {
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 41u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(42u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+
+    let opts = ServerOptions {
+        cors_origins: ["https://ui.example"],
+    }
+    let test_compiled = CompiledRoutes.compile(
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Get, path: "/notes", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 3u32, method: .Post, path: "/notes", lane: .Inline, body_plan: .Buffer {} },
+            RouteSpec { id: 4u32, method: .Get, path: "/items/{id}", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 5u32, method: .Query, path: "/search", lane: .Inline, body_plan: .Buffer {} },
+        ],
+        opts.cors_origins,
+        opts.cors_allow_headers,
+    )?
+    let test_rt: Option<RealtimeHandle> = .None
+    defer RealtimeHandle.release_opt(move test_rt)
+
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.None,
+        MethodNotAllowedTestDispatcher,
+        AdapterExchangeCompiled(opts, test_compiled, test_rt),
+    } {
+        let srv = http.TestServer.new()?
+
+        // 1. Bodyless wrong method on multi-method static path.
+        let r_del = srv.call(http.TestReq.delete("/notes").header("Origin", "https://ui.example"))
+        assert r_del.status == 405u16
+        match r_del.content_type() {
+            .Some(ct) => assert ct.to_owned().contains("application/problem+json"),
+            .None => assert false,
+        }
+        match r_del.header("allow") {
+            .Some(a) => assert a.to_owned() == "GET, HEAD, POST, OPTIONS",
+            .None => assert false,
+        }
+        let hdr_rid = match r_del.header("x-request-id") {
+            .Some(rid) => rid.to_owned(),
+            .None => {
+                assert false
+                ""
+            },
+        }
+        assert !hdr_rid.is_empty()
+        match r_del.header("access-control-allow-origin") {
+            .Some(orig) => assert orig.to_owned() == "https://ui.example",
+            .None => assert false,
+        }
+        let del_body = r_del.body_text()?
+        let del_cur = std.json.Cursor.new(std.bytes.of_str(del_body).view_of())
+        assert del_cur.field("status")?.as_i64()? == 405i64
+        assert del_cur.field("title")?.as_str()? == "Method Not Allowed"
+        assert del_cur.field("code")?.as_str()? == "method_not_allowed"
+        assert del_cur.field("request_id")?.as_str()? == hdr_rid
+        let del_spans = collector.drain()
+        assert del_spans.len() == 1u64
+        assert del_spans[0].name == "DELETE"
+        assert span_str_attr(del_spans[0], "http.request.method") == .Some("DELETE")
+        assert span_int_attr(del_spans[0], "http.response.status_code") == .Some(405i64)
+        assert span_str_attr(del_spans[0], "http.route").is_none()
+
+        // 2. Wrong method on parameterized path.
+        let r_param = srv.call(http.TestReq.post("/items/42"))
+        assert r_param.status == 405u16
+        match r_param.header("allow") {
+            .Some(a) => assert a.to_owned() == "GET, HEAD, OPTIONS",
+            .None => assert false,
+        }
+        let _ = collector.drain()
+
+        // 3. Wrong method on QUERY-only path (GET and HEAD).
+        let r_q_get = srv.call(http.TestReq.get("/search"))
+        assert r_q_get.status == 405u16
+        match r_q_get.header("allow") {
+            .Some(a) => assert a.to_owned() == "OPTIONS, QUERY",
+            .None => assert false,
+        }
+        let r_q_head = srv.call(http.TestReq.head("/search"))
+        assert r_q_head.status == 405u16
+        match r_q_head.header("allow") {
+            .Some(a) => assert a.to_owned() == "OPTIONS, QUERY",
+            .None => assert false,
+        }
+        assert r_q_head.body_text()?.is_empty()
+        let _ = collector.drain()
+
+        // 4. Wrong method with body and Expect: 100-continue rejected early in check_request_head.
+        let r_body = srv.call(
+            http.TestReq.post("/ping")
+                .header("Content-Type", "application/json")
+                .body_json("{\"x\":1}"),
+        )
+        assert r_body.status == 405u16
+        match r_body.content_type() {
+            .Some(ct) => assert ct.to_owned().contains("application/problem+json"),
+            .None => assert false,
+        }
+        match r_body.header("allow") {
+            .Some(a) => assert a.to_owned() == "GET, HEAD, OPTIONS",
+            .None => assert false,
+        }
+        assert r_body.header("x-request-id").is_some()
+        let body_spans = collector.drain()
+        assert body_spans.len() == 1u64
+        assert body_spans[0].name == "POST"
+        assert span_str_attr(body_spans[0], "http.request.method") == .Some("POST")
+        assert span_int_attr(body_spans[0], "http.response.status_code") == .Some(405i64)
+        assert span_str_attr(body_spans[0], "http.route").is_none()
+
+        let r_expect = srv.call(
+            http.TestReq.post("/ping")
+                .header("Content-Type", "application/json")
+                .expect_continue()
+                .body_json("{\"x\":2}"),
+        )
+        assert r_expect.status == 405u16
+        match r_expect.header("allow") {
+            .Some(a) => assert a.to_owned() == "GET, HEAD, OPTIONS",
+            .None => assert false,
+        }
+        let expect_spans = collector.drain()
+        assert expect_spans.len() == 1u64
+        assert expect_spans[0].name == "POST"
+
+        // Implicit HEAD on GET route and 404 on missing path remain intact.
+        let r_head_ok = srv.call(http.TestReq.head("/ping"))
+        assert r_head_ok.status == 200u16
+        assert r_head_ok.body_text()?.is_empty()
+
+        let r_404 = srv.call(http.TestReq.get("/missing"))
+        assert r_404.status == 404u16
+        assert r_404.header("allow").is_none()
+    }
+}

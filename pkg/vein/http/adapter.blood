@@ -492,15 +492,73 @@ priv fn finalize_response(
     res3
 }
 
-/// Shared `check_head` validation enforcing `Content-Type` on both `.Query` and
-/// `compat_post_fallback` `.Post` routes, honoring `RequestIdPolicy`, and emitting a
-/// correlated root span + `AccessRecord` even on early `400`/`415` rejections.
+priv fn method_not_allowed_response(
+    req: http.Request,
+    ctx: vein.core.Context,
+    config: ServerOptions,
+) -> http.Response {
+    let method_name = http.method_name(req.method())
+    let res = status_problem_response(
+        405u16,
+        "method_not_allowed",
+        "HTTP method '$method_name' is not allowed for this resource",
+        ctx,
+        config.problem_type_base_uri,
+    )
+    if !req.allow.is_empty() {
+        res.with_header("Allow", req.allow)
+    } else {
+        move res
+    }
+}
+
+/// Shared `check_head` validation rejecting `405 Method Not Allowed` early when a request
+/// carries a body or `Expect: 100-continue`, enforcing `Content-Type` on `.Query`,
+/// `compat_post_fallback` `.Post`, and body-write routes, honoring `RequestIdPolicy`, and
+/// emitting a correlated root span + `AccessRecord` on early `400`/`405`/`415` rejections.
 pub fn check_request_head(
     meta: http.RequestMeta,
     req: http.Request,
     config: ServerOptions,
     compiled: CompiledRoutes,
 ) -> http.ExchangeHeadVerdict needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
+    if meta.match_status == 405u16 || req.match_status == 405u16 {
+        let head = req.head()
+        if head.chunked || head.content_length > 0u64 || head.expect_continue {
+            let start_ns = std.sys.Clock.now()
+            let rid = resolve_rid(req, config.propagation.request_id_policy)
+            let ctx = vein.core.Context.new(rid, .Http)
+            ctx.cancelled = meta.cancelled
+            let hdrs = req_to_client_headers(req)
+            let parent = vein.trace.apply_incoming_headers(mut ctx, hdrs, config.propagation)
+            let method_name = http.method_name(req.method())
+            let root_span = vein.trace.start_server_span(mut ctx, method_name, parent)
+            root_span.set_str("http.request.method", method_name)
+
+            let raw_res = method_not_allowed_response(req, ctx, config)
+            let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
+            let status = res.status
+            let bytes_out = res.body.len()
+            let end_ns = std.sys.Clock.now()
+            let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+            root_span.set_int("http.response.status_code", status.to_i64())
+            vein.trace.Tracer.finish_span(move root_span)
+            vein.log.emit_access(ctx, vein.log.AccessRecord {
+                protocol: .Http,
+                method: method_name,
+                route: "",
+                status,
+                duration_ms,
+                lane: "inline",
+                error_code: "method_not_allowed",
+                bytes_in: 0u64,
+                bytes_out,
+                is_probe: false,
+            })
+            return .Reply(move res)
+        }
+        return .Proceed
+    }
     let is_fallback_post = meta.route_id >= FALLBACK_POST_OFFSET && meta.route_id < OPTIONS_OFFSET
     let is_body_write = req.method() == .Post || req.method() == .Put || req.method() == .Patch
     let should_validate = req.method() == .Query || is_fallback_post || is_body_write
@@ -664,32 +722,65 @@ pub fn execute_request_compiled(
     let hdrs = req_to_client_headers(req)
     let parent = vein.trace.apply_incoming_headers(mut ctx, hdrs, config.propagation)
 
+    let is_method_not_allowed = meta.match_status == 405u16 || req.match_status == 405u16
     let opt_pd = compiled.find_path_by_options_id(meta.route_id)
     let route_opt = find_route(compiled.routes.view_of(), meta.route_id)
-    let route_path: str = match opt_pd {
-        .Some(pd) => pd.path.clone(),
-        .None => match route_opt {
-            .Some(r) => r.path.clone(),
-            .None => match req.route_pattern() {
-                .Some(p) => p.to_owned(),
-                .None => http.method_name(req.method()),
+    let route_path: str = if is_method_not_allowed {
+        ""
+    } else {
+        match opt_pd {
+            .Some(pd) => pd.path.clone(),
+            .None => match route_opt {
+                .Some(r) => r.path.clone(),
+                .None => match req.route_pattern() {
+                    .Some(p) => p.to_owned(),
+                    .None => http.method_name(req.method()),
+                },
             },
-        },
+        }
     }
-    let is_probe = match opt_pd {
-        .Some(pd) => pd.is_probe,
-        .None => match route_opt {
-            .Some(r) => r.is_probe,
-            .None => false,
-        },
+    let is_probe = if is_method_not_allowed {
+        false
+    } else {
+        match opt_pd {
+            .Some(pd) => pd.is_probe,
+            .None => match route_opt {
+                .Some(r) => r.is_probe,
+                .None => false,
+            },
+        }
     }
     let method_name = http.method_name(req.method())
     let lane_name = if use_worker_lane { "worker" } else { "inline" }
     let bytes_in = req.body_bytes().len()
 
-    let root_span = vein.trace.start_server_span(mut ctx, "$method_name $route_path", parent)
+    let span_name = if is_method_not_allowed { method_name.clone() } else { "$method_name $route_path" }
+    let root_span = vein.trace.start_server_span(mut ctx, span_name, parent)
     root_span.set_str("http.request.method", method_name)
-    root_span.set_str("http.route", route_path)
+    if !route_path.is_empty() {
+        root_span.set_str("http.route", route_path)
+    }
+
+    if is_method_not_allowed {
+        let raw_res = method_not_allowed_response(req, ctx, config)
+        return finish_early_outcome(
+            move raw_res,
+            ctx,
+            req,
+            config,
+            compiled,
+            move root_span,
+            EarlyOutcomeMeta {
+                method_name,
+                route_path,
+                lane_name,
+                error_code: "method_not_allowed",
+                bytes_in,
+                is_probe: false,
+                start_ns,
+            },
+        )
+    }
 
     // SSE stream route (`OpKind.Stream`, GET or RFC 10008 QUERY).
     let is_fallback_post = meta.route_id >= FALLBACK_POST_OFFSET && meta.route_id < OPTIONS_OFFSET
