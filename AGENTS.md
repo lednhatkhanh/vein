@@ -17,14 +17,14 @@ Vein is an **agent-first, human-ergonomic** backend framework on Blood `v0.0.23`
 Consult these sources before designing or changing APIs, architecture, or behavior:
 
 - **GitHub Issues & Milestones (`lednhatkhanh/vein`)** — **Live post-`v0.1.0` task tracker** (`gh issue list`, `gh issue view <n>`, PRs with `Closes #<n>`).
-- [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) — **Strategic roadmap & milestone index** linking to GitHub Milestones & Issues (never create shadow `TODO.md` files).
-- [docs/designs/README.md](file:///Users/klausle/workspace/vein/docs/designs/README.md) — EGM-reviewed design specs (`docs/designs/<slug>.md`).
-- [docs/PHILOSOPHY.md](file:///Users/klausle/workspace/vein/docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
-- [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-020`).
-- [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) & [README.md](file:///Users/klausle/workspace/vein/README.md) — Architecture reference, package `caps` table, and CLI index.
-- [.agents/workflow.md](file:///Users/klausle/workspace/vein/.agents/workflow.md), [.agents/skills/vein-workflow/SKILL.md](file:///Users/klausle/workspace/vein/.agents/skills/vein-workflow/SKILL.md) & [.agents/agents/vein-reviewer.md](file:///Users/klausle/workspace/vein/.agents/agents/vein-reviewer.md) — Repo workflow config, EGM + GitHub PR runbook & fresh-context Goldfish diff reviewer.
-- [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](file:///Users/klausle/workspace/vein/.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
-- [docs/spike-notes.md](file:///Users/klausle/workspace/vein/docs/spike-notes.md) — Empirical Blood `v0.0.23` mechanics & pitfalls.
+- [ROADMAP.md](./ROADMAP.md) — **Strategic roadmap & milestone index** linking to GitHub Milestones & Issues (never create shadow `TODO.md` files).
+- [docs/designs/README.md](./docs/designs/README.md) — EGM-reviewed design specs (`docs/designs/<slug>.md`).
+- [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
+- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-020`).
+- [PLAN.md](./PLAN.md) & [README.md](./README.md) — Architecture reference, package `caps` table, and CLI index.
+- [.agents/workflow.md](./.agents/workflow.md), [.agents/skills/vein-workflow/SKILL.md](./.agents/skills/vein-workflow/SKILL.md) & [.agents/agents/vein-reviewer.md](./.agents/agents/vein-reviewer.md) — Repo workflow config, EGM + GitHub PR runbook & fresh-context Goldfish diff reviewer.
+- [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
+- [docs/spike-notes.md](./docs/spike-notes.md) — Empirical Blood `v0.0.23` mechanics & pitfalls.
 
 ## Security Boundary
 
@@ -58,7 +58,7 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth`) externally (Caddy, E
 - **Linear teardown**: release every linear/shared handle (`Harness`, `QueryCache`, `MemoryCollector`, `RealtimeHandle`, `LifecycleHandle`, `WsSender`, `WsHub`, `AsyncWriter`/`AsyncDrain`, `Shared<Mutex<T>>`, `SharedBatchProcessor`, `log.Ring.Buffer`, `WorkerPool`, `BoundServer`, `HttpStream`, `WsConn`, `TempDir`) via `defer` or `errdefer` (`Shared.release_mutex_with` when mutex-wrapped).
 - **Untrusted keys**: use `std.SecureMap.with_key` or `std.SipHash.sip_hash` pre-hash (never unseeded `std.Map`).
 - **Workspace grants**: list each transitive dependency package once in `workspace.blood` `grants`.
-- **Blood `v0.0.23` pitfalls**: see [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) and `blood guide traps`.
+- **Blood `v0.0.23` pitfalls**: see [skills/vein/SKILL.md](./skills/vein/SKILL.md) and `blood guide traps`.
 
 ## Generated Files (Do Not Hand-Edit)
 
@@ -81,6 +81,6 @@ A `PreToolUse` hook denies direct edits to these files. Change their sources and
 ## Docs Sync
 
 When changing public APIs, CLI flags, architecture, or roadmap items:
-- Update the linked GitHub Issue/PR (`Closes #<n>`); keep [ROADMAP.md](file:///Users/klausle/workspace/vein/ROADMAP.md) aligned at the milestone level (no duplicate live checkboxes).
-- Update [docs/DECISIONS.md](file:///Users/klausle/workspace/vein/docs/DECISIONS.md) for any new/superseded architectural decision (`docs/PHILOSOPHY.md` if principles change).
-- Update [README.md](file:///Users/klausle/workspace/vein/README.md) (packages/CLI), [PLAN.md](file:///Users/klausle/workspace/vein/PLAN.md) (architecture/risks), and [skills/vein/SKILL.md](file:///Users/klausle/workspace/vein/skills/vein/SKILL.md) (`<= 250` lines).
+- Update the linked GitHub Issue/PR (`Closes #<n>`); keep [ROADMAP.md](./ROADMAP.md) aligned at the milestone level (no duplicate live checkboxes).
+- Update [docs/DECISIONS.md](./docs/DECISIONS.md) for any new/superseded architectural decision (`docs/PHILOSOPHY.md` if principles change).
+- Update [README.md](./README.md) (packages/CLI), [PLAN.md](./PLAN.md) (architecture/risks), and [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines).
