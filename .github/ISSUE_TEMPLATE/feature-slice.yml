@@ -1,0 +1,50 @@
+name: Feature / Vertical Slice
+description: Track a scoped feature, refactor, or EGM-approved spec slice.
+labels: ["type:feature", "needs-spec"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem does this solve and what is the smallest shippable slice?
+    validations:
+      required: true
+  - type: input
+    id: spec
+    attributes:
+      label: Spec / Design Doc / ADR
+      description: Link to `docs/designs/<slug>.md` or relevant ADR in `docs/DECISIONS.md` (if any).
+      placeholder: docs/designs/<slug>.md
+  - type: dropdown
+    id: area
+    attributes:
+      label: Primary Area
+      options:
+        - core
+        - http
+        - log
+        - trace
+        - config
+        - cli
+        - test
+        - site
+        - grpc
+        - gql
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete, testable conditions for closing this issue.
+      placeholder: |
+        - [ ] Contract / behavior implemented with one canonical API
+        - [ ] Meaningful tests covering happy path + failure/security edges
+        - [ ] `./scripts/check.sh` and `./scripts/security-check.sh` pass
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies / Non-Goals
+      description: Blocking issues (e.g. `Depends on #N`) and explicit out-of-scope items.

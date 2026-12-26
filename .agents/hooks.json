@@ -9,6 +9,16 @@
       }
     ]
   },
+  "vein-guard-git-main": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          { "type": "command", "command": "python3 ./hooks/guard-git-main.py", "timeout": 5 }
+        ]
+      }
+    ]
+  },
   "vein-auto-fmt": {
     "PostToolUse": [
       {
@@ -21,7 +31,11 @@
   },
   "vein-stop-gate": {
     "Stop": [
-      { "type": "command", "command": "python3 ./hooks/stop-gate.py", "timeout": 25 }
+      {
+        "type": "command",
+        "command": "python3 ./hooks/stop-gate.py",
+        "timeout": 25
+      }
     ]
   }
 }

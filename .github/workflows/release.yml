@@ -1,0 +1,220 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional tag (e.g. v0.1.0) for dry-run verification
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Release Gate
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate tag, CLI version, and extract CHANGELOG section
+        id: version
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          else
+            CLI_VER="$(sed -n 's/.*cli\.with_version(move spec, "\([^"]*\)").*/\1/p' cmd/vein-cli/main.blood | head -n 1)"
+            TAG="v${CLI_VER}"
+          fi
+          VERSION="${TAG#v}"
+          if [[ -z "$VERSION" ]]; then
+            echo "Could not resolve release version from tag '$TAG'" >&2
+            exit 1
+          fi
+
+          CLI_VERSION="$(sed -n 's/.*cli\.with_version(move spec, "\([^"]*\)").*/\1/p' cmd/vein-cli/main.blood | head -n 1)"
+          if [[ "$CLI_VERSION" != "$VERSION" ]]; then
+            echo "Version mismatch: tag=$TAG (version=$VERSION), cmd/vein-cli/main.blood=$CLI_VERSION" >&2
+            exit 1
+          fi
+
+          python3 - "$VERSION" <<'PY'
+          import re
+          import sys
+
+          version = sys.argv[1]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          match = pattern.search(text)
+          if not match:
+              print(f"CHANGELOG.md missing section header: ## [{version}]", file=sys.stderr)
+              sys.exit(1)
+          body = match.group(1).strip()
+          if not body:
+              print(f"CHANGELOG.md section ## [{version}] is empty", file=sys.stderr)
+              sys.exit(1)
+          with open("release-notes.md", "w", encoding="utf-8") as f:
+              f.write(body + "\n")
+          PY
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ok: verified version $VERSION ($TAG)"
+
+      - name: Setup Blood toolchain
+        uses: ./.github/actions/setup-blood
+
+      - name: Run full finish gate
+        run: ./scripts/check.sh
+
+      - name: Run security suite
+        run: ./scripts/security-check.sh
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  build:
+    name: Build vein-cli (${{ matrix.target }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: macos-14
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Blood toolchain
+        uses: ./.github/actions/setup-blood
+
+      - name: Build, smoke test, and package vein-cli
+        shell: bash
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          blood build --opt cmd/vein-cli -o vein
+          VER_OUT="$(./vein --version)"
+          echo "$VER_OUT"
+          if [[ "$VER_OUT" != *"$VERSION"* ]]; then
+            echo "Expected vein --version to contain '$VERSION', got '$VER_OUT'" >&2
+            exit 1
+          fi
+          ./vein doctor --strict --json
+          ./vein guide >/dev/null
+
+          STAGE="dist/pkg"
+          ARCHIVE="vein-${TAG}-${TARGET}.tar.gz"
+          rm -rf dist
+          mkdir -p "$STAGE"
+          cp vein LICENSE README.md skills/vein/SKILL.md "$STAGE/"
+          tar -czf "dist/${ARCHIVE}" -C "$STAGE" .
+          rm -rf "$STAGE"
+
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+            else
+              shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
+            fi
+          )
+          cat "dist/${ARCHIVE}.sha256"
+
+      - name: Upload packaged CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vein-cli-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .
+
+      - name: Download packaged CLI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vein-cli-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Build combined SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la artifacts
+          cat artifacts/*.sha256 | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: artifacts/*.tar.gz
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$REPO" --clobber artifacts/*.tar.gz SHA256SUMS.txt
+            gh release edit "$TAG" -R "$REPO" --title "Vein ${TAG}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" -R "$REPO" \
+              --title "Vein ${TAG}" \
+              --notes-file release-notes.md \
+              "${PRERELEASE_FLAG[@]}" \
+              artifacts/*.tar.gz \
+              SHA256SUMS.txt
+          fi

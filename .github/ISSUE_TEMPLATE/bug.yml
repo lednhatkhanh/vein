@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug, regression, security defect, or doc drift in Vein.
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the actual behavior vs. expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Minimal command, test case, or snippet that reproduces the issue.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Toolchain & Environment
+      placeholder: "blood 0.0.23 (#d1b78d0b), macOS arm64 / Linux x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Diagnostics
+      render: shell

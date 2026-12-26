@@ -1,0 +1,29 @@
+# Vein Design Documents (EGM Specs)
+
+This directory stores specification documents drafted and reviewed using the **Elephant-Goldfish Model (EGM)** before splitting larger features (such as `vein.grpc` and `vein.gql` for `v0.2.0`) into vertical-slice GitHub Issues.
+
+## Lifecycle
+
+| Status | Meaning | Next Action |
+|---|---|---|
+| `Draft` | Being authored via `/egm-brainstorm` / `/egm-draft` | Run `/egm-review` (fresh-context Goldfish review) |
+| `Goldfish Reviewed` | Blind spots and risks captured | Run `/egm-resolve` with `@lednhatkhanh` |
+| `Accepted` | Trade-offs settled; ADRs updated in `docs/DECISIONS.md` | Slice into `agent-ready` GitHub Issues |
+| `Implemented` | All linked issues merged to `main` | Periodically verify with `/egm-drift-report` |
+
+## File Naming & Minimum Sections
+
+Name files `docs/designs/<slug>.md` (lowercase kebab-case, e.g. `vein-grpc.md`). Every design doc should state:
+
+1. **Status & Linked Milestone / Issues**
+2. **Problem & Non-Goals**
+3. **Proposed Design** (public API, capability ceilings `caps`, DAG impact, security boundary)
+4. **Failure Modes & Edge Cases**
+5. **Alternatives Considered**
+6. **Rollout / Vertical Slice Plan** (maps 1:1 to GitHub Issues)
+
+## Index
+
+| Spec | Status | Target Milestone | Linked Issues |
+|---|---|---|---|
+| *(None yet — post-`v0.1.0` specs start here)* | — | — | — |
