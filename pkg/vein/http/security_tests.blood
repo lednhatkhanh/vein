@@ -352,43 +352,118 @@ test "security: QUERY parser differentials, duplicate/unicode keys, nesting, tra
         .Ok(_) => assert false,
     }
 
-    // 4. Different SipKeys produce distinct cache digests for identical payloads (HashDoS protection).
+    // 4. Different SipKeys produce distinct internal cache digests, while weak ETags match across pods.
     let k1 = std.crypto.SipKey.from_bytes([1u8; 16])
     let k2 = std.crypto.SipKey.from_bytes([2u8; 16])
-    let qc1 = QueryCache.new(k1, 32u64, 60_000_000_000u64)?
+    let qc1 = QueryCache.new(k1, vein.config.QueryCacheConfig { max_entries: 32u64, max_bytes: vein.config.ByteSize { bytes: 1_024u64 }, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
     defer { qc1.close(); qc1.release() }
-    let qc2 = QueryCache.new(k2, 32u64, 60_000_000_000u64)?
+    let qc2 = QueryCache.new(k2, vein.config.QueryCacheConfig { max_entries: 32u64, max_bytes: vein.config.ByteSize { bytes: 1_024u64 }, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
     defer { qc2.close(); qc2.release() }
     let body = std.bytes.of_str("{\"q\":\"secret\"}")
     let d1 = qc1.compute_key(1u32, "tenant-a", "application/json", "application/json", body.view_of(), false)?
     let d2 = qc2.compute_key(1u32, "tenant-a", "application/json", "application/json", body.view_of(), false)?
     assert d1.digest != d2.digest
 
-    // 5. Cross-tenant isolation and Cache-Control defaults on QueryCache.get_or_compute.
-    let route_priv = RouteSpec { id: 7u32, method: .Query, path: "/search", lane: .Worker, accepted_media_types: ["application/json"], produced_media_types: ["application/json"] }
+    // 5. Cross-pod weak ETag parity, length-framed separation, non-200 & oversized bypass,
+    //    invalidate_route epoch bump, binary QUERY round-trip, and Cache-Control / Vary parity.
+    let route_priv = RouteSpec { id: 7u32, method: .Query, path: "/search", lane: .Worker, accepted_media_types: ["application/json"], produced_media_types: ["application/json", "application/octet-stream"] }
     let route_sens = RouteSpec { id: 8u32, method: .Query, path: "/secret-search", lane: .Worker, accepted_media_types: ["application/json"], produced_media_types: ["application/json"], sensitive: true }
+    let route_pub = RouteSpec { id: 9u32, method: .Query, path: "/pub-search", lane: .Worker, accepted_media_types: ["application/json"], produced_media_types: ["application/json", "text/plain"], trust_body_keyed_shared_cache: true }
+    let route_bin = RouteSpec { id: 10u32, method: .Query, path: "/bin-search", lane: .Worker, accepted_media_types: ["application/octet-stream"], produced_media_types: ["application/octet-stream"] }
     let req_q = sec_make_req(http.TestReq.new(.Query, "/search").header("Content-Type", "application/json").body_json("{\"q\":\"x\"}"))?
     let req_q2 = sec_make_req(http.TestReq.new(.Query, "/search").header("Content-Type", "application/json").body_json("{\"q\":\"x\"}"))?
     let req_s = sec_make_req(http.TestReq.new(.Query, "/secret-search").header("Content-Type", "application/json").body_json("{\"q\":\"x\"}"))?
     let req_415 = sec_make_req(http.TestReq.new(.Query, "/search").header("Content-Type", "text/plain").body_text("q=x"))?
 
     provide { std.sys.Clock.Test } {
-        let ra = qc1.get_or_compute(route_priv, "tenant-a", req_q, false) { _acc, _b =>
+        let ra = qc1.get_or_compute(route_priv.clone(), "tenant-a", req_q) { _acc, _b =>
             .Ok((200u16, std.bytes.of_str("{\"tenant\":\"a\"}")))
         }?
-        let rb = qc1.get_or_compute(route_priv, "tenant-b", req_q2, false) { _acc, _b =>
+        let rb = qc1.get_or_compute(route_priv.clone(), "tenant-b", req_q2) { _acc, _b =>
             .Ok((200u16, std.bytes.of_str("{\"tenant\":\"b\"}")))
         }?
         assert sec_body_text(ra).contains("\"tenant\":\"a\"")
         assert sec_body_text(rb).contains("\"tenant\":\"b\"")
         assert ra.header("cache-control") == .Some("private")
+        assert (ra.header("vary") ?? "").contains("Accept")
+        let etag_pod_a = ra.header("etag") ?? ""
+        assert etag_pod_a.starts_with("W/\"")
 
-        let rs = qc1.get_or_compute(route_sens, "tenant-a", req_s, false) { _acc, _b =>
+        // Pod B (different SipKey) computes identical weak ETag and serves 304 with matching Vary/Cache-Control.
+        let req_inm = sec_make_req(http.TestReq.new(.Query, "/search").header("Content-Type", "application/json").header("If-None-Match", etag_pod_a).body_json("{\"q\":\"x\"}"))?
+        let r304 = qc2.get_or_compute(route_priv.clone(), "tenant-a", req_inm) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"tenant\":\"a\"}")))
+        }?
+        assert r304.status == 304u16
+        assert r304.header("etag") == .Some(etag_pod_a)
+        assert r304.header("cache-control") == .Some("private")
+        assert (r304.header("vary") ?? "").contains("Accept")
+
+        // Length-framed weak ETag separates status and content_type.
+        assert compute_weak_etag(200u16, "application/json", [1u8, 2u8]) != compute_weak_etag(201u16, "application/json", [1u8, 2u8])
+        assert compute_weak_etag(200u16, "application/json", [1u8, 2u8]) != compute_weak_etag(200u16, "text/plain", [1u8, 2u8])
+
+        // sensitive: true bypasses cache completely (no-store, no ETag).
+        let rs = qc1.get_or_compute(route_sens, "tenant-a", req_s) { _acc, _b =>
             .Ok((200u16, std.bytes.of_str("{\"ok\":true}")))
         }?
         assert rs.header("cache-control") == .Some("no-store")
+        assert rs.header("etag").is_none()
 
-        let r415 = try qc1.get_or_compute(route_priv, "tenant-a", req_415, false) { _acc, _b => .Ok((200u16, [])) }
+        // Non-200 and oversized 200 bypass cache cleanly without ETag or caching.
+        let hits_before_n200 = qc1.stats().hits_fresh
+        let r_err1 = qc1.get_or_compute(route_priv.clone(), "n200", req_q) { _acc, _b =>
+            .Ok((503u16, std.bytes.of_str("busy")))
+        }?
+        assert r_err1.status == 503u16
+        assert r_err1.header("etag").is_none()
+        let r_err2 = qc1.get_or_compute(route_priv.clone(), "n200", req_q) { _acc, _b =>
+            .Ok((503u16, std.bytes.of_str("busy-2")))
+        }?
+        assert sec_body_text(r_err2) == "busy-2"
+        assert qc1.stats().hits_fresh == hits_before_n200
+
+        let big_body = Vec.with_capacity<u8>(1_100u64)
+        for _ in 0..1_100 { big_body.push(0x41u8) }
+        let r_big1 = qc1.get_or_compute(route_priv.clone(), "big", req_q) { _acc, _b =>
+            .Ok((200u16, big_body.clone()))
+        }?
+        assert r_big1.status == 200u16
+        assert r_big1.header("etag").is_none()
+        let _r_big2 = qc1.get_or_compute(route_priv.clone(), "big", req_q) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("recomputed")))
+        }?
+        assert sec_body_text(_r_big2) == "recomputed"
+
+        // trust_body_keyed_shared_cache is public only for scope_key == "public"; private otherwise.
+        let r_pub = qc1.get_or_compute(route_pub.clone(), "public", req_q) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{}")))
+        }?
+        assert r_pub.header("cache-control") == .Some("public, max-age=60")
+        let r_pub_priv = qc1.get_or_compute(route_pub, "tenant-a", req_q) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{}")))
+        }?
+        assert r_pub_priv.header("cache-control") == .Some("private")
+
+        // invalidate_route rejects 0 and bumps epoch on non-zero route_id.
+        assert (try qc1.invalidate_route(0u32)).is_err()
+        qc1.invalidate_route(route_priv.id)?
+        let r_after_inv = qc1.get_or_compute(route_priv, "tenant-a", req_q) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"fresh\":true}")))
+        }?
+        assert sec_body_text(r_after_inv).contains("\"fresh\":true")
+
+        // Binary QUERY request/response preserves non-UTF-8 bytes intact.
+        let bin_req = sec_make_req(http.TestReq.new(.Query, "/bin-search").header("Content-Type", "application/octet-stream").header("Accept", "application/octet-stream").body_bytes([0u8, 0xffu8, 0x42u8]))?
+        let bin_res = qc1.get_or_compute(route_bin, "public", bin_req) { _acc, raw =>
+            .Ok((200u16, raw.to_vec()))
+        }?
+        match bin_res.body {
+            .Bytes(b) => assert b == [0u8, 0xffu8, 0x42u8],
+            _ => assert false,
+        }
+
+        let r415 = try qc1.get_or_compute(RouteSpec { id: 7u32, method: .Query, path: "/search" }, "tenant-a", req_415) { _acc, _b => .Ok((200u16, [])) }
         match r415 {
             .Err(e) => assert error_status(e) == 415u16,
             .Ok(_) => assert false,

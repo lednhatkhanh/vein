@@ -61,9 +61,9 @@ pub layer AuthApiDispatcher(
         }
     }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
-        let (eff_id, is_post_fallback) = match vein.http.classify_route_id(route_id) {
-            .Primary(id) => (id, false),
-            .PostFallback(id) => (id, true),
+        let eff_id = match vein.http.classify_route_id(route_id) {
+            .Primary(id) => id,
+            .PostFallback(id) => id,
         }
         match eff_id {
             ROUTE_REGISTER => {
@@ -136,7 +136,7 @@ pub layer AuthApiDispatcher(
             ROUTE_SEARCH_ITEMS => {
                 let p = vein.http.require_scope(ctx, "items:read")?
                 let scope_key = p.cache_scope_key()
-                query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req, is_post_fallback) { _acc, raw_body =>
+                query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req) { _acc, raw_body =>
                     match try std.json.decode_bytes<SearchItemsInput>(raw_body) {
                         .Ok(input) => {
                             let json = std.json.encode<SearchItemsOutput>(SearchItemsOutput {

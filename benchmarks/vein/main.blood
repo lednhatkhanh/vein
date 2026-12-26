@@ -81,7 +81,7 @@ priv layer BenchDispatcher(
             },
             ROUTE_SEARCH => {
                 let tenant = req.header("x-tenant") ?? "default"
-                query_cache.get_or_compute(SEARCH_ROUTE, tenant, req, false) { _acc, raw_body =>
+                query_cache.get_or_compute(SEARCH_ROUTE, tenant, req) { _acc, raw_body =>
                     let decoded = try { std.json.decode_bytes<SearchInput>(raw_body)? } catch {
                         std.json.Bad { .. } => return .Err(vein.core.unprocessable("invalid_search", "expected JSON object with 'q'")),
                     }
@@ -104,11 +104,6 @@ pub fn main() -> u8 {
             .Ok(k) => k,
             .Err(_) => return 1u8,
         }
-        let qc = match try vein.http.QueryCache.new(sip_key, 4096u64, 60_000_000_000u64) {
-            .Ok(c) => c,
-            .Err(_) => return 1u8,
-        }
-        defer { qc.close(); qc.release() }
         let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
             name: "bench-vein",
             probe_paths: ["/ping"],
@@ -118,6 +113,11 @@ pub fn main() -> u8 {
             .Exit(code) => return code,
         }
         defer svc.release()
+        let qc = match try vein.http.QueryCache.new(sip_key, svc.query_cache_config()) {
+            .Ok(c) => c,
+            .Err(_) => return 1u8,
+        }
+        defer { qc.close(); qc.release() }
         provide {
             vein.http.ServiceRuntime.Runtime(svc),
             http.SseHub.None,

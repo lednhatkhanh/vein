@@ -3,6 +3,7 @@ namespace vein.http
 @derive(Copy, Eq, Hash)
 pub struct QueryCacheKey {
     pub route_id: u32
+    pub epoch: u64
     pub digest: u64
 }
 
@@ -11,6 +12,57 @@ pub struct CachedQueryResponse {
     pub content_type: str
     pub body: Vec<u8>
     pub etag: str
+}
+
+/// Public fixed seed for cross-pod deterministic weak `ETag` hashing (`"vein_eta"`).
+priv const ETAG_XXH64_SEED: u64 = 0x7665_696e_5f65_7461u64
+
+priv fn push_u64_be(mut buf: std.bytes.Bytes, v: u64) {
+    buf.push_byte(((v >> 56u64) & 0xffu64).to_u8())
+    buf.push_byte(((v >> 48u64) & 0xffu64).to_u8())
+    buf.push_byte(((v >> 40u64) & 0xffu64).to_u8())
+    buf.push_byte(((v >> 32u64) & 0xffu64).to_u8())
+    buf.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+    buf.push_byte(((v >> 16u64) & 0xffu64).to_u8())
+    buf.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+    buf.push_byte((v & 0xffu64).to_u8())
+}
+
+priv fn push_len_prefixed_bytes(mut buf: std.bytes.Bytes, data: [u8]) {
+    push_u64_be(mut buf, data.len())
+    buf.push_bytes(data)
+}
+
+priv fn push_len_prefixed_str(mut buf: std.bytes.Bytes, s: str) {
+    push_len_prefixed_bytes(mut buf, std.bytes.of_str(s).view_of())
+}
+
+priv fn hex_digit_lower(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+priv fn format_u64_hex16(v: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    for i in 0..16u64 {
+        let shift = (15u64 - i) * 4u64
+        out.push_byte(hex_digit_lower(((v >> shift) & 0xfu64).to_u8()))
+    }
+    out.to_str() ?? "0000000000000000"
+}
+
+/// Computes a cross-pod deterministic weak `ETag` (`W/"<body_len>-<16-hex>"`) using
+/// length-prefixed single-seed `std.hash.Xxh64` over `(status, content_type, body)`.
+pub fn compute_weak_etag(status: u16, content_type: str, body: [u8]) -> str {
+    let h = std.hash.Xxh64.new(ETAG_XXH64_SEED)
+    let hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(18u64 + content_type.len())
+    hdr.push_byte(((status >> 8u16) & 0xffu16).to_u8())
+    hdr.push_byte((status & 0xffu16).to_u8())
+    push_len_prefixed_str(mut hdr, content_type)
+    push_u64_be(mut hdr, body.len())
+    h.update(hdr.view_of())
+    h.update(body)
+    let digest = h.finish()
+    "W/\"${body.len()}-${format_u64_hex16(digest)}\""
 }
 
 /// Canonicalizes a JSON payload into deterministic compact key-sorted JSON bytes.
@@ -136,34 +188,69 @@ priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes, dept
     }
 }
 
-/// SipHash-keyed in-process `QUERY` cache wrapping `cache.Loading`.
-/// Pre-hashes `(scope_key, content_type, accept, canonical_input)` with `app_sip_key` so
-/// `cache.Loading`'s unseeded `Eq + Hash` table is immune to HashDoS and cross-principal leaks.
+/// SipHash-keyed, weight-bounded, pod-local `QUERY` cache wrapping `cache.Loading`.
+/// Pre-hashes length-prefixed `(scope_key, content_type, accept, canonical_or_raw_body)` with `sip_key`
+/// so `cache.Loading`'s unseeded `Eq + Hash` table is immune to HashDoS and cross-principal leaks.
+/// Weak `ETag`s are computed independently via single-seed `std.hash.Xxh64` for cross-pod `304` parity.
 pub struct QueryCache {
     priv inner: cache.Loading<QueryCacheKey, CachedQueryResponse, vein.core.Error>
     priv sip_key: std.crypto.SipKey
+    priv max_bytes: u64
+    priv ttl_secs: u64
+    priv epoch_map: std.sync.Shared<std.sync.Mutex<std.SecureMap<u32, u64>>>
 }
 
 pub fn QueryCache.new(
     sip_key: std.crypto.SipKey,
-    max_entries: u64 = 1024u64,
-    ttl_ns: u64 = 30_000_000_000u64,
-    stale_ns: u64 = 0u64,
+    config: vein.config.QueryCacheConfig,
 ) -> QueryCache fails { cache.Error } {
+    let ttl_ns = config.ttl.ms.saturating_mul(1_000_000u64)
     let inner = cache.Loading.new<QueryCacheKey, CachedQueryResponse, vein.core.Error>(cache.Loading.Config {
-        max_entries,
+        max_entries: config.max_entries,
+        max_weight: config.max_bytes.bytes,
         ttl_ns,
-        stale_ns,
+        stale_ns: 0u64,
     })?
-    QueryCache { inner, sip_key }
+    let ttl_secs = if config.ttl.ms == 0u64 { 0u64 } else { config.ttl.ms / 1_000u64 }
+    QueryCache {
+        inner,
+        sip_key,
+        max_bytes: config.max_bytes.bytes,
+        ttl_secs,
+        epoch_map: std.sync.Shared.new_mutex<std.SecureMap<u32, u64>>(std.SecureMap.with_key<u32, u64>(sip_key)),
+    }
 }
 
 pub fn QueryCache.share(c: QueryCache) -> QueryCache {
-    QueryCache { inner: c.inner.share(), sip_key: c.sip_key }
+    QueryCache {
+        inner: c.inner.share(),
+        sip_key: c.sip_key,
+        max_bytes: c.max_bytes,
+        ttl_secs: c.ttl_secs,
+        epoch_map: c.epoch_map.share(),
+    }
 }
 
 pub fn QueryCache.stats(c: QueryCache) -> cache.Loading.Stats {
     c.inner.stats()
+}
+
+priv fn current_route_epoch(c: QueryCache, route_id: u32) -> u64 {
+    std.sync.Shared.with_mutex(c.epoch_map) { mut map =>
+        map.get_cloned(route_id) ?? 0u64
+    }
+}
+
+/// Bumps the pod-local epoch for `route_id` so subsequent lookups bypass prior entries.
+/// Rejects `route_id == 0u32`.
+pub fn QueryCache.invalidate_route(c: QueryCache, route_id: u32) fails { vein.core.Error } {
+    if route_id == 0u32 {
+        fail vein.core.invalid_input("invalid_route_id", "invalidate_route requires non-zero route_id")
+    }
+    std.sync.Shared.with_mutex(c.epoch_map) { mut map =>
+        let next = (map.get_cloned(route_id) ?? 0u64).saturating_add(1u64)
+        map.insert(route_id, next)
+    }
 }
 
 pub fn QueryCache.compute_key(
@@ -183,51 +270,77 @@ pub fn QueryCache.compute_key(
         raw_body.to_vec()
     }
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
-    buf.push_str(scope_key)
-    buf.push_byte(0u8)
-    buf.push_str(content_type)
-    buf.push_byte(0u8)
-    buf.push_str(accept)
-    buf.push_byte(0u8)
-    buf.push_bytes(payload.view_of())
+    push_len_prefixed_str(mut buf, scope_key)
+    push_len_prefixed_str(mut buf, content_type)
+    push_len_prefixed_str(mut buf, accept)
+    push_len_prefixed_bytes(mut buf, payload.view_of())
     let digest = std.SipHash.sip_hash(buf.view_of(), c.sip_key)
-    QueryCacheKey { route_id, digest }
+    let epoch = current_route_epoch(c, route_id)
+    QueryCacheKey { route_id, epoch, digest }
 }
 
-pub fn QueryCache.get_or_load(
-    c: QueryCache,
-    key: QueryCacheKey,
-    now_ns: u64,
-    loader: QueryCacheKey -> Result<CachedQueryResponse, vein.core.Error>,
-) -> Result<std.sync.Shared<CachedQueryResponse>, vein.core.Error> fails { std.tasks.Cancelled } {
-    c.inner.get(key, now_ns, loader)?
-}
-
-/// One-call RFC 10008 `QUERY` cache helper: validates `Content-Type`/`Accept`, respects
-/// `Cache-Control: no-transform`, keys by `(route.id, scope_key, ct, accept, canonical_body)`,
-/// releases the `Shared` entry deterministically, serves `304` on `If-None-Match`, and
-/// builds the safe `QUERY` response (`Cache-Control: private` default + deprecation headers).
+/// One-call RFC 10008 `QUERY` cache helper: validates `Content-Type`/`Accept` before `compute`,
+/// respects `Cache-Control: no-transform`, keys by `(route.id, epoch, SipHash(framed inputs))`,
+/// bypasses `cache.Loading` cleanly for `sensitive`, non-`200`, and oversized (`weight > max_bytes`)
+/// responses, emits cross-pod deterministic weak `ETag` (`Xxh64`), serves `304` with matching
+/// `Cache-Control` and merged `Vary: Accept`, and preserves binary payloads.
 pub fn QueryCache.get_or_compute(
     c: QueryCache,
     route: RouteSpec,
     scope_key: str,
     req: http.Request,
-    is_post_fallback: bool,
     compute: (str, [u8]) -> Result<(u16, Vec<u8>), vein.core.Error>,
 ) -> http.Response needs { std.sys.Clock } fails { vein.core.Error } {
     let (ct, acc) = validate_query_request(req, route)?
     let raw_body = req.body_bytes()
+    let is_post_fallback = req.method() == .Post
+
+    if route.sensitive {
+        let (status, resp_body) = compute(acc, raw_body)?
+        return build_query_response(QueryResult {
+            status,
+            content_type: acc,
+            body: resp_body,
+            etag: .None,
+            sensitive: true,
+        }, route, is_post_fallback, c.ttl_secs, scope_key)
+    }
+
     let no_transform = has_cache_directive(req.header("cache-control"), "no-transform")
     let cache_key = c.compute_key(route.id, scope_key, ct, acc, raw_body, no_transform)?
     let now_ns = std.sys.Clock.now()
-    let load_res = try c.get_or_load(cache_key, now_ns) { _ck =>
+    let max_bytes = c.max_bytes
+    let load_res = try c.inner.get_weighted(cache_key, now_ns) { _ck =>
         match compute(acc, raw_body) {
-            .Ok((status, body)) => .Ok(CachedQueryResponse {
-                status,
-                content_type: acc.clone(),
-                body,
-                etag: "\"${cache_key.digest}\"",
-            }),
+            .Ok((status, body)) => {
+                let raw_weight = body.len().saturating_add(acc.len()).saturating_add(64u64)
+                if status != 200u16 {
+                    // Bypass cache insertion cleanly without error-channel smuggling or ETag hashing.
+                    .Ok((CachedQueryResponse {
+                        status,
+                        content_type: acc.clone(),
+                        body,
+                        etag: "",
+                    }, max_bytes.saturating_add(1u64)))
+                } else if raw_weight > max_bytes {
+                    // Oversized 200 bypasses cache insertion and speculative weak ETag hashing.
+                    .Ok((CachedQueryResponse {
+                        status,
+                        content_type: acc.clone(),
+                        body,
+                        etag: "",
+                    }, raw_weight))
+                } else {
+                    let etag = compute_weak_etag(status, acc, body.view_of())
+                    let weight = raw_weight.saturating_add(etag.len())
+                    .Ok((CachedQueryResponse {
+                        status,
+                        content_type: acc.clone(),
+                        body,
+                        etag,
+                    }, weight))
+                }
+            },
             .Err(e) => .Err(e),
         }
     }
@@ -242,18 +355,24 @@ pub fn QueryCache.get_or_compute(
         .Ok(.Err(e)) => fail e,
         .Err(_) => fail vein.core.timeout("query cancelled"),
     }
-    if matches_if_none_match(req, .Some(etag.clone())) {
-        let cache_ctrl = if route.sensitive { "no-store" } else { "private" }
-        return http.Response.empty(304u16)
+    if status == 200u16 && !etag.is_empty() && matches_if_none_match(req, .Some(etag.clone())) {
+        let cache_ctrl = query_cache_control(route, false, c.ttl_secs, scope_key)
+        let res_304 = http.Response.empty(304u16)
             .with_header("ETag", etag)
             .with_header("Cache-Control", cache_ctrl)
+        return if route.produced_media_types.len() > 1u64 {
+            merge_vary_header(move res_304, "Accept")
+        } else {
+            res_304
+        }
     }
+    let etag_opt: Option<str> = if etag.is_empty() { .None } else { .Some(etag) }
     build_query_response(QueryResult {
         status,
         content_type: resp_ct,
         body: resp_body,
-        etag: .Some(etag),
-    }, route, is_post_fallback)
+        etag: etag_opt,
+    }, route, is_post_fallback, c.ttl_secs, scope_key)
 }
 
 pub fn QueryCache.close(c: QueryCache) {
@@ -261,5 +380,6 @@ pub fn QueryCache.close(c: QueryCache) {
 }
 
 pub fn QueryCache.release(move c: QueryCache) {
+    std.sync.Shared.release_mutex(move c.epoch_map)
     c.inner.release()
 }

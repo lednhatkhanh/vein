@@ -148,37 +148,50 @@ pub fn validate_query_request(req: http.Request, route: RouteSpec) -> (str, str)
     (ct, acc)
 }
 
-/// Builds an RFC 10008 `QUERY` response with safe caching, optional `ETag`,
-/// `Vary: Accept` when multiple media types are produced, and RFC 9745
-/// `Deprecation: @<unix-epoch>` + `Sunset` headers when served via opt-in `POST` fallback or deprecated.
+/// Computes `Cache-Control` for a `QUERY` response (`private` by default; `public, max-age=<ttl_secs>`
+/// only when `route.trust_body_keyed_shared_cache` is true AND `scope_key == "public"`).
+priv fn query_cache_control(route: RouteSpec, sensitive: bool, ttl_secs: u64, scope_key: str) -> str {
+    if sensitive || route.sensitive {
+        "no-store"
+    } else if route.trust_body_keyed_shared_cache && scope_key == "public" {
+        "public, max-age=$ttl_secs"
+    } else {
+        "private"
+    }
+}
+
+/// Builds an RFC 10008 `QUERY` response preserving binary payloads (`http.Body.Bytes`),
+/// safe `Cache-Control` defaults, optional weak `ETag`, merged `Vary: Accept` when multiple
+/// media types are produced, and RFC 9745 `Deprecation: @<unix-epoch>` + `Sunset` headers
+/// when served via opt-in `POST` fallback or deprecated.
 pub fn build_query_response(
     result: QueryResult,
     route: RouteSpec,
     is_post_fallback: bool,
+    ttl_secs: u64 = 30u64,
+    scope_key: str = "",
 ) -> http.Response {
-    let base_body = http.Body.Text(std.text.from_utf8_slice(result.body.view_of()) ?? "")
+    let base_body: http.Body = if result.body.len() == 0u64 {
+        .Empty
+    } else {
+        .Bytes(result.body.clone())
+    }
     let res = http.Response {
         status: result.status,
         content_type: result.content_type.clone(),
         headers: "",
         body: base_body,
     }
-    let cache_ctrl = if result.sensitive || route.sensitive {
-        "no-store"
-    } else if route.trust_body_keyed_shared_cache {
-        "public, max-age=60"
-    } else {
-        "private"
-    }
+    let cache_ctrl = query_cache_control(route, result.sensitive, ttl_secs, scope_key)
     let res2 = res.with_header("Cache-Control", cache_ctrl)
-    let res2b = if route.produced_media_types.len() > 1u64 {
-        res2.with_header("Vary", "Accept")
+    let res2b = if result.status == 200u16 && route.produced_media_types.len() > 1u64 {
+        merge_vary_header(move res2, "Accept")
     } else {
         res2
     }
     let res3 = match result.etag {
-        .Some(tag) => res2b.with_header("ETag", tag),
-        .None => res2b,
+        .Some(tag) if !tag.is_empty() => res2b.with_header("ETag", tag),
+        _ => res2b,
     }
     if is_post_fallback || route.deprecation_at.is_some() {
         let dep_ts = route.deprecation_at ?? 0i64
