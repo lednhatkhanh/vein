@@ -90,7 +90,7 @@ priv fn render_sidebar(active_slug: str, pages: [DocPage]) -> html.Html {
     }
     let groups_html = groups_buf.finish()
     html"""
-        <aside class="docs-sidebar"><details class="sidebar-details" open><summary>Docs Navigation</summary><div class="sidebar-groups">$groups_html<div class="sidebar-extensions"><strong>v0.2+ EXTENSIONS</strong><br>vein.grpc · vein.gql · marrow.*</div></div></details></aside>
+        <aside class="docs-sidebar"><details class="sidebar-details" open><summary>Docs Navigation</summary><div class="sidebar-groups">$groups_html<div class="sidebar-extensions"><strong>v0.2+ EXTENSIONS</strong><br>vein.grpc · vein.gql · Redis</div></div></details></aside>
         """
 }
 

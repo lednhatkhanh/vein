@@ -170,7 +170,7 @@ Exit codes: `0` ok / zero drift · `1` runtime error · `2` usage / drift / `--s
 Tracked canonically in [ROADMAP.md](./ROADMAP.md):
 - **Phase 4 · `M4.1` `vein.grpc`:** Proto3 generation & dual HTTP/gRPC trace propagation over `pkg/grpc`.
 - **Phase 4 · `M4.2` `vein.gql`:** Code-first GraphQL, `BatchFetcher`, `graphql-sse`/`graphql-ws`, and `std.meta` migration.
-- **Separate SQL/Redis Track:** `marrow.*` (`schema`, `query`, `migrate`, `test`) and optional multi-replica Redis store (`QueryHandleStore`).
+- **Optional Multi-Replica Redis Track:** Optional Redis backing for `QueryHandleStore` and distributed rate limiting (SQL apps use Blood's `pkg/sql` directly; `.sql`-file codegen is deferred outside Vein).
 
 </details>
 
