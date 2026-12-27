@@ -640,6 +640,24 @@ test "WsHub multi-task concurrent join/broadcast/evict/leave_all stress (zero sl
     }
 }
 
+priv fn ws_burst_worker(p: u16, start_ch: std.sync.Channel<u8>, close_frame: [u8]) -> bool needs { std.sys.Net } {
+    let _ = try start_ch.recv()
+    try {
+        for _ in 0..4 {
+            let (fd, tail, head) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+            defer std.sys.Net.close_quiet(move fd)
+            if !head.starts_with("HTTP/1.1 101") {
+                return false
+            }
+            std.sys.Net.send(fd, close_frame)?
+            let _ = recv_one_ws_frame(fd, mut tail)?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
 test "WebSocket connect/disconnect burst exercises reap_finished_ws cleanly" {
     let hub = WsHub.new(std.crypto.SipKey.from_bytes([22u8; 16]))
     defer hub.close()
@@ -695,18 +713,20 @@ test "WebSocket connect/disconnect burst exercises reap_finished_ws cleanly" {
                 .Ok(p) => {
                     let mask: [u8; 4] = [0x12u8, 0x34u8, 0x56u8, 0x78u8]
                     let close_frame = http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, [0x03u8, 0xe8u8], .Some(mask))
-                    let ok = try {
-                        for _ in 0..10 {
-                            let (fd, tail, head) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
-                            defer std.sys.Net.close_quiet(move fd)
-                            assert head.starts_with("HTTP/1.1 101")
-                            std.sys.Net.send(fd, close_frame.view_of())?
-                            let _ = recv_one_ws_frame(fd, mut tail)?
-                        }
-                        true
-                    } catch {
-                        std.sys.IoError { .. } => false,
+                    let start_ch = std.sync.Channel.new<u8>(4u64)
+                    defer std.sync.Channel.close_drain(move start_ch) { move _ => () }
+                    let c0 = fork { ws_burst_worker(p, start_ch, close_frame.view_of()) }
+                    let c1 = fork { ws_burst_worker(p, start_ch, close_frame.view_of()) }
+                    let c2 = fork { ws_burst_worker(p, start_ch, close_frame.view_of()) }
+                    let c3 = fork { ws_burst_worker(p, start_ch, close_frame.view_of()) }
+                    for _ in 0..4 {
+                        let _ = start_ch.try_send(1u8)
                     }
+                    let ok0 = std.tasks.Task.join_ok(move c0)
+                    let ok1 = std.tasks.Task.join_ok(move c1)
+                    let ok2 = std.tasks.Task.join_ok(move c2)
+                    let ok3 = std.tasks.Task.join_ok(move c3)
+                    let ok = ok0 && ok1 && ok2 && ok3
                     lc.request_shutdown()
                     let rc = std.tasks.Task.join_ok(move srv)
                     assert ok
@@ -715,5 +735,54 @@ test "WebSocket connect/disconnect burst exercises reap_finished_ws cleanly" {
             }
         }
         assert hub.member_count("room1") == 0u64
+    }
+}
+
+test "serve_unix_with_lifecycle emits sun_path byte-count hint for paths > 103 bytes" {
+    let long_sock = "/tmp/${std.text.repeat("s", 110u64)}.sock"
+    let hub = WsHub.new(std.crypto.SipKey.from_bytes([23u8; 16]))
+    defer hub.close()
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 23u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(23u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_srv = lc.share()
+    defer lc_srv.release()
+
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.MemFs(),
+        std.sys.Poll.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.None,
+        WsTestDispatcher(hub),
+    } {
+        let rc = serve_unix_with_lifecycle(
+            long_sock,
+            ServeConfig { workers: 1u64, unlink_stale_socket: false },
+            lc_srv,
+            { _h => () },
+            { => () },
+        )
+        assert rc == 1u8
+        let err_out = std.sys.Stdio.Capture.stderr_text()?
+        assert err_out.contains("sun_path")
+        assert err_out.contains("120 bytes")
     }
 }

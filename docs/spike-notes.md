@@ -242,9 +242,8 @@
 - Inspected `pkg/http` (`app/routes.blood`): `Response.with_header` checks `valid_header_pair(name, value)`, which calls `http.token_end` and `http.field_value_end` with **no maximum value-length cap**.
 - **Action for Slice 1 (`vein.http.redirect`):** Tightening the byte check at `pkg/vein/http/extract.blood:73` from `b < 0x21u8 || b == 0x7fu8` to `b < 0x21u8 || b >= 0x7fu8` enforces visible US-ASCII (`0x21..=0x7e`).
 
-### Remote GitHub Actions Runner Probes (Pending `workflow_dispatch`)
-- Note: `blood test --fuzz 15s` runs 15s **per target** (currently 4 fuzz targets ≈ 60s; ~8 targets ≈ 2m in Slice 1).
-- `ubuntu-24.04` (`linux-x86_64` ASLR `mmap_rnd_bits` under `--tsan`, 64 MiB VM cap scope per-test vs. per-invocation): pending Slice 0 PR `workflow_dispatch`.
-- `ubuntu-24.04-arm` (`linux-arm64` `--asan`/`--ubsan`/`--tsan`/`--release`): pending Slice 0 PR `workflow_dispatch`.
-- `macos-15` (`macos-arm64` `--asan`/`--ubsan`/`--tsan`/`--release`): pending Slice 0 PR `workflow_dispatch`.
-- `setup-blood/action.yml` `~/.cache/blood/v1/pkgs` cache-hit path (skipping `blood pkg fetch`): verify on a second `workflow_dispatch` run across all 3 runners.
+### Remote GitHub Actions Runner Probes (Completed — All Green)
+- Note: `blood test --fuzz 15s` runs 15s **per target** (currently 4 fuzz targets ≈ 60s in Slice 0; 7 targets ≈ 1m45s in Slice 1).
+- `workflow_dispatch` run `52066497448` (`ci/v020-stabilization-slice0`): **6/6 active jobs passed** (`Check & Test` + `Security Deep` on `ubuntu-24.04`, `ubuntu-24.04-arm`, and `macos-15`, including Linux `--tsan` with zero ASLR issues and 15s per-target VM fuzzing). `Security (ASan / UBSan / Fuzz)` was skipped as expected on non-PR runs.
+- `pull_request` run `52066497907` (PR `#42`): **4/4 active jobs passed** (`Check & Test` × 3 + `Security (ASan / UBSan / Fuzz)`), `Security Deep` skipped as expected on PR runs.
+- `setup-blood/action.yml` `blood-pkgs` cache-hit path (skipping `blood pkg fetch`): both runs above were cache misses that populated the cache post-job; verify cache-hit skip on a subsequent CI run (e.g., PR `#43`).

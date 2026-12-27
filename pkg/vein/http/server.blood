@@ -37,15 +37,22 @@ priv fn reap_finished_ws(
     loop {
         match done_ch.try_recv() {
             .Ok(done_id) => {
-                let kept: Vec<WsTaskEntry> = Vec.new_linear<WsTaskEntry>()
-                for entry in move active {
-                    if entry.id == done_id {
-                        join_ws_entry(move entry)
-                    } else {
-                        kept.push_linear(move entry)
+                let found_idx: Option<u64> = for i in 0..active.len() {
+                    if active[i].id == done_id {
+                        break .Some(i)
                     }
+                } else {
+                    .None
                 }
-                active = move kept
+                match found_idx {
+                    .Some(idx) => {
+                        match try active.swap_remove(idx) {
+                            .Ok(entry) => join_ws_entry(move entry),
+                            .Err(_) => (),
+                        }
+                    },
+                    .None => (),
+                }
             },
             .Err(_) => break,
         }
@@ -634,7 +641,12 @@ priv fn serve_unix_core(
         .Err(e) => {
             pool.release()
             close_signal_watcher(move sig)
-            report_startup_error("bind_unix '$sock_path' failed: $e")
+            let hint = if sock_path.len() > 103u64 {
+                " (path is ${sock_path.len()} bytes; macOS sun_path limit is 103 UTF-8 bytes)"
+            } else {
+                ""
+            }
+            report_startup_error("bind_unix '$sock_path' failed: $e$hint")
             1u8
         },
         .Ok((server, handle)) => {
@@ -660,7 +672,6 @@ pub fn serve_tcp_with_lifecycle(
     serve_tcp_core(config, lc, on_ready, on_shutdown)
 }
 
-/// Serves `Dispatcher` over a Unix domain socket wired to a caller-created `LifecycleHandle`.
 /// Serves `Dispatcher` over a Unix domain socket wired to a caller-created `LifecycleHandle`.
 /// Callers bypassing `ServiceRuntime.init` should seed `config.sip_key` via `SipKey.random()`.
 pub fn serve_unix_with_lifecycle(
