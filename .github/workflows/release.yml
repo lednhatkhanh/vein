@@ -24,7 +24,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate tag, CLI version, and extract CHANGELOG section
         id: version
@@ -101,7 +101,7 @@ jobs:
         run: ./scripts/security-check.sh deep
 
       - name: Upload release notes
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
@@ -127,7 +127,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Blood toolchain
         uses: ./.github/actions/setup-blood
@@ -174,7 +174,7 @@ jobs:
           cat "dist/${ARCHIVE}.sha256"
 
       - name: Upload packaged CLI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vein-cli-${{ matrix.target }}
           path: |
@@ -194,13 +194,13 @@ jobs:
       attestations: write
     steps:
       - name: Download release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: .
 
       - name: Download packaged CLI artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: vein-cli-*
           path: artifacts
@@ -215,7 +215,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: artifacts/*.tar.gz
 

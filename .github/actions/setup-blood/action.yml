@@ -49,7 +49,7 @@ runs:
 
     - name: Cache Blood toolchain
       id: cache-blood
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.blood/toolchains/v${{ inputs.version }}
         key: blood-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ steps.meta.outputs.sha256 }}
@@ -104,7 +104,7 @@ runs:
     - name: Cache Blood packages
       id: cache-blood-pkgs
       if: inputs.fetch-packages == 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cache/blood/v1/pkgs
         key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ hashFiles('package.lock') }}
