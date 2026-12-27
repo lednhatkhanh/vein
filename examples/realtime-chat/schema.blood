@@ -1,11 +1,6 @@
 namespace realtime_chat
 
 @derive(Eq, Show, std.Json)
-pub struct HealthOutput {
-    pub status: str
-}
-
-@derive(Eq, Show, std.Json)
 pub struct ChatMessage {
     pub room: str
     pub text: str
@@ -26,10 +21,7 @@ pub struct FeedFilterInput {
 /// `itemSchema` for SSE (`GET` + `QUERY`) and `101` upgrade metadata for WebSocket chat.
 pub fn chat_registry() -> vein.core.Registry {
     let reg = vein.core.Registry.new("realtime-chat", "0.1.0")
-    reg.add_type(vein.core.TypeDef {
-        name: "HealthOutput",
-        kind: .OutputObject { fields: [vein.core.FieldDef { name: "status", kind: vein.core.scalar_ref(.Str, true) }] },
-    })
+    reg.add_probes()
     reg.add_type(vein.core.TypeDef {
         name: "ChatMessage",
         doc: "Realtime chat message payload",
@@ -54,24 +46,6 @@ pub fn chat_registry() -> vein.core.Registry {
         kind: .InputObject {
             fields: [vein.core.FieldDef { name: "room", kind: vein.core.scalar_ref(.Str, true) }],
         },
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "health",
-        kind: .Query,
-        doc: "Liveness probe",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
-        security: .Public,
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "ready",
-        kind: .Query,
-        doc: "Readiness probe wired to ServerLifecycle",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
-        security: .Public,
     })
     reg.add_op(vein.core.OpDef {
         name: "post_message",

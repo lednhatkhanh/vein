@@ -1,11 +1,6 @@
 namespace notes_api
 
 @derive(Eq, Show, std.Json)
-pub struct HealthOutput {
-    pub status: str
-}
-
-@derive(Eq, Show, std.Json)
 pub struct Note {
     pub id: str
     pub title: str

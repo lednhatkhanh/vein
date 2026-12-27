@@ -56,7 +56,7 @@ priv fn bench_routes() -> Vec<vein.http.RouteSpec> {
 priv layer BenchDispatcher(
     query_cache: vein.http.QueryCache,
 ): vein.http.Dispatcher needs { std.sys.Clock } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         bench_routes()
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
@@ -68,7 +68,7 @@ priv layer BenchDispatcher(
     fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         match route_id {
             ROUTE_ITEM => {
-                let id = vein.http.path_u64(req, 0u64, "id")?
+                let id = vein.http.path_param<u64>(req, 0u64, "id")?
                 let input = vein.http.decode_json<ItemInput>(req)?
                 let v = vein.core.Violations.new()
                 v.require_non_empty("$.name", input.name)
@@ -99,7 +99,7 @@ priv layer BenchDispatcher(
 }
 
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let sip_key = match try std.crypto.SipKey.random() {
             .Ok(k) => k,
             .Err(_) => return 1u8,

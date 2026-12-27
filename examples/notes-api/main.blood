@@ -1,7 +1,7 @@
 namespace notes_api
 
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let sip_key = match try std.crypto.SipKey.random() {
             .Ok(k) => k,
             .Err(_) => return 1u8,

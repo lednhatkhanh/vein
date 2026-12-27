@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "types": [
     {
-      "name": "HealthOutput",
+      "name": "ProbeResponse",
       "doc": "",
       "kind": {
         "OutputObject": {
@@ -116,17 +116,19 @@
       "doc": "Liveness probe",
       "deprecated": null,
       "input_type": null,
-      "output_type": "HealthOutput",
-      "idempotent": true,
+      "output_type": "ProbeResponse",
+      "idempotent": false,
       "http": {
         "method": "GET",
         "path": "/healthz",
         "lane": "Inline",
-        "max_body": 1048576,
-        "accepted_media_types": [
+        "max_body": 0,
+        "accepted_media_types": [],
+        "produced_media_types": [
           "application/json"
         ],
         "query_params": [],
+        "path_params": [],
         "is_probe": true,
         "compat_post_fallback": false,
         "sunset": "",
@@ -138,20 +140,22 @@
     {
       "name": "ready",
       "kind": "Query",
-      "doc": "Readiness probe wired to ServerLifecycle",
+      "doc": "Readiness probe",
       "deprecated": null,
       "input_type": null,
-      "output_type": "HealthOutput",
-      "idempotent": true,
+      "output_type": "ProbeResponse",
+      "idempotent": false,
       "http": {
         "method": "GET",
         "path": "/readyz",
         "lane": "Inline",
-        "max_body": 1048576,
-        "accepted_media_types": [
+        "max_body": 0,
+        "accepted_media_types": [],
+        "produced_media_types": [
           "application/json"
         ],
         "query_params": [],
+        "path_params": [],
         "is_probe": true,
         "compat_post_fallback": false,
         "sunset": "",
@@ -172,11 +176,15 @@
         "method": "POST",
         "path": "/messages",
         "lane": "Worker",
-        "max_body": 1048576,
+        "max_body": null,
         "accepted_media_types": [
           "application/json"
         ],
+        "produced_media_types": [
+          "application/json"
+        ],
         "query_params": [],
+        "path_params": [],
         "is_probe": false,
         "compat_post_fallback": false,
         "sunset": "",
@@ -197,11 +205,15 @@
         "method": "GET",
         "path": "/events/feed",
         "lane": "Inline",
-        "max_body": 1048576,
+        "max_body": null,
         "accepted_media_types": [
           "application/json"
         ],
+        "produced_media_types": [
+          "application/json"
+        ],
         "query_params": [],
+        "path_params": [],
         "is_probe": false,
         "compat_post_fallback": false,
         "sunset": "",
@@ -222,11 +234,15 @@
         "method": "QUERY",
         "path": "/events/feed",
         "lane": "Inline",
-        "max_body": 1048576,
+        "max_body": null,
         "accepted_media_types": [
           "application/json"
         ],
+        "produced_media_types": [
+          "application/json"
+        ],
         "query_params": [],
+        "path_params": [],
         "is_probe": false,
         "compat_post_fallback": false,
         "sunset": "",
@@ -247,11 +263,15 @@
         "method": "GET",
         "path": "/ws/chat",
         "lane": "Inline",
-        "max_body": 1048576,
+        "max_body": null,
         "accepted_media_types": [
           "application/json"
         ],
+        "produced_media_types": [
+          "application/json"
+        ],
         "query_params": [],
+        "path_params": [],
         "is_probe": false,
         "compat_post_fallback": false,
         "sunset": "",

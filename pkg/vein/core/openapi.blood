@@ -146,37 +146,7 @@ priv fn write_problem_response(
 
 /// Extracts `{param}` template parameter names from an HTTP route path in declaration order.
 pub fn extract_path_params(path: str) -> Vec<str> {
-    let params: Vec<str> = []
-    let n = path.len()
-    let i: u64 = 0u64
-    while i < n {
-        if path.byte(i) == '{' {
-            let start = i + 1u64
-            let end = start
-            let closed = false
-            while end < n {
-                let c = path.byte(end)
-                if c == '}' {
-                    closed = true
-                    break
-                }
-                if c == '{' || c == '/' {
-                    break
-                }
-                end += 1u64
-            }
-            if closed {
-                let name = path[start..end].trim()
-                if !name.is_empty() && !params.contains(name) {
-                    params.push(name)
-                }
-                i = end + 1u64
-                continue
-            }
-        }
-        i += 1u64
-    }
-    params
+    scan_path_params(path)
 }
 
 priv fn write_security_requirements(mut w: std.json.Writer, reqs: [SecurityRequirement]) {
@@ -231,6 +201,15 @@ priv fn write_security_schemes(mut w: std.json.Writer, schemes: [SecuritySchemeD
     }
 }
 
+priv fn find_param_def(defs: [ParamDef], name: str) -> Option<ParamDef> {
+    for i in 0..defs.len() {
+        if defs[i].name.trim() == name {
+            return .Some(defs[i].clone())
+        }
+    }
+    .None
+}
+
 priv fn write_operation(
     mut w: std.json.Writer,
     op: OpDef,
@@ -262,16 +241,30 @@ priv fn write_operation(
                 true
             },
         }
-        let path_params = extract_path_params(hb.path)
+        let path_params = scan_path_params(hb.path)
         if path_params.len() > 0u64 || hb.query_params.len() > 0u64 || op.kind == .Stream {
             ow.field_array("parameters") { mut pw =>
                 for pi in 0..path_params.len() {
+                    let pname = path_params[pi]
+                    let pdef_opt = find_param_def(hb.path_params.view_of(), pname)
                     pw.object() { mut param =>
-                        param.field_str("name", path_params[pi])
+                        param.field_str("name", pname)
                         param.field_str("in", "path")
                         param.field_bool("required", true)
-                        param.field_object("schema") { mut sw =>
-                            sw.field_str("type", "string")
+                        match pdef_opt {
+                            .Some(pdef) => {
+                                if !pdef.doc.is_empty() {
+                                    param.field_str("description", pdef.doc)
+                                }
+                                param.field_object("schema") { mut sw =>
+                                    write_scalar_schema(mut sw, pdef.kind, true)
+                                }
+                            },
+                            .None => {
+                                param.field_object("schema") { mut sw =>
+                                    sw.field_str("type", "string")
+                                }
+                            },
                         }
                     }
                 }
@@ -314,7 +307,7 @@ priv fn write_operation(
                             }
                         } else {
                             for m in 0..hb.accepted_media_types.len() {
-                                cw.field_object(hb.accepted_media_types[m]) { mut mw =>
+                                cw.field_object(ascii_lower_str(hb.accepted_media_types[m].trim())) { mut mw =>
                                     mw.field_object("schema") { mut sw =>
                                         sw.field_str("$$ref", "#/components/schemas/$in_t")
                                     }
@@ -355,6 +348,16 @@ priv fn write_operation(
             "Created"
         } else if hb.success_status == 204u16 {
             "No Content"
+        } else if hb.success_status == 301u16 {
+            "Moved Permanently"
+        } else if hb.success_status == 302u16 {
+            "Found"
+        } else if hb.success_status == 303u16 {
+            "See Other"
+        } else if hb.success_status == 307u16 {
+            "Temporary Redirect"
+        } else if hb.success_status == 308u16 {
+            "Permanent Redirect"
         } else {
             "OK"
         }
@@ -363,6 +366,9 @@ priv fn write_operation(
                 okw.field_str("description", ok_desc)
                 okw.field_object("headers") { mut hw =>
                     write_header_schema(mut hw, "X-Request-Id")
+                    if is_redirect_status(hb.success_status) {
+                        write_header_schema(mut hw, "Location", "uri-reference")
+                    }
                     if op.kind == .Stream {
                         write_header_schema(mut hw, "Cache-Control")
                         write_header_schema(mut hw, "X-Accel-Buffering")
@@ -377,7 +383,7 @@ priv fn write_operation(
                         }
                     }
                 }
-                if hb.success_status != 204u16 {
+                if hb.success_status != 204u16 && !is_redirect_status(hb.success_status) {
                     if op.kind == .Stream {
                         okw.field_object("content") { mut cw =>
                             cw.field_object("text/event-stream") { mut mw =>
@@ -388,9 +394,11 @@ priv fn write_operation(
                         }
                     } else {
                         okw.field_object("content") { mut cw =>
-                            cw.field_object("application/json") { mut mw =>
-                                mw.field_object("schema") { mut sw =>
-                                    sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                            for pm in 0..hb.produced_media_types.len() {
+                                cw.field_object(ascii_lower_str(hb.produced_media_types[pm].trim())) { mut mw =>
+                                    mw.field_object("schema") { mut sw =>
+                                        sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                                    }
                                 }
                             }
                         }

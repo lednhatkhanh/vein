@@ -20,7 +20,7 @@ pub fn auth_registry() -> vein.core.Registry {
         vein.core.SecurityRequirement { scheme: "cookie" },
     ]
 
-    reg.add_type(vein.core.TypeDef.output("HealthOutput", [vein.core.FieldDef.str("status")]))
+    reg.add_probes()
     reg.add_type(vein.core.TypeDef.input("CredentialsInput", [
         vein.core.FieldDef.str("email"),
         vein.core.FieldDef.str("password"),
@@ -53,24 +53,6 @@ pub fn auth_registry() -> vein.core.Registry {
         vein.core.FieldDef.str("query"),
     ]))
 
-    reg.add_op(vein.core.OpDef {
-        name: "health",
-        kind: .Query,
-        doc: "Liveness probe",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
-        security: .Public,
-    })
-    reg.add_op(vein.core.OpDef {
-        name: "ready",
-        kind: .Query,
-        doc: "Readiness probe wired to ServerLifecycle",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
-        security: .Public,
-    })
     reg.add_op(vein.core.OpDef {
         name: "register",
         kind: .Mutation,

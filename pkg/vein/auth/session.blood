@@ -38,7 +38,7 @@ pub shareable service SessionStore {
 pub struct SessionConfig {
     pub scheme_name: str = "cookie"
     pub cookie: vein.http.CookiePolicy
-    pub csrf: vein.http.CsrfPolicy = vein.http.CsrfPolicy {}
+    pub csrf: vein.http.CsrfPolicy
     pub idle_ttl_secs: u64 = 1_800u64
     pub absolute_ttl_secs: u64 = 86_400u64
     pub touch_interval_secs: u64 = 300u64
@@ -174,7 +174,7 @@ pub layer SessionAuth(config: SessionConfig): vein.http.Authenticator needs { ve
             .Some(t) => t,
             .None => return vein.http.Authenticator.authenticate(req, hint),
         }
-        match vein.http.check_cookie_csrf(req, config.csrf) {
+        match vein.http.check_cookie_csrf(req, config.csrf, .Auto) {
             .Some(reason) => return .Rejected {
                 error: vein.core.forbidden("cross-site request rejected"),
                 reason,

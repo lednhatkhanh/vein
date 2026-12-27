@@ -1,7 +1,5 @@
 namespace tasks_api
 
-pub const ROUTE_HEALTH: u32 = vein.http.PROBE_HEALTH_ID
-pub const ROUTE_READY: u32 = vein.http.PROBE_READY_ID
 pub const ROUTE_LIST_TASKS: u32 = 10u32
 pub const ROUTE_CREATE_TASK: u32 = 11u32
 pub const ROUTE_GET_TASK: u32 = 12u32
@@ -23,26 +21,15 @@ pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
     sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
 }
 
-pub fn tasks_routes() -> Vec<vein.http.RouteSpec> {
-    let reg = tasks_registry()
-    let ids: [u32] = [
-        ROUTE_HEALTH,
-        ROUTE_READY,
-        ROUTE_LIST_TASKS,
-        ROUTE_CREATE_TASK,
-        ROUTE_GET_TASK,
-        ROUTE_UPDATE_TASK,
-        ROUTE_DELETE_TASK,
-        ROUTE_SEARCH_TASKS,
-    ]
-    let out: Vec<vein.http.RouteSpec> = []
-    for i in 0..reg.ops.len() {
-        match try vein.http.RouteSpec.from_op(ids[i], reg.ops[i]) {
-            .Ok(r) => out.push(r),
-            .Err(_) => (),
-        }
-    }
-    out
+pub fn tasks_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+    vein.http.routes_from_registry(tasks_registry(), [
+        vein.http.RouteEntry { op_name: "list_tasks", id: ROUTE_LIST_TASKS },
+        vein.http.RouteEntry { op_name: "create_task", id: ROUTE_CREATE_TASK },
+        vein.http.RouteEntry { op_name: "get_task", id: ROUTE_GET_TASK },
+        vein.http.RouteEntry { op_name: "update_task", id: ROUTE_UPDATE_TASK },
+        vein.http.RouteEntry { op_name: "delete_task", id: ROUTE_DELETE_TASK },
+        vein.http.RouteEntry { op_name: "search_tasks", id: ROUTE_SEARCH_TASKS },
+    ])?
 }
 
 priv fn validate_title(title: str) fails { vein.core.Error } {
@@ -50,6 +37,15 @@ priv fn validate_title(title: str) fails { vein.core.Error } {
     v.require_non_empty("$.title", title)
     v.require_max_len("$.title", title, 200u64)
     v.finish("invalid_title", "task title must be 1..=200 bytes")?
+}
+
+@derive(Copy, http.Query)
+priv struct ListTasksQuery {
+    pub done: Option<bool> = .None
+}
+
+priv fn list_done_filter(req: http.Request) -> Option<bool> fails { vein.core.Error } {
+    vein.http.decode_query<ListTasksQuery>(req)?.done
 }
 
 priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
@@ -65,8 +61,8 @@ priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
 pub layer TasksDispatcher(
     query_cache: vein.http.QueryCache,
 ): vein.http.Dispatcher needs { TaskStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.sys.Clock } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
-        tasks_routes()
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+        tasks_routes()?
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
         match vein.http.dispatch_probe(route_id) {
@@ -86,7 +82,7 @@ pub layer TasksDispatcher(
         match eff_id {
             ROUTE_LIST_TASKS => {
                 let p = vein.http.require_scope(ctx, "tasks:read")?
-                let done_filter = vein.http.query_bool(req, "done")?
+                let done_filter = list_done_filter(req)?
                 let items = vein.trace.in_span_result(mut ctx, "tasks.store.list", .Internal) { mut _child =>
                     try TaskStore.list(p.subject, done_filter, trace_id)
                 }?
@@ -103,7 +99,7 @@ pub layer TasksDispatcher(
             },
             ROUTE_GET_TASK => {
                 let p = vein.http.require_scope(ctx, "tasks:read")?
-                let id = vein.http.path_u64(req, 0u64, "id")?
+                let id = vein.http.path_param<u64>(req, 0u64, "id")?
                 let task = vein.trace.in_span_result(mut ctx, "tasks.store.get", .Internal) { mut _child =>
                     try TaskStore.get(p.subject, id.to_i64(), trace_id)
                 }?
@@ -111,7 +107,7 @@ pub layer TasksDispatcher(
             },
             ROUTE_UPDATE_TASK => {
                 let p = vein.http.require_scope(ctx, "tasks:write")?
-                let id = vein.http.path_u64(req, 0u64, "id")?
+                let id = vein.http.path_param<u64>(req, 0u64, "id")?
                 let input = vein.http.decode_json<UpdateTaskInput>(req)?
                 match input.title {
                     .Some(t) => validate_title(t)?,
@@ -124,7 +120,7 @@ pub layer TasksDispatcher(
             },
             ROUTE_DELETE_TASK => {
                 let p = vein.http.require_scope(ctx, "tasks:write")?
-                let id = vein.http.path_u64(req, 0u64, "id")?
+                let id = vein.http.path_param<u64>(req, 0u64, "id")?
                 let deleted = vein.trace.in_span_result(mut ctx, "tasks.store.delete", .Internal) { mut _child =>
                     try TaskStore.delete(p.subject, id.to_i64(), trace_id)
                 }?

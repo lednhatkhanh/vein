@@ -7,37 +7,24 @@ pub fn query(target: str) -> http.TestReq {
 
 /// Socket-free `http.Exchange` test layer that dispatches BOTH `Inline` AND `Worker` routes
 /// (per Phase 0 P0-2: `http.TestServer` calls `Exchange.handle` for all `BodyPlan`s, bypassing `WorkerHandler`).
-/// Shares `vein.http.check_request_head` and `vein.http.execute_request_compiled` so tests match
+/// Compiles `CompiledRoutes` once per `App` / `with_app` (never per request) and shares
+/// `vein.http.check_request_head` and `vein.http.execute_request_compiled` so tests match
 /// production `check_head`, `RequestIdPolicy`, `OPTIONS` discovery, and telemetry behavior verbatim.
-pub layer TestExchange(config: vein.http.ServerOptions): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+pub layer TestExchange(config: vein.http.ServerOptions, compiled: vein.http.CompiledRoutes): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        let compiled = vein.http.CompiledRoutes.compile(vein.http.Dispatcher.routes(), config.cors_origins, config.cors_allow_headers, config.cors_allow_credentials)?
         vein.http.register_compiled_routes(mut b, compiled)?
     }
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
-        match try vein.http.CompiledRoutes.compile(vein.http.Dispatcher.routes(), config.cors_origins, config.cors_allow_headers, config.cors_allow_credentials) {
-            .Ok(compiled) => vein.http.check_request_head(meta, req, config, compiled),
-            .Err(_) => .Proceed,
-        }
+        vein.http.check_request_head(meta, req, config, compiled)
     }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let all_routes = vein.http.Dispatcher.routes()
-        let use_worker = match vein.http.find_route(all_routes.view_of(), meta.route_id) {
+        let use_worker = match vein.http.find_route(compiled.routes.view_of(), meta.route_id) {
             .Some(r) => r.lane == .Worker,
             .None => false,
         }
-        match try vein.http.CompiledRoutes.compile(all_routes, config.cors_origins, config.cors_allow_headers, config.cors_allow_credentials) {
-            .Ok(compiled) => {
-                let no_rt: Option<vein.http.RealtimeHandle> = .None
-                defer vein.http.RealtimeHandle.release_opt(move no_rt)
-                vein.http.execute_request_compiled(meta, mut req, config, compiled, use_worker, no_rt)
-            },
-            .Err(_) => {
-                let rid = vein.trace.Tracer.next_request_id()
-                let ctx = vein.core.Context.new(rid, .Http)
-                http.Outcome.Reply(vein.http.error_to_response(vein.core.internal(rid), config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate))
-            },
-        }
+        let no_rt: Option<vein.http.RealtimeHandle> = .None
+        defer vein.http.RealtimeHandle.release_opt(move no_rt)
+        vein.http.execute_request_compiled(meta, mut req, config, compiled, use_worker, no_rt)
     }
     fn on_send(_meta: http.RequestMeta, mut _head: http.ResponseHead) {}
     fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {

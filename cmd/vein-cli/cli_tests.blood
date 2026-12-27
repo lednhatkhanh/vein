@@ -74,7 +74,7 @@ test "vein guide and completion under Stdio.Capture" {
         let rc_ver = run_cli(["--version"])
         assert rc_ver == EXIT_OK
         let out_ver = std.sys.Stdio.Capture.stdout_text()?
-        assert out_ver.contains("0.1.0")
+        assert out_ver.contains(VEIN_VERSION)
         std.sys.Stdio.Capture.clear_stdout()
 
         let rc_comp = run_cli(["completion", "zsh"])
@@ -103,11 +103,13 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
         assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\"")
         assert pkg_src.contains("Dep { name: \"otel\"")
         let schema_src = std.sys.Fs.read_text("/ws/demo/schema.blood")?
-        assert schema_src.contains("RouteSpec.from_op")
+        assert schema_src.contains("routes_from_registry")
+        assert schema_src.contains("add_probes()")
+        assert !schema_src.contains(".Err(_) => ()")
         let main_src = std.sys.Fs.read_text("/ws/demo/main.blood")?
         assert main_src.contains("ServiceRuntime.init")
         assert main_src.contains("dispatch_probe")
-        assert main_src.contains("http.Client.Host")
+        assert !main_src.contains("http.Client.Host")
         assert scan_unaudited_crypto("/ws/demo/main.blood", main_src, "error").len() == 0u64
         std.sys.Stdio.Capture.clear_stdout()
 
@@ -325,7 +327,7 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
         assert std.sys.Fs.read_text("/edge/.gitignore")?.contains(".env")
         let edge_main = std.sys.Fs.read_text("/edge/main.blood")?
         assert edge_main.contains("ServiceRuntime.init")
-        assert edge_main.contains("http.Client.Host")
+        assert !edge_main.contains("http.Client.Host")
         std.sys.Stdio.Capture.clear_stdout()
 
         assert run_cli(["new", "tmpl-app", "--dir", "/tmpl", "--preset", "https://example.com/vein-template.git", "--dry-run", "--json"]) == EXIT_OK
@@ -344,7 +346,7 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
         assert diag_out.contains("unredacted_config_secret")
         assert diag_out.contains("api_key")
         assert !diag_out.contains("safe_token")
-        assert diag_out.contains("untraced_http_client")
+        assert !diag_out.contains("untraced_http_client")
         assert diag_out.contains("wildcard_cors_origins")
         assert diag_out.contains("wildcard_ws_origins")
         std.sys.Stdio.Capture.clear_stdout()
@@ -363,6 +365,46 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
         assert !ok_diag.contains("page_token")
         assert !ok_diag.contains("next_token")
         assert ok_diag.contains("custom_token")
-        assert ok_diag.contains("untraced_http_client")
+        assert !ok_diag.contains("untraced_http_client")
+    }
+}
+
+test "vein doctor bans SQL/Redis deps in pkg/vein/* and cmd/vein-cli deps only (exit 2)" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/sqlbad/pkg/vein/demo")?
+        std.sys.write_text("/sqlbad/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/sqlbad/pkg/vein/demo/package.blood", "Package {\n    name: \"vein.demo\"\n    caps: []\n    deps: [\n        Dep { name: \"sql.pg\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/sqlbad", "--json"]) == EXIT_USAGE_OR_DRIFT
+        let sqlbad_out = std.sys.Stdio.Capture.stdout_text()?
+        assert sqlbad_out.contains("banned_core_dep")
+        assert sqlbad_out.contains("sql.pg")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        std.sys.Fs.make_dir_all("/cliban/cmd/vein-cli")?
+        std.sys.write_text("/cliban/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/cliban/cmd/vein-cli/package.blood", "Package {\n    name: \"vein-cli\"\n    caps: []\n    deps: [\n        Dep { name: \"redis\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/cliban", "--json"]) == EXIT_USAGE_OR_DRIFT
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("banned_core_dep")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // test_deps and examples/* are exempt from core SQL/Redis ban.
+        std.sys.Fs.make_dir_all("/sqlok/pkg/vein/demo")?
+        std.sys.Fs.make_dir_all("/sqlok/examples/app")?
+        std.sys.write_text("/sqlok/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/sqlok/pkg/vein/demo/package.blood", "Package {\n    name: \"vein.demo\"\n    caps: []\n    deps: []\n    test_deps: [\n        Dep { name: \"sql.sqlite\", source: .Blood }\n    ]\n}\n")?
+        std.sys.write_text("/sqlok/examples/app/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: [\n        Dep { name: \"sql.pg\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/sqlok", "--strict", "--json"]) == EXIT_OK
+
+        // String literal containing `deps: [...]` must not shadow real deps, and `rename:` must not false-positive.
+        std.sys.Fs.make_dir_all("/sqlshadow/pkg/vein/demo")?
+        std.sys.write_text("/sqlshadow/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/sqlshadow/pkg/vein/demo/package.blood", "Package {\n    name: \"deps: [not real]\"\n    caps: []\n    deps: [\n        Dep { name: \"sql.pg\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/sqlshadow", "--json"]) == EXIT_USAGE_OR_DRIFT
+        std.sys.Stdio.Capture.clear_stdout()
+
+        std.sys.Fs.make_dir_all("/sqlrename/pkg/vein/demo")?
+        std.sys.write_text("/sqlrename/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/sqlrename/pkg/vein/demo/package.blood", "Package {\n    name: \"vein.demo\"\n    caps: []\n    deps: [\n        Dep { rename: \"pg\", name: \"vein.core\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/sqlrename", "--strict", "--json"]) == EXIT_OK
     }
 }

@@ -328,12 +328,14 @@ pub fn with_live_tcp<R: ?Discard>(
         port: 0u16,
         workers: config.workers,
         max_in_flight: config.max_in_flight,
+        max_body_bytes: config.max_body_bytes,
         retry_after_secs: config.retry_after_secs,
         drain_ms: config.drain_ms,
         pre_stop_ms: config.pre_stop_ms,
         unlink_stale_socket: config.unlink_stale_socket,
         max_ws_connections: config.max_ws_connections,
         ws_handover_queue: config.ws_handover_queue,
+        sip_key: config.sip_key,
         options: config.options.clone(),
     }
     let (res, rc) = scope {

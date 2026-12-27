@@ -1,14 +1,14 @@
 namespace tasks_api
 
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let db_path = std.sys.Env.var("TASKS_DB_PATH") ?? "./tasks.db"
         let proxy_secret: Option<vein.config.NonEmptySecret> = match std.sys.Env.var("VEIN_PROXY_SECRET") {
-            .Some(raw) if !raw.trim().is_empty() => match try config.Value.from_config<vein.config.NonEmptySecret>(raw, "VEIN_PROXY_SECRET", .Env { name: "VEIN_PROXY_SECRET" }) {
+            .Some(_) => match try vein.config.env_secret("VEIN_PROXY_SECRET") {
                 .Ok(s) => .Some(s),
                 .Err(_) => return 2u8,
             },
-            _ => .None,
+            .None => .None,
         }
         let sip_key = match try std.crypto.SipKey.random() {
             .Ok(k) => k,
@@ -32,12 +32,18 @@ pub fn main() -> u8 {
             .Err(_) => return 1u8,
         }
         defer { qc.close(); qc.release() }
-        let auth_cfg = vein.http.ProxyAuthConfig {
+        let auth_cfg = match try vein.http.ProxyAuthConfig.init(vein.http.ProxyAuthConfig {
             tenant_header: "x-auth-tenant",
-            proxy_secret_header: if proxy_secret.is_some() { "x-vein-proxy-secret" } else { "" },
             proxy_secret,
+        }, svc.bind_exposure()) {
+            .Ok(c) => c,
+            .Err(_) => return 2u8,
         }
-        let policy = match try vein.http.AuthPolicy.from_registry(tasks_registry(), tasks_routes().view_of()) {
+        let routes = match try tasks_routes() {
+            .Ok(r) => r,
+            .Err(_) => return 1u8,
+        }
+        let policy = match try vein.http.AuthPolicy.from_registry(tasks_registry(), routes.view_of()) {
             .Ok(p) => p,
             .Err(_) => return 1u8,
         }

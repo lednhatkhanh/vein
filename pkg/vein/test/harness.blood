@@ -131,87 +131,106 @@ pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer, vein.http.Ser
     fn release_reactor(_reactor_id: u64) {}
 }
 
-/// Socket-free application client bound to a `Harness`'s `TestExchange`.
+/// Socket-free application client bound to a `Harness`'s pre-compiled `TestExchange`.
 pub struct App {
     pub config: HarnessConfig
+    priv compiled: vein.http.CompiledRoutes
     priv client: Client
 }
 
 pub fn App.call(app: App, req: http.TestReq) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.call(req)
     }
 }
 
 pub fn App.get(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.get(target)
     }
 }
 
 pub fn App.post_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.post_json(target, body)
     }
 }
 
 pub fn App.post_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.post_json_of<T>(target, payload)
     }
 }
 
 pub fn App.put_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.put_json(target, body)
     }
 }
 
 pub fn App.put_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.put_json_of<T>(target, payload)
     }
 }
 
 pub fn App.patch_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.patch_json(target, body)
     }
 }
 
 pub fn App.patch_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.patch_json_of<T>(target, payload)
     }
 }
 
 pub fn App.delete(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.delete(target)
     }
 }
 
 pub fn App.query_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.query_json(target, body)
     }
 }
 
 pub fn App.query_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server) } {
+    provide { TestExchange(app.config.server, app.compiled) } {
         app.client.query_json_of<T>(target, payload)
     }
 }
 
-/// Compiles `Client` under `TestExchange(h.config.server)` and invokes `body(app)`.
+/// Compiles `CompiledRoutes` once, builds `Client` under `TestExchange(h.config.server, compiled)`,
+/// and invokes `body(app)`.
 pub fn with_app<R: ?Discard>(
     h: Harness,
     body: App -> R fails E,
 ) -> R needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } fails { http.RouteConflict, E } {
-    let client = provide { TestExchange(h.config.server) } {
+    let raw_routes = match try vein.http.Dispatcher.routes() {
+        .Ok(r) => r,
+        .Err(e) => {
+            fail http.RouteConflict.InvalidPattern {
+                index: 0u64,
+                path: "",
+                reason: "Dispatcher.routes() failed: ${e.message()}",
+            }
+        },
+    }
+    let compiled = vein.http.CompiledRoutes.compile(
+        raw_routes,
+        h.config.server.cors_origins,
+        h.config.server.cors_allow_headers,
+        h.config.server.cors_allow_credentials,
+        1_048_576u64,
+    )?
+    let client = provide { TestExchange(h.config.server, compiled) } {
         Client.new()?
     }
-    let app = App { config: h.config.clone(), client }
+    let app = App { config: h.config.clone(), compiled, client }
     body(app)?
 }
 

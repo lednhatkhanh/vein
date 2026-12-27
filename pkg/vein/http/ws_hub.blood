@@ -1,0 +1,273 @@
+namespace vein.http
+
+priv struct WsHubMember {
+    conn_id: http.ConnId
+    sender: WsSender
+}
+
+priv struct WsRoomBucket {
+    name: str
+    members: Vec<WsHubMember>
+}
+
+priv struct WsHubState {
+    room_idx: std.SecureMap<str, u64>
+    rooms: Vec<WsRoomBucket>
+    total_members: u64 = 0u64
+    max_members: u64 = 4_096u64
+    max_rooms: u64 = 256u64
+    evicted_count: u64 = 0u64
+}
+
+/// HashDoS-resistant, room-scoped WebSocket broadcast hub.
+/// Uses a `SipHash`-keyed `SecureMap<str, u64>` index into linear `WsRoomBucket` storage
+/// so `WsSender` handles stay strictly linear and are released in `close` / `leave_all`.
+/// Invokes `waker.wake()` outside the hub mutex and marks slow consumers evicted
+/// via `WsSender.evicted` so `run_ws_loop` closes with `1008` even when outbound queues are full.
+pub struct WsHub {
+    priv state: std.sync.Shared<std.sync.Mutex<WsHubState>>
+}
+
+pub fn WsHub.new(
+    sip_key: std.crypto.SipKey,
+    max_rooms: u64 = 256u64,
+    max_members: u64 = 4_096u64,
+) -> WsHub {
+    WsHub {
+        state: std.sync.Shared.new_mutex<WsHubState>(WsHubState {
+            room_idx: std.SecureMap.with_key<str, u64>(sip_key),
+            rooms: Vec.new_linear<WsRoomBucket>(),
+            max_rooms: if max_rooms == 0u64 { 256u64 } else { max_rooms },
+            max_members: if max_members == 0u64 { 4_096u64 } else { max_members },
+        }),
+    }
+}
+
+pub fn WsHub.share(hub: WsHub) -> WsHub {
+    WsHub { state: hub.state.share() }
+}
+
+priv fn release_member_vec(move members: Vec<WsHubMember>) {
+    members.drain_with { move m =>
+        let WsHubMember { conn_id: _, sender } = move m
+        sender.release()
+    }
+}
+
+pub fn WsHub.close(move hub: WsHub) {
+    std.sync.Shared.release_mutex_with(move hub.state) { move st =>
+        let WsHubState { rooms, .. } = move st
+        rooms.drain_with { move b =>
+            let WsRoomBucket { name: _, members } = move b
+            release_member_vec(move members)
+        }
+    }
+}
+
+priv fn drain_rooms_in_order(mut rooms: Vec<WsRoomBucket>) -> Vec<WsRoomBucket> {
+    let rev = Vec.new_linear<WsRoomBucket>()
+    while rooms.len() > 0u64 {
+        match try rooms.pop_linear() {
+            .Ok(b) => rev.push_linear(move b),
+            .Err(_) => break,
+        }
+    }
+    rev
+}
+
+priv fn release_room_vec(move rooms: Vec<WsRoomBucket>) {
+    rooms.drain_with { move b =>
+        let WsRoomBucket { name: _, members } = move b
+        release_member_vec(move members)
+    }
+}
+
+/// Joins `room` with `sender`. Duplicate `(room, conn_id)` is a no-op releasing `move sender`.
+/// Returns distinct `ws_room_limit_exceeded` vs `ws_member_limit_exceeded` errors on capacity overflow.
+pub fn WsHub.join(hub: WsHub, room: str, move sender: WsSender) fails { vein.core.Error } {
+    let err_code: Option<str> = .None
+    let rejected: Option<WsSender> = std.sync.Shared.with_mutex(hub.state) { mut st =>
+        let cid = sender.conn_id()
+        match st.room_idx.get_cloned_str(room) {
+            .Some(target_idx) => {
+                let dup = for i in 0..st.rooms[target_idx].members.len() {
+                    if st.rooms[target_idx].members[i].conn_id == cid {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if dup {
+                    return .Some(move sender)
+                }
+                if st.total_members >= st.max_members {
+                    err_code = .Some("ws_member_limit_exceeded")
+                    return .Some(move sender)
+                }
+                st.rooms[target_idx].members.push_linear(WsHubMember { conn_id: cid, sender: move sender })
+                st.total_members += 1u64
+                .None
+            },
+            .None => {
+                if st.rooms.len() >= st.max_rooms {
+                    err_code = .Some("ws_room_limit_exceeded")
+                    return .Some(move sender)
+                }
+                if st.total_members >= st.max_members {
+                    err_code = .Some("ws_member_limit_exceeded")
+                    return .Some(move sender)
+                }
+                let fresh: Vec<WsHubMember> = Vec.new_linear<WsHubMember>()
+                fresh.push_linear(WsHubMember { conn_id: cid, sender: move sender })
+                let idx = st.rooms.len()
+                st.rooms.push_linear(WsRoomBucket { name: room.clone(), members: move fresh })
+                st.room_idx.insert(room.clone(), idx)
+                st.total_members += 1u64
+                .None
+            },
+        }
+    }
+    match move rejected {
+        .Some(s) => s.release(),
+        .None => (),
+    }
+    match err_code {
+        .Some(code) => fail vein.core.unavailable(code),
+        .None => (),
+    }
+}
+
+pub fn WsHub.leave_all(hub: WsHub, conn_id: http.ConnId) {
+    let removed: Vec<WsSender> = std.sync.Shared.with_mutex(hub.state) { mut st =>
+        let dropped: Vec<WsSender> = Vec.new_linear<WsSender>()
+        let rev = drain_rooms_in_order(mut st.rooms)
+        while rev.len() > 0u64 {
+            let b = match try rev.pop_linear() {
+                .Ok(x) => x,
+                .Err(_) => break,
+            }
+            let WsRoomBucket { name, members } = move b
+            let kept: Vec<WsHubMember> = Vec.new_linear<WsHubMember>()
+            for m in move members {
+                let WsHubMember { conn_id: cid, sender } = move m
+                if cid == conn_id {
+                    if st.total_members > 0u64 {
+                        st.total_members -= 1u64
+                    }
+                    dropped.push_linear(move sender)
+                } else {
+                    kept.push_linear(WsHubMember { conn_id: cid, sender: move sender })
+                }
+            }
+            if kept.len() > 0u64 {
+                st.room_idx.insert(name.clone(), st.rooms.len())
+                st.rooms.push_linear(WsRoomBucket { name, members: move kept })
+            } else {
+                let _ = st.room_idx.remove(name)
+                release_member_vec(move kept)
+            }
+        }
+        release_room_vec(move rev)
+        dropped
+    }
+    removed.drain_with { move s => s.release() }
+}
+
+pub fn WsHub.member_count(hub: WsHub, room: str) -> u64 {
+    std.sync.Shared.with_mutex(hub.state) { mut st =>
+        match st.room_idx.get_cloned_str(room) {
+            .Some(idx) => st.rooms[idx].members.len(),
+            .None => 0u64,
+        }
+    }
+}
+
+pub fn WsHub.evicted_slow_consumers(hub: WsHub) -> u64 {
+    std.sync.Shared.with_mutex(hub.state) { mut st =>
+        st.evicted_count
+    }
+}
+
+priv fn broadcast_impl(hub: WsHub, room: str, is_text: bool, text: str, data: [u8]) -> u64 {
+    let sent: u64 = 0u64
+    let wakes: Vec<std.sys.Waker> = Vec.new_linear<std.sys.Waker>()
+    let evicted_senders: Vec<WsSender> = Vec.new_linear<WsSender>()
+
+    std.sync.Shared.with_mutex(hub.state) { mut st =>
+        match st.room_idx.get_cloned_str(room) {
+            .Some(target_idx) => {
+                let rev = drain_rooms_in_order(mut st.rooms)
+                let pos: u64 = 0u64
+                while rev.len() > 0u64 {
+                    let b = match try rev.pop_linear() {
+                        .Ok(x) => x,
+                        .Err(_) => break,
+                    }
+                    let WsRoomBucket { name, members } = move b
+                    if pos == target_idx {
+                        let kept: Vec<WsHubMember> = Vec.new_linear<WsHubMember>()
+                        for m in move members {
+                            let WsHubMember { conn_id, sender } = move m
+                            let outcome = if is_text {
+                                sender.try_enqueue_text_no_wake(text)
+                            } else {
+                                sender.try_enqueue_binary_no_wake(data)
+                            }
+                            match outcome {
+                                .Sent => {
+                                    sent += 1u64
+                                    wakes.push_linear(sender.share_waker())
+                                    kept.push_linear(WsHubMember { conn_id, sender: move sender })
+                                },
+                                .Full => {
+                                    sender.mark_evicted()
+                                    wakes.push_linear(sender.share_waker())
+                                    st.evicted_count += 1u64
+                                    if st.total_members > 0u64 {
+                                        st.total_members -= 1u64
+                                    }
+                                    evicted_senders.push_linear(move sender)
+                                },
+                                .Closed => {
+                                    if st.total_members > 0u64 {
+                                        st.total_members -= 1u64
+                                    }
+                                    evicted_senders.push_linear(move sender)
+                                },
+                            }
+                        }
+                        if kept.len() > 0u64 {
+                            st.room_idx.insert(name.clone(), st.rooms.len())
+                            st.rooms.push_linear(WsRoomBucket { name, members: move kept })
+                        } else {
+                            let _ = st.room_idx.remove(name)
+                            release_member_vec(move kept)
+                        }
+                    } else {
+                        st.room_idx.insert(name.clone(), st.rooms.len())
+                        st.rooms.push_linear(WsRoomBucket { name, members: move members })
+                    }
+                    pos += 1u64
+                }
+                release_room_vec(move rev)
+            },
+            .None => (),
+        }
+    }
+
+    // Wake and release strictly outside the hub mutex.
+    wakes.drain_with { move w =>
+        w.wake()
+        w.release()
+    }
+    evicted_senders.drain_with { move s => s.release() }
+    sent
+}
+
+pub fn WsHub.broadcast_text(hub: WsHub, room: str, text: str) -> u64 {
+    broadcast_impl(hub, room, true, text, [])
+}
+
+pub fn WsHub.broadcast_binary(hub: WsHub, room: str, data: [u8]) -> u64 {
+    broadcast_impl(hub, room, false, "", data)
+}

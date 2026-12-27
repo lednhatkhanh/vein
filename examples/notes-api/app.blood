@@ -1,10 +1,8 @@
 namespace notes_api
 
-pub const ROUTE_HEALTH: u32 = 1u32
 pub const ROUTE_LIST_NOTES: u32 = 2u32
 pub const ROUTE_CREATE_NOTE: u32 = 3u32
 pub const ROUTE_SEARCH_NOTES: u32 = 4u32
-pub const ROUTE_READY: u32 = 5u32
 
 pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
     id: ROUTE_SEARCH_NOTES,
@@ -20,17 +18,12 @@ pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
     sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
 }
 
-pub fn notes_routes() -> Vec<vein.http.RouteSpec> {
-    let reg = notes_registry()
-    let ids: [u32] = [ROUTE_HEALTH, ROUTE_READY, ROUTE_LIST_NOTES, ROUTE_CREATE_NOTE, ROUTE_SEARCH_NOTES]
-    let out: Vec<vein.http.RouteSpec> = []
-    for i in 0..reg.ops.len() {
-        match try vein.http.RouteSpec.from_op(ids[i], reg.ops[i]) {
-            .Ok(r) => out.push(r),
-            .Err(_) => (),
-        }
-    }
-    out
+pub fn notes_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+    vein.http.routes_from_registry(notes_registry(), [
+        vein.http.RouteEntry { op_name: "list_notes", id: ROUTE_LIST_NOTES },
+        vein.http.RouteEntry { op_name: "create_note", id: ROUTE_CREATE_NOTE },
+        vein.http.RouteEntry { op_name: "search_notes", id: ROUTE_SEARCH_NOTES },
+    ])?
 }
 
 priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
@@ -83,20 +76,13 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
 pub layer NotesDispatcher(
     query_cache: vein.http.QueryCache,
 ): vein.http.Dispatcher needs { NotesStore, vein.http.ServerLifecycle, Enricher, vein.trace.Tracer, std.sys.Clock } {
-    fn routes() -> Vec<vein.http.RouteSpec> {
-        notes_routes()
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+        notes_routes()?
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match route_id {
-            ROUTE_HEALTH => http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ok" }),
-            ROUTE_READY => {
-                if vein.http.ServerLifecycle.is_ready() {
-                    http.Response.json<HealthOutput>(200u16, HealthOutput { status: "ready" })
-                } else {
-                    http.Response.json<HealthOutput>(503u16, HealthOutput { status: "draining" })
-                }
-            },
-            _ => fail vein.core.not_found("route", std.text.show(route_id)),
+        match vein.http.dispatch_probe(route_id) {
+            .Some(res) => return res,
+            .None => fail vein.core.not_found("route", std.text.show(route_id)),
         }
     }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
@@ -117,6 +103,7 @@ pub layer NotesDispatcher(
                 http.Response.json<NoteListOutput>(200u16, NoteListOutput { notes: items })
             },
             ROUTE_CREATE_NOTE => {
+                let _ = vein.http.require_scope(ctx, "notes:write")?
                 let input = parse_create_note(req)?
                 let created = vein.trace.in_span(mut ctx, "notes.store.create", .Internal) { mut _child =>
                     NotesStore.create(input.title, input.body)
@@ -164,7 +151,7 @@ pub layer RequestGuard: vein.http.Dispatcher needs { vein.http.Dispatcher, std.L
             std.log.Field.Str("path", path),
         ])
         if ctx.principal.is_none() {
-            ctx.principal = .Some(vein.core.Principal { subject: "anonymous", scopes: ["notes:read", "notes:write"] })
+            ctx.principal = .Some(vein.core.Principal { subject: "anonymous", scopes: ["notes:read"] })
         }
         let res = vein.http.Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
         res.with_header("X-Content-Type-Options", "nosniff")
