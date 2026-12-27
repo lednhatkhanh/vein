@@ -527,7 +527,7 @@ pub fn build_search_index_json(rendered: [RenderedPage]) -> str {
     w.field_str("title", "Performance & Benchmarks")
     w.field_str("group", "SITE")
     w.field_str("url", "/benchmarks")
-    w.field_str("summary", "2x3 benchmarks vs Go net/http and Rust Axum: 107,262 RPS GET /ping, 11.1 MiB RSS.")
+    w.field_str("summary", "2x3 benchmarks vs Go net/http and Rust Axum: 92,585 RPS GET /ping, 6.6 MiB RSS.")
     w.field_str("kind", "page")
     w.end_object()
     for i in 0..rendered.len() {
@@ -590,7 +590,7 @@ pub fn render_llms_txt(pages: [DocPage]) -> str {
     buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.23 (v0.1.0 Ready).\n\n")
     buf.push_str("## Top-Level Endpoints\n\n")
     buf.push_str("- [Home](/index.md): Overview, dual-lane runtime, RFC 10008 QUERY, realtime SSE/WS, and performance snapshot.\n")
-    buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (107,262 RPS GET /ping).\n")
+    buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (92,585 RPS GET /ping, 6.6 MiB RSS).\n")
     buf.push_str("- [Guides](/guides.md): Task-oriented guides index mirrored in `vein guide <topic>`.\n")
     buf.push_str("- [Packages](/packages.md): 7 packages (6 core + opt-in vein.auth), capability ceilings, and CLI.\n")
     buf.push_str("- [Full Documentation Bundle](/llms-full.txt): Combined Markdown corpus for coding agents.\n\n")

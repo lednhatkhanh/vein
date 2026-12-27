@@ -43,6 +43,10 @@ pub fn main() -> u8 {
             .Ok(r) => r,
             .Err(_) => return 1u8,
         }
+        let search_route = match try vein.http.require_route(routes.view_of(), ROUTE_SEARCH_TASKS) {
+            .Ok(r) => r,
+            .Err(_) => return 1u8,
+        }
         let policy = match try vein.http.AuthPolicy.from_registry(tasks_registry(), routes.view_of()) {
             .Ok(p) => p,
             .Err(_) => return 1u8,
@@ -53,7 +57,7 @@ pub fn main() -> u8 {
             TaskStore.Sqlite(db_path, db_lock),
             vein.http.Authenticator.None,
             vein.http.ProxyAuth(auth_cfg),
-            TasksDispatcher(qc),
+            TasksDispatcher(qc, search_route),
             vein.http.AuthLayer(policy),
         } {
             svc.serve()

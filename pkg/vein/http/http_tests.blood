@@ -285,6 +285,18 @@ test "routes_from_registry binds 1-to-1 by op_name and rejects drift and invalid
     let r_list = find_route(routes.view_of(), 1u32) ?? fail vein.core.internal("missing list")
     let r_search = find_route(routes.view_of(), 2u32) ?? fail vein.core.internal("missing search")
     let r_me = find_route(routes.view_of(), 10u32) ?? fail vein.core.internal("missing me")
+    let req_search = require_route(routes.view_of(), 2u32)?
+    let req_fallback = require_route(routes.view_of(), 2u32 + FALLBACK_POST_OFFSET)?
+    assert req_search.id == 2u32
+    assert req_fallback.id == 2u32
+    assert (try require_route(routes.view_of(), 999u32)).is_err()
+    match try require_route(routes.view_of(), 999u32) {
+        .Err(vein.core.Error.InvalidInput { code, message }) => {
+            assert code == "missing_route"
+            assert message.contains("999")
+        },
+        _ => assert false,
+    }
     assert r_list.body_plan == .Discard
     assert r_search.compat_post_fallback
     assert r_me.body_plan == .Worker { max_bytes: .Some(0u64) }

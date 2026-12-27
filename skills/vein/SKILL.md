@@ -40,7 +40,7 @@ description: Build, test, inspect, and ship Vein backend services on Blood v0.0.
 
 | Write This | Not |
 |---|---|
-| `reg.add_probes()` + `routes_from_registry(reg, [RouteEntry { .. }])?` | `RouteSpec.from_op` / `verify_registry_routes` (deleted in `v0.2.0`) |
+| `reg.add_probes()` + `routes_from_registry(reg, [RouteEntry { .. }])?` + `require_route` | `RouteSpec.from_op` / `verify_registry_routes` (deleted in `v0.2.0`) / duplicate `SEARCH_ROUTE` |
 | `svc.serve()` (no `http.Client.Host`) or `enable_otlp: true` + `svc.serve_with_otlp()` | ambient OTLP spawning or passing `http.Client.Host` unconditionally |
 | `path_param<T>` / `decode_query<Q>` / `decode_form<Q>` / `redirect` / `serve_static` | `path_u64`/`path_str` or bare `http.serve_file` (serves dotfiles!) |
 | `QueryCache.new(sip_key, svc.query_cache_config())` **after** `ServiceRuntime.init` | calling `QueryCache.new` with raw `(max_entries, ttl_ns, stale_ns)` |

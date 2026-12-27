@@ -7,18 +7,6 @@ pub const ROUTE_ME: u32 = 13u32
 pub const ROUTE_SEARCH_ITEMS: u32 = 14u32
 pub const ROUTE_LOGIN_FORM: u32 = 15u32
 
-pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
-    id: ROUTE_SEARCH_ITEMS,
-    method: .Query,
-    path: "/items/search",
-    lane: .Worker,
-    body_plan: .Worker {},
-    accepted_media_types: ["application/json"],
-    produced_media_types: ["application/json"],
-    op_name: "search_items",
-    compat_post_fallback: true,
-}
-
 pub fn auth_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
     vein.http.routes_from_registry(auth_registry(), [
         vein.http.RouteEntry { op_name: "register", id: ROUTE_REGISTER },
@@ -84,6 +72,7 @@ priv fn verify_and_mint_session(
 /// Example-owned dispatcher for `auth-api` wired behind `vein.http.AuthLayer`.
 pub layer AuthApiDispatcher(
     query_cache: vein.http.QueryCache,
+    search_route: vein.http.RouteSpec,
     hasher: vein.auth.PasswordHasher,
     jwt_cfg: vein.auth.JwtConfig,
     session_cfg: vein.auth.SessionConfig,
@@ -159,7 +148,7 @@ pub layer AuthApiDispatcher(
             ROUTE_SEARCH_ITEMS => {
                 let p = vein.http.require_scope(ctx, "items:read")?
                 let scope_key = p.cache_scope_key()
-                query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req) { _acc, raw_body =>
+                query_cache.get_or_compute(search_route, scope_key, req) { _acc, raw_body =>
                     match try std.json.decode_bytes<SearchItemsInput>(raw_body) {
                         .Ok(input) => {
                             let json = std.json.encode<SearchItemsOutput>(SearchItemsOutput {

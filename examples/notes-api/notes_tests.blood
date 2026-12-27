@@ -37,6 +37,8 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback
 
     let h = vein.test.Harness.new(vein.test.HarnessConfig { server: opts, ready: true })
     defer h.close()
+    let routes = notes_routes()?
+    let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_NOTES)?
 
     provide {
         std.sys.Clock.Test,
@@ -45,7 +47,7 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback
         http.Client.Stub(stub_cfg),
         NotesStore.Memory(notes_state),
         Enricher.Http("http://enrich.local/enrich"),
-        NotesDispatcher(qc),
+        NotesDispatcher(qc, search_route),
         RequestGuard,
         WriterPrincipal,
     } {
@@ -177,6 +179,8 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
 
     let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: false })
     defer h.close()
+    let routes = notes_routes()?
+    let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_NOTES)?
 
     provide {
         std.sys.Clock.Test,
@@ -185,7 +189,7 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
         http.Client.Stub(stub_cfg),
         NotesStore.Memory(notes_state),
         Enricher.Http("http://enrich.local/enrich"),
-        NotesDispatcher(qc),
+        NotesDispatcher(qc, search_route),
         RequestGuard,
         WriterPrincipal,
     } {
@@ -238,6 +242,8 @@ test "notes-api rejects unauthenticated note creation with 403 without notes:wri
     defer release_query_cache(move qc)
     let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
     defer h.close()
+    let routes = notes_routes()?
+    let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_NOTES)?
 
     provide {
         std.sys.Clock.Test,
@@ -245,7 +251,7 @@ test "notes-api rejects unauthenticated note creation with 403 without notes:wri
         vein.test.Harness.Runtime(h),
         NotesStore.Memory(notes_state),
         Enricher.Noop,
-        NotesDispatcher(qc),
+        NotesDispatcher(qc, search_route),
         RequestGuard,
     } {
         vein.test.with_app(h) { app =>

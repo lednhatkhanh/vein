@@ -9,6 +9,7 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
     let reg = tasks_registry()
     reg.validate()?
     let routes = tasks_routes()?
+    let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_TASKS)?
 
     let oa = vein.core.openapi_json(reg)
     assert oa.contains("\"/tasks/{id}\"")
@@ -48,7 +49,7 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
             TaskStore.Sqlite(db_path, db_lock),
             vein.http.Authenticator.None,
             vein.http.ProxyAuth(auth_cfg),
-            TasksDispatcher(qc),
+            TasksDispatcher(qc, search_route),
             vein.http.AuthLayer(policy),
         } {
             vein.test.with_app(h) { app =>

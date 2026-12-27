@@ -16,6 +16,7 @@ test "auth-api end-to-end: register, JSON + form login (303), CSRF 403, SessionR
     let reg = auth_registry()
     reg.validate()?
     let routes = auth_routes()?
+    let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_ITEMS)?
     let test_csrf = vein.http.CsrfPolicy { profile: .Test }
     let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), ["cookie"], .Some(test_csrf))?
 
@@ -64,7 +65,7 @@ test "auth-api end-to-end: register, JSON + form login (303), CSRF 403, SessionR
                 vein.http.Authenticator.None,
                 vein.auth.SessionAuth(session_cfg),
                 vein.auth.JwtAuth(jwt_cfg),
-                AuthApiDispatcher(qc, hasher, jwt_cfg, session_cfg),
+                AuthApiDispatcher(qc, search_route, hasher, jwt_cfg, session_cfg),
                 vein.http.AuthLayer(policy),
             } {
                 vein.test.with_app(h) { app =>

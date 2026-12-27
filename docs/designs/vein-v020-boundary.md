@@ -1,7 +1,7 @@
 # Vein v0.2.0 Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics
 
 *   **Author:** Khanh Le
-*   **Status:** Accepted
+*   **Status:** Implemented
 *   **Date:** 2026-12-26
 *   **Linked Milestone / Issues:** `v0.2.0` (`#25` Phase 0, `#26` Phase 1, `#27` Phase 2, `#28` Phase 3, `#29` Phase 4; [#10](https://github.com/lednhatkhanh/vein/issues/10) is already in `Backlog — Future Tracks`, [#2](https://github.com/lednhatkhanh/vein/issues/2)–[#9](https://github.com/lednhatkhanh/vein/issues/9) moved there)
 

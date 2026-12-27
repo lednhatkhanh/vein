@@ -96,11 +96,11 @@ Measured on **Apple M5 Pro** (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1
 
 | Workload | Vein (`--release --opt 3`) | Go `net/http` (`1.27.5`) | Rust Axum (`0.8.9`) |
 |---|---:|---:|---:|
-| `GET /ping` (Inline RPS) | **107,262** (`0.112 ms` p50) | 67,973 (`0.195 ms` p50) | 89,832 (`0.144 ms` p50) |
-| `POST /items/{id}` (RPS) | 64,342 (`0.615 ms` p99) | 59,027 (`0.740 ms` p99) | **76,604** (`0.624 ms` p99) |
-| `QUERY /search` hit (RPS) | 60,237 (`0.642 ms` p99) | 56,718 (`0.769 ms` p99) | **78,004** (`0.633 ms` p99) |
-| `QUERY /search` miss (RPS) | 59,764 (`0.645 ms` p99) | 48,669 (`0.866 ms` p99) | **73,964** (`0.641 ms` p99) |
-| Resident Memory RSS | 11.1 MiB | 23.4 MiB | **9.8 MiB** |
+| `GET /ping` (Inline RPS) | **92,585** (`0.133 ms` p50) | 64,689 (`0.204 ms` p50) | 87,243 (`0.147 ms` p50) |
+| `POST /items/{id}` (RPS) | 57,796 (`0.711 ms` p99) | 54,877 (`0.844 ms` p99) | **73,009** (`0.671 ms` p99) |
+| `QUERY /search` hit (RPS) | 57,394 (`0.726 ms` p99) | 52,988 (`0.854 ms` p99) | **64,311** (`0.804 ms` p99) |
+| `QUERY /search` miss (RPS) | 58,414 (`0.693 ms` p99) | 47,255 (`0.897 ms` p99) | **71,774** (`0.692 ms` p99) |
+| Resident Memory RSS | **6.6 MiB** | 23.0 MiB | 9.3 MiB |
 
 > Full 12-row matrix, methodology, fairness caveats, `@budget(max_heap_allocs: 0)` microbenchmarks, and reproduction script (`./benchmarks/run.sh`): **[docs/benchmarks.md](./docs/benchmarks.md)**.
 
@@ -108,7 +108,7 @@ Measured on **Apple M5 Pro** (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1
 
 ## Reference Apps & Docs Site
 
-Three end-to-end applications plus the dogfooded **`site/`** (`vein-docs`) documentation site are continuously built, tested, and drift-checked in `./scripts/check.sh`:
+Four end-to-end applications plus the dogfooded **`site/`** (`vein-docs`) documentation site are continuously built, tested, and drift-checked in `./scripts/check.sh`:
 
 | App | Focus | Run |
 |---|---|---|
