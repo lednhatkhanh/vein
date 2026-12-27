@@ -18,7 +18,7 @@
 | `VEIN_ENV` | Profile: `development`, `test`, or `production` | `production` |
 | `VEIN_HOST` | Bind IPv4 address | `127.0.0.1` |
 | `VEIN_PORT` | Bind TCP port | `8080` |
-| `VEIN_UNIX_SOCKET` | Bind Unix domain socket instead of TCP | `/run/vein/app.sock` |
+| `VEIN_UNIX_SOCKET` | Bind Unix domain socket instead of TCP (max **103 UTF-8 bytes**, no NUL; enforced uniformly on Linux and macOS) | `/run/vein/app.sock` |
 | `VEIN_WORKERS` | Bounded worker pool size | `4` |
 | `VEIN_LOG` | Log level/filter (falls back to `BLOOD_LOG`) | `info` |
 | `VEIN_MAX_BODY_BYTES` | Maximum request body size in bytes | `1048576` |

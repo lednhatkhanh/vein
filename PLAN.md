@@ -37,7 +37,7 @@ Vein is an **agent-first, human-ergonomic** backend framework layered directly o
 vein/
   workspace.blood              // members: ["pkg/vein/*", "cmd/*", "examples/*", "benchmarks/vein", "site"] + deduplicated grants
   blood-lint.json              // { "lexicon": true }
-  CHANGELOG.md                 // Release notes for v0.1.0
+  CHANGELOG.md                 // Release notes (v0.1.0, v0.2.0)
   LICENSE                      // MIT License
   SECURITY.md                  // Threat model, boundary & vulnerability reporting
   README.md                    // Overview, quick start, package & CLI reference

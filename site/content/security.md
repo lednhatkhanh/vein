@@ -68,3 +68,18 @@ vein doctor --strict --json
 ```
 
 `vein doctor --strict` exits `0` when clean and `2` when a strict security rule fails.
+
+## 6. Supported Platforms & Security Gate
+
+| Target | OS Floor | CPU Floor (Blood `v0.0.23`) | Notes |
+|---|---|---|---|
+| `linux-x86_64` | Ubuntu 24.04+ (`glibc 2.39+`) | `x86-64-v3` | Full CI + release CLI + deep VM `--fuzz` |
+| `linux-arm64` | Ubuntu 24.04+ (`glibc 2.39+`) | `Armv8.2+dotprod` | Release CLI built with `BLOOD_CPU=generic` |
+| `macos-arm64` | macOS 15+ (Apple Silicon) | Apple Silicon | Full CI + release CLI |
+
+Windows and `macos-x86_64` are **not supported**.
+
+```sh
+./scripts/security-check.sh pr     # ASan, UBSan, and fast VM fuzz (http, log, auth, config, trace)
+./scripts/security-check.sh deep   # adds TSan, --release tests, and 15s/target VM fuzz
+```

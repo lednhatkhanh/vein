@@ -4,8 +4,18 @@
 
 | Version | Blood Toolchain | Status |
 |---|---|---|
-| `0.2.x` | `blood 0.0.23` (`#d1b78d0b`) | Pre-alpha (`Unreleased`); best-effort security fixes |
-| `0.1.x` | `blood 0.0.23` (`#d1b78d0b`) | Pre-alpha; best-effort security fixes |
+| `0.2.x` | `blood 0.0.23` (`#d1b78d0b`) | Active pre-alpha; best-effort security fixes |
+| `0.1.x` | `blood 0.0.23` (`#d1b78d0b`) | Unsupported (upgrade to `0.2.x`) |
+
+## Supported Platforms
+
+| Target | OS / Runner Floor | CPU Floor (Blood `v0.0.23`) | Notes |
+|---|---|---|---|
+| `linux-x86_64` | Ubuntu 24.04+ (`glibc 2.39+`) | `x86-64-v3` | Full CI + release binary + deep `--fuzz` |
+| `linux-arm64` | Ubuntu 24.04+ (`glibc 2.39+`) | `Armv8.2+dotprod` | Distributed CLI compiled with `BLOOD_CPU=generic` |
+| `macos-arm64` | macOS 15+ (Apple Silicon) | Apple Silicon | Full CI + release binary |
+
+Windows and `macos-x86_64` are **not supported**. Unix domain socket paths (`server.unix_socket`, `VEIN_UNIX_SOCKET`, CLI `--unix`) are limited to **103 UTF-8 bytes** uniformly across Linux and macOS (matching macOS `sun_path`).
 
 ## Security Boundary
 
@@ -35,8 +45,9 @@ Vein is designed to run behind a trusted TLS-terminating reverse proxy (Caddy, E
 ## Verification
 
 ```sh
-./scripts/check.sh            # fmt, check, lint, dead, tests, builds, doctor --strict, drift, offline scaffold
-./scripts/security-check.sh   # ASan, UBSan, and VM fuzz checks on pkg/vein/http, pkg/vein/log, and pkg/vein/auth
+./scripts/check.sh                 # fmt, check, lint, dead, tests, builds, doctor --strict, drift, offline scaffold
+./scripts/security-check.sh pr     # ASan, UBSan, and fast VM fuzz (http, log, auth, config, trace)
+./scripts/security-check.sh deep   # adds TSan, --release tests, and 15s/target VM fuzz (VEIN_SKIP_FUZZ=1 skips fuzz)
 ```
 
 ## Reporting a Vulnerability

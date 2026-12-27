@@ -1,4 +1,4 @@
-# Vein `v0.2.0-dev` Cross-Framework Benchmarks
+# Vein `v0.2.0` Cross-Framework Benchmarks
 
 Reproducible **2×3** HTTP / RFC 10008 `QUERY` benchmarks comparing **Vein (`blood 0.0.23 --release --opt 3`)** against **Go `net/http` (`go 1.27.5`)** and **Rust Axum (`axum 0.8.9`, `rustc 1.101.0`)** with **zero** safety shortcuts disabled in Vein.
 

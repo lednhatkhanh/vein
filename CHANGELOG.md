@@ -3,29 +3,34 @@
 All notable changes to Vein are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-27
 
-Framework boundary cleanup, multi-pod caching, standard-web ergonomics, and schema-less `vein.auth` (`ADR-024`, `docs/designs/vein-v020-boundary.md`).
+Pre-alpha release consolidating `v0.1.1` work (`pkg/vein/auth`, `site/`), framework boundary cleanup, multi-pod caching, standard-web ergonomics (`ADR-024`, `docs/designs/vein-v020-boundary.md`), POSIX platform matrix, CI/test hardening, and runtime fixes (`docs/designs/vein-v020-stabilization.md`).
 
 ### Added
+- **Opt-in quarantined `pkg/vein/auth/` (`ADR-023`, rolled in from untagged `0.1.1`):** pre-audit `pkg/jwt` wrappers, opaque cookie sessions, concurrency-capped OWASP `Argon2id`, `examples/auth-api`, and `pre_audit_vein_auth` advisory warnings.
+- **Documentation site polish (`site/`, `ADR-022`, rolled in from untagged `0.1.1`):** Mermaid SVGs, subsequence search, native heading IDs, and `v0.2.0` user docs overhaul.
 - **`vein.config`:** `vein.config.env_secret(name)`, `VEIN_QUERY_CACHE_MAX_BYTES`, `VEIN_OTLP_SHUTDOWN_TIMEOUT_MS`, `VEIN_MAX_BODY_BYTES`, and explicit `enable_otlp` gating (zero ambient OTLP spawning).
 - **`vein.http`:** decomposed `routes.blood` (`RouteEntry`, `CsrfMode`, `routes_from_registry` 1-to-1 by `op_name`, `require_route`), `realtime.blood` (`RealtimeHandle`), and `ws_hub.blood` (`WsHub`, `WsEnqueueOutcome`); standard-web helpers (`path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`, `serve_static` with 2-pass dotfile `404` guard); pre-`.Public` `AuthLayer` CSRF (`CsrfMode.RequireBrowserOrigin`); unconditional `X-Content-Type-Options: nosniff` (including SSE `200` and WS `101`); `merge_vary_header`; pod-local `QueryCache.invalidate_route`; cross-pod deterministic `std.hash.Xxh64` weak `ETag`s; binary `QUERY` payloads via `http.Body.Bytes`; `apply_deprecation_headers` on `200` and `304`.
 - **`vein.auth`:** schema-less 1-method `shareable service SessionResolver`, linear `SessionToken` (`std.crypto.Secret<Vec<u8>>`, `mint_session_token`, `hash_session_token`), `PasswordHasher.verify_optional` (startup `dummy_phc`, `ctx.trace` parenting, `max_verify_*` + `checked_mul` caps), and split `JwtSigningKey`/`JwtVerifyKey` (`Ed25519Seed` derivation, strict 32-byte base64url-no-pad, multi-audience `accepted_audiences`/`default_audience`, duplicate `Authorization` `401`).
 - **`examples/auth-api`:** `POST /login/form` (`303`, `RequireBrowserOrigin`, `decode_form`, `redirect`), app-owned SQLite `SessionResolver`, and `vein.config.env_secret("JWT_SIGNING_KEY")`.
-- **`vein-cli` & CI:** `ADR-002` SQL/Redis dependency ban in `vein doctor --strict` (exit `2` in `pkg/vein/*/package.blood` and `cmd/vein-cli/package.blood`), offline `vein new demo` smoke test in `scripts/check.sh`, and hardened `templates/production-proxy/k8s-deployment.yaml` (`securityContext`, `resources`, `startupProbe`, 30s shutdown budget).
+- **`vein-cli` & CI:** `ADR-002` SQL/Redis dependency ban in `vein doctor --strict` (exit `2` in `pkg/vein/*/package.blood` and `cmd/vein-cli/package.blood`), hardened offline `vein new` smoke test (`grants` assertion, `diff -rq -x deploy` parity, package-scoped `check`/`lint`/`lint --dead`/`test`/`build`), `$HOME/.cache/blood/v1/pkgs` caching, 3-target POSIX CI & release matrix (`linux-x86_64`, `linux-arm64` compiled with `BLOOD_CPU=generic`, `macos-arm64` on `macos-15`), parameterized `scripts/security-check.sh [pr|deep]` (with `--tsan` and `--release` in `deep`), and hardened `templates/production-proxy/k8s-deployment.yaml` (`securityContext`, `resources`, `startupProbe`, 30s shutdown budget).
+- **Expanded bug-finding tests:** VM-safe `@tag("fuzz")` targets across `http`, `log`, `auth` (`parse_phc` only), `config`, and `trace`; `verify.property` tests for `config` and `http`; deepened `pkg/vein/auth` and `examples/auth-api` failure-mode tests; zero-`sleep` concurrency tests (`QueryCache` + `invalidate_route`, `WsHub` stress, `PasswordHasher` stress, concurrent WebSocket connect/disconnect bursts); and Stage 5a→5b OTLP `503` failure drain test.
 
 ### Changed
 - Opt-in OTLP (`svc.serve()` compiles without `http.Client.Host`; `svc.serve_with_otlp()` when `enable_otlp: true`) with bounded Stage 5a trace flush before Stage 5b `AsyncDrain` shutdown.
 - `QueryCache.new(sip_key, vein.config.QueryCacheConfig)` replaces `(sip_key, max_entries, ttl_ns, stale_ns)`; rejects `max_bytes == 0` / `u64::MAX` and bypasses non-`200` / oversized `200` cleanly.
 - `vein.core`: `Registry.add_probes()`, `PROBE_*_PATH`, `ParamDef`, 13-field `HttpBinding`, typed scalar `path_params` in OpenAPI `3.2.0`.
 - `vein.test`: `TestExchange(config, compiled)` compiles routes once per `with_app`.
+- `.github/workflows/release.yml` parses `VEIN_VERSION` in Python, pins `ubuntu-24.04` runners, runs `./scripts/security-check.sh deep`, and marks `v0.*` and hyphenated tags as `--prerelease` on both `gh release create` and `gh release edit`.
+- `SECURITY.md` retires `0.1.x` as unsupported and documents the POSIX-only platform matrix.
 - Removed `RouteSpec.from_op`, `verify_registry_routes`, `StoredSession`/`SessionStore`/`SessionStoreError`/`CreatedSession`/`create_session`/`rotate_session`/`revoke_session`, `PasswordHasher.verify_password`, `JwtKey` (64-hex Ed25519 decoding), and `Tracer.BatchWithProbes`.
 
-## [0.1.1] - 2026-12-26
-
-### Added
-- Opt-in quarantined `pkg/vein/auth/` (`ADR-023`) with pre-audit `pkg/jwt` wrappers, opaque cookie sessions, concurrency-capped OWASP `Argon2id`, `examples/auth-api`, and `pre_audit_vein_auth` advisory warnings.
-- Documentation site polish (`site/`, `ADR-022`).
+### Fixed
+- `vein.config.validate_runtime_config` and `vein.http.ServiceRuntime.init` enforce the portable 103-byte UTF-8 `server.unix_socket` limit across Linux and macOS, reject embedded NUL bytes, route CLI `--unix` through `LoadOptions.overrides`, and trim socket paths consistently.
+- `vein.http.redirect` rejects non-ASCII and C1 control bytes (`b < 0x21u8 || b >= 0x7fu8`) so `http.Response.with_header` cannot silently drop `Location`.
+- `reap_finished_ws` replaces per-completion vector copies with in-place `swap_remove` (zero per-completion vector reallocations), and `serve_unix_core` adds a 103-byte `sun_path` hint when `bind_unix` fails on over-length paths.
+- Fixed `.github/workflows/release.yml` version extraction after `VEIN_VERSION` moved to a constant in `cmd/vein-cli/main.blood`.
 
 ## [0.1.0] - 2026-12-26
 

@@ -11,9 +11,9 @@
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
 | **Latest Release** | **`v0.1.0`** — published ([GitHub Release](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
 | **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `Backlog — Future Tracks`) |
-| **Active Milestone** | **`v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`** ([`#25`](https://github.com/lednhatkhanh/vein/issues/25)–[`#29`](https://github.com/lednhatkhanh/vein/issues/29) implemented on `main`; pre-release polish before cutting `v0.2.0`, [`docs/designs/vein-v020-boundary.md`](./docs/designs/vein-v020-boundary.md)) |
+| **Active Milestone** | **`v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`** ([`#25`](https://github.com/lednhatkhanh/vein/issues/25)–[`#29`](https://github.com/lednhatkhanh/vein/issues/29) & stabilization [`#38`](https://github.com/lednhatkhanh/vein/issues/38)–[`#41`](https://github.com/lednhatkhanh/vein/issues/41); [`docs/designs/vein-v020-boundary.md`](./docs/designs/vein-v020-boundary.md), [`docs/designs/vein-v020-stabilization.md`](./docs/designs/vein-v020-stabilization.md)) |
 | **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
-| **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — enforced in GitHub Actions CI on every PR to `main` |
+| **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh [pr|deep]` — enforced in GitHub Actions CI across `linux-x86_64`, `linux-arm64`, and `macos-arm64` |
 
 **Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
 

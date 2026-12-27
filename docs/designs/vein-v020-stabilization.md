@@ -1,7 +1,7 @@
 # Vein `v0.2.0` Pre-Alpha Stabilization, POSIX Platform Matrix & Test Hardening
 
 *   **Author:** Khanh Le
-*   **Status:** Accepted
+*   **Status:** Implemented
 *   **Date:** 2026-12-27
 *   **Linked Milestone / Context:** Pre-release stabilization before tagging `v0.2.0` (`#38`, `#39`, `#40`, `#41`; follow-up to `#25`–`#29` and [vein-v020-boundary.md](./vein-v020-boundary.md), covering `ADR-024` in [DECISIONS.md](../DECISIONS.md))
 
