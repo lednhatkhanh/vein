@@ -36,17 +36,6 @@ pub fn new_sink_state() -> std.sync.Shared<std.sync.Mutex<SinkState>> {
     std.sync.Shared.new_mutex<SinkState>(SinkState {})
 }
 
-/// Explicit env-driven log filter: checks `VEIN_LOG`, then `BLOOD_LOG`, defaulting to `.Info`.
-pub fn filter_spec_from_env() -> log.Filter.Spec needs { std.sys.Env } {
-    match std.sys.Env.var("VEIN_LOG") {
-        .Some(raw) if !raw.is_empty() => log.Filter.Spec.parse(raw),
-        _ => match std.sys.Env.var("BLOOD_LOG") {
-            .Some(raw) if !raw.is_empty() => log.Filter.Spec.parse(raw),
-            _ => log.Filter.Spec.level(.Info),
-        },
-    }
-}
-
 priv fn record_kind_str(kind: log.Record.Kind) -> str {
     match kind {
         .Event => "event",
@@ -135,61 +124,115 @@ priv fn write_record_json(mut w: std.json.Writer, rec: log.OwnedRecord) {
     }
 }
 
+priv fn extract_sanitized_request_id(rec: log.OwnedRecord) -> Option<str> {
+    for i in 0..rec.fields.len() {
+        let f = rec.fields[i]
+        if f.key == "request_id" {
+            match f.value {
+                .Str(v) if !v.is_empty() => {
+                    let clean = sanitize_str(v)
+                    let cap = if clean.len() < 128u64 { clean.len() } else { 128u64 }
+                    let bound = clean.floor_char_boundary(cap)
+                    let clipped = clean[0..bound].clone()
+                    if !clipped.is_empty() {
+                        return .Some(clipped)
+                    }
+                },
+                _ => return .None,
+            }
+        }
+    }
+    .None
+}
+
+priv fn write_truncated_json(
+    rec: log.OwnedRecord,
+    orig_bytes: u64,
+    req_id: Option<str>,
+    candidate: str,
+) -> str {
+    let tw = std.json.Writer.new()
+    tw.object() { mut obj =>
+        obj.field_i64("ts_ns", rec.ts_ns)
+        obj.field_str("level", rec.level.as_str())
+        obj.field_str("target", rec.target)
+        match rec.ctx {
+            .Some(sc) => {
+                obj.field_str("trace_id", sc.trace_id.to_hex())
+                obj.field_str("span_id", sc.span_id.to_hex())
+            },
+            .None => (),
+        }
+        match req_id {
+            .Some(rid) => obj.field_str("request_id", rid),
+            .None => (),
+        }
+        obj.field_bool("truncated", true)
+        obj.field_u64("orig_bytes", orig_bytes)
+        obj.field_str("msg", candidate)
+    }
+    tw.finish()
+}
+
 /// Formats a single CRI-safe JSONL line via `std.json.Writer` (no raw newlines,
-/// safe `null` encoding for non-finite floats, capped at `max_line_bytes`).
+/// safe `null` encoding for non-finite floats, capped at `max_line_bytes`, expected `>= 27`).
 /// If the serialized line exceeds `max_line_bytes`, emits a valid truncated JSON object
-/// containing `"truncated":true` that fits within `max_line_bytes`.
+/// containing `"truncated":true`, `"orig_bytes"`, and preserved correlation fields
+/// (`trace_id`, `span_id`, `request_id`) fitting strictly within `max_line_bytes`.
 pub fn format_jsonl_line(rec: log.OwnedRecord, max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES) -> str {
     let w = std.json.Writer.new()
     write_record_json(mut w, rec)
     let encoded = w.finish()
     if max_line_bytes > 0u64 && encoded.len() > max_line_bytes {
         let orig_bytes = encoded.len()
-        let tw = std.json.Writer.new()
-        tw.object() { mut obj =>
-            obj.field_i64("ts_ns", rec.ts_ns)
-            obj.field_str("level", rec.level.as_str())
-            obj.field_str("target", rec.target)
-            match rec.ctx {
-                .Some(sc) => {
-                    obj.field_str("trace_id", sc.trace_id.to_hex())
-                    obj.field_str("span_id", sc.span_id.to_hex())
-                },
-                .None => (),
+        let req_id = extract_sanitized_request_id(rec)
+        let base_trunc = write_truncated_json(rec, orig_bytes, req_id, "")
+        if base_trunc.len() > max_line_bytes {
+            // Exact sizing: drop request_id only if the tight cap cannot fit it.
+            let no_rid_trunc = write_truncated_json(rec, orig_bytes, .None, "")
+            if no_rid_trunc.len() <= max_line_bytes {
+                return no_rid_trunc
             }
-            obj.field_bool("truncated", true)
-            obj.field_u64("orig_bytes", orig_bytes)
-            obj.field_str("msg", "")
-        }
-        let base_trunc = tw.finish()
-        if base_trunc.len() >= max_line_bytes {
             return "{\"truncated\":true,\"msg\":\"\"}"
         }
+        if base_trunc.len() == max_line_bytes {
+            return base_trunc
+        }
+        // Binary search on UTF-8 char boundaries so JSON-escaped expansion (`\n`, `\"`, `\u00xx`)
+        // never overflows `max_line_bytes`. When `floor_char_boundary(mid) <= lo`, probe the
+        // next boundary past `lo` before stopping so multibyte chars that fit are retained.
         let room = max_line_bytes - base_trunc.len()
-        let safe_len = if rec.msg.len() < room { rec.msg.len() } else { room }
-        let boundary = rec.msg.floor_char_boundary(safe_len)
-        let candidate = rec.msg[0..boundary]
-        let cw = std.json.Writer.new()
-        cw.object() { mut obj =>
-            obj.field_i64("ts_ns", rec.ts_ns)
-            obj.field_str("level", rec.level.as_str())
-            obj.field_str("target", rec.target)
-            match rec.ctx {
-                .Some(sc) => {
-                    obj.field_str("trace_id", sc.trace_id.to_hex())
-                    obj.field_str("span_id", sc.span_id.to_hex())
-                },
-                .None => (),
+        let lo: u64 = 0u64
+        let hi: u64 = if rec.msg.len() < room { rec.msg.len() } else { room }
+        let best = base_trunc
+        while lo < hi {
+            let mid = lo + (hi - lo + 1u64) / 2u64
+            let boundary = rec.msg.floor_char_boundary(mid)
+            if boundary <= lo {
+                let next_b = lo + 1u64
+                while next_b < rec.msg.len() && (rec.msg.byte(next_b) & 0xc0u8) == 0x80u8 {
+                    next_b += 1u64
+                }
+                if next_b > hi || next_b <= lo {
+                    break
+                }
+                let next_line = write_truncated_json(rec, orig_bytes, req_id, rec.msg[0..next_b])
+                if next_line.len() <= max_line_bytes {
+                    best = next_line
+                    lo = next_b
+                    continue
+                }
+                break
             }
-            obj.field_bool("truncated", true)
-            obj.field_u64("orig_bytes", orig_bytes)
-            obj.field_str("msg", candidate)
+            let cand_line = write_truncated_json(rec, orig_bytes, req_id, rec.msg[0..boundary])
+            if cand_line.len() <= max_line_bytes {
+                best = cand_line
+                lo = boundary
+            } else {
+                hi = if boundary > 0u64 { boundary - 1u64 } else { 0u64 }
+            }
         }
-        let with_msg = cw.finish()
-        if with_msg.len() <= max_line_bytes {
-            return with_msg
-        }
-        return base_trunc
+        return best
     }
     encoded
 }
@@ -198,23 +241,36 @@ pub fn format_pretty_line(rec: log.OwnedRecord) -> str {
     format_pretty_record(rec, true)
 }
 
-priv fn should_use_pretty(config: Config) -> bool needs { std.sys.Stdio } {
-    match config.format {
+/// Shared line formatter for both `Sink` and `AsyncSink` (caller appends `'\n'`).
+pub fn format_record_line(
+    rec: log.OwnedRecord,
+    format: Format,
+    is_tty: bool,
+    max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES,
+) -> str {
+    let use_pretty = match format {
         .Jsonl => false,
         .Pretty => true,
-        .Auto => {
-            let fd = match config.output { .Stdout => 1i32, .Stderr => 2i32 }
-            std.sys.Stdio.is_tty(fd)
-        },
+        .Auto => is_tty,
+    }
+    if use_pretty {
+        format_pretty_line(rec)
+    } else {
+        format_jsonl_line(rec, max_line_bytes)
     }
 }
 
+priv fn resolve_is_tty(output: Output) -> bool needs { std.sys.Stdio } {
+    let fd = match output { .Stdout => 1i32, .Stderr => 2i32 }
+    std.sys.Stdio.is_tty(fd)
+}
+
 priv fn format_record_for_config(config: Config, rec: log.OwnedRecord) -> str needs { std.sys.Stdio } {
-    if should_use_pretty(config) {
-        format_pretty_line(rec)
-    } else {
-        format_jsonl_line(rec, config.max_line_bytes)
+    let is_tty = match config.format {
+        .Auto => resolve_is_tty(config.output),
+        _ => false,
     }
+    format_record_line(rec, config.format, is_tty, config.max_line_bytes)
 }
 
 priv fn write_line_atomic(config: Config, state: view std.sync.Shared<std.sync.Mutex<SinkState>>, line: str) needs { std.sys.Stdio } {
@@ -315,7 +371,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
         let dur = if now_ns >= start_ns { now_ns - start_ns } else { 0u64 }
         let rec = log.OwnedRecord {
             kind: .SpanEnd,
-            level: config.min_level,
+            level: .Info,
             target: "vein.span",
             ts_ns: now_ns.to_i64(),
             ctx: .Some(sc),

@@ -73,25 +73,3 @@ pub fn new_tracer_state(config: otel.TracerConfig = otel.TracerConfig {}) -> std
     let t = otel.Tracer.new(config.clone())?
     std.sync.Shared.new_mutex<otel.Tracer>(move t)
 }
-
-/// Production Tracer backed by `otel.SharedBatchProcessor`.
-pub layer Tracer.Batch(
-    processor: otel.SharedBatchProcessor,
-    tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>,
-): Tracer needs { std.sys.Clock, std.sys.Random } {
-    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
-        let now_ns = std.sys.Clock.now()
-        std.sync.Shared.with_mutex(tracer_state) { mut t =>
-            t.start_span(name, kind, parent, now_ns)
-        }
-    }
-    fn finish_span(move span: otel.Span) {
-        let now_ns = std.sys.Clock.now()
-        let _ = processor.end_span(move span, now_ns)
-    }
-    fn next_request_id() -> str {
-        try { generate_request_id()? } catch {
-            std.os.Errno { .. } => "req_fallback",
-        }
-    }
-}

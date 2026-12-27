@@ -35,9 +35,8 @@ pub fn trace_env_keys() -> Vec<str> {
         "VEIN_REQUEST_ID_POLICY",
         "VEIN_BAGGAGE_ALLOWLIST",
         "VEIN_EXPOSE_TRACEPARENT",
-        "OTEL_SERVICE_NAME",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
         "VEIN_TRACE_SAMPLE_RATIO",
+        "VEIN_OTLP_SHUTDOWN_TIMEOUT_MS",
     ]
 }
 
@@ -45,6 +44,7 @@ pub fn trace_env_keys() -> Vec<str> {
 pub fn query_cache_env_keys() -> Vec<str> {
     [
         "VEIN_QUERY_CACHE_MAX_ENTRIES",
+        "VEIN_QUERY_CACHE_MAX_BYTES",
         "VEIN_QUERY_CACHE_TTL",
     ]
 }
@@ -112,25 +112,67 @@ pub struct LogConfig {
 @derive(config.Config)
 pub struct TraceConfig {
     @config.Config(key: "trace.request_id_policy", env: "VEIN_REQUEST_ID_POLICY")
-    pub request_id_policy: RequestIdMode = RequestIdMode.TrustIncoming
+    pub request_id_policy: RequestIdPolicy = RequestIdPolicy.TrustIncoming
     @config.Config(key: "trace.baggage_allowlist", env: "VEIN_BAGGAGE_ALLOWLIST")
     pub baggage_allowlist: CommaList = CommaList {}
     @config.Config(key: "trace.expose_traceparent", env: "VEIN_EXPOSE_TRACEPARENT")
     pub expose_traceparent: bool = false
-    @config.Config(key: "trace.service_name", env: "OTEL_SERVICE_NAME")
-    pub service_name: str = "vein-service"
-    @config.Config(key: "trace.otlp_endpoint", env: "OTEL_EXPORTER_OTLP_ENDPOINT")
-    pub otlp_endpoint: Option<str> = .None
     @config.Config(key: "trace.sample_ratio", env: "VEIN_TRACE_SAMPLE_RATIO")
     pub sample_ratio: SampleRatio = SampleRatio { ratio: 1.0 }
+    @config.Config(key: "trace.otlp_shutdown_timeout_ms", env: "VEIN_OTLP_SHUTDOWN_TIMEOUT_MS")
+    pub otlp_shutdown_timeout_ms: u64 = 3_000u64
 }
 
 @derive(Copy, config.Config)
 pub struct QueryCacheConfig {
     @config.Config(key: "query_cache.max_entries", env: "VEIN_QUERY_CACHE_MAX_ENTRIES")
     pub max_entries: u64 = 1_024u64
+    @config.Config(key: "query_cache.max_bytes", env: "VEIN_QUERY_CACHE_MAX_BYTES")
+    pub max_bytes: ByteSize = ByteSize { bytes: 33_554_432u64 }
     @config.Config(key: "query_cache.ttl", env: "VEIN_QUERY_CACHE_TTL")
     pub ttl: DurationMs = DurationMs { ms: 30_000u64 }
+}
+
+/// Listener exposure summary used by fail-closed security guards (e.g. `ProxyAuthConfig.init`).
+@derive(Copy, Eq, Show)
+pub struct BindExposure {
+    pub profile: Profile
+    pub is_non_loopback_tcp: bool
+}
+
+/// Returns `true` when `raw_host` represents a local/loopback host or empty default.
+/// Invalid host strings return `false` (fail-closed: treated as non-loopback).
+pub fn is_loopback_host(raw_host: str) -> bool {
+    let trimmed = raw_host.trim()
+    if trimmed.is_empty()
+        || std.text.eq_ignore_ascii_case(trimmed, "localhost")
+        || std.text.eq_ignore_ascii_case(trimmed, "localhost.") {
+        return true
+    }
+    if trimmed == "::1" || std.text.eq_ignore_ascii_case(trimmed, "::ffff:127.0.0.1") {
+        return true
+    }
+    match try std.sys.Ipv4Addr.parse(trimmed) {
+        .Ok(ip) => {
+            let bits = ip.bits()
+            ((bits >> 24u32) & 0xffu32) == 127u32
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Computes `BindExposure` for a profile, host, and optional Unix socket path.
+/// `unix_socket: .Some("")` is treated as non-Unix (fail-closed TCP exposure check).
+pub fn bind_exposure_for(profile: Profile, host: str, unix_socket: Option<str>) -> BindExposure {
+    match unix_socket {
+        .Some(p) if !p.trim().is_empty() => BindExposure { profile, is_non_loopback_tcp: false },
+        _ => BindExposure { profile, is_non_loopback_tcp: !is_loopback_host(host) },
+    }
+}
+
+/// Computes `BindExposure` from `RuntimeConfig`.
+pub fn RuntimeConfig.bind_exposure(config: RuntimeConfig) -> BindExposure {
+    bind_exposure_for(config.profile, config.server.host, config.server.unix_socket)
 }
 
 /// Composed Vein runtime configuration decoded from one shared `config.Snapshot`.
@@ -192,8 +234,14 @@ pub fn validate_runtime_config(runtime_config: RuntimeConfig) fails { config.Err
     if !std.text.eq_ignore_ascii_case(out_lower, "stdout") && !std.text.eq_ignore_ascii_case(out_lower, "stderr") {
         push_validation_issue(mut err, "log.output", "must be stdout or stderr")
     }
+    if runtime_config.trace.otlp_shutdown_timeout_ms < 100u64 || runtime_config.trace.otlp_shutdown_timeout_ms > 30_000u64 {
+        push_validation_issue(mut err, "trace.otlp_shutdown_timeout_ms", "must be between 100 and 30000 ms")
+    }
     if runtime_config.query_cache.max_entries == 0u64 {
         push_validation_issue(mut err, "query_cache.max_entries", "must be >= 1")
+    }
+    if runtime_config.query_cache.max_bytes.bytes < 1_024u64 || runtime_config.query_cache.max_bytes.bytes > 1_073_741_824u64 {
+        push_validation_issue(mut err, "query_cache.max_bytes", "must be between 1024 and 1073741824 bytes")
     }
     if runtime_config.server.cors_allow_credentials {
         if runtime_config.server.cors_origins.items.len() == 0u64 {

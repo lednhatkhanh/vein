@@ -140,17 +140,6 @@ pub fn inject_http(ctx: vein.core.Context, mut headers: http.ClientHeaders, allo
     }
 }
 
-/// Outbound traced HTTP execution opening a `SpanKind.Client` child span and injecting correlation headers.
-pub fn send_traced(
-    ctx: vein.core.Context,
-    move req: http.ClientRequest,
-    allowlist: [str] = [],
-) -> http.ClientResponse needs { http.Client, Tracer } fails { http.ClientError } {
-    provide { ClientPropagator(ctx, allowlist.to_vec()) } {
-        http.Client.execute(req)?
-    }
-}
-
 /// Wrapping `http.Client` layer opening `SpanKind.Client` child spans and injecting
 /// `X-Request-Id`, `traceparent`, `tracestate`, and allowlisted `baggage`.
 pub layer ClientPropagator(ctx: vein.core.Context, allowlist: Vec<str>): http.Client needs { http.Client, Tracer } {

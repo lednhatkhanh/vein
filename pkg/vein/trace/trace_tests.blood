@@ -134,7 +134,7 @@ test "end-to-end span chain: Server -> in_span -> ClientPropagator with restore 
     std.sync.Shared.release_mutex(move ids)
 }
 
-test "send_traced and ClientPropagator record Ok, 5xx, and transport errors and preserve trace_state" {
+test "ClientPropagator records Ok, 5xx, and transport errors and preserves trace_state" {
     let collector = MemoryCollector.new()
     defer collector.release()
     let c_layer = collector.share()
@@ -177,16 +177,26 @@ test "send_traced and ClientPropagator record Ok, 5xx, and transport errors and 
                 }
                 assert ok_res == .Ok("done")
 
-                let r_ok = send_traced(ctx, http.ClientRequest.get("http://svc.local/ok"), ["tenant"])?
+                let r_ok = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+                    http.Client.execute(http.ClientRequest.get("http://svc.local/ok"))?
+                }
                 assert r_ok.status == 200u16
 
-                let r_404 = send_traced(ctx, http.ClientRequest.get("http://svc.local/404"), ["tenant"])?
+                let r_404 = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+                    http.Client.execute(http.ClientRequest.get("http://svc.local/404"))?
+                }
                 assert r_404.status == 404u16
 
-                let r_503 = send_traced(ctx, http.ClientRequest.get("http://svc.local/503"), ["tenant"])?
+                let r_503 = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+                    http.Client.execute(http.ClientRequest.get("http://svc.local/503"))?
+                }
                 assert r_503.status == 503u16
 
-                let r_err = try send_traced(ctx, http.ClientRequest.get("http://svc.local/err"), ["tenant"])
+                let r_err = try {
+                    provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+                        http.Client.execute(http.ClientRequest.get("http://svc.local/err"))?
+                    }
+                }
                 assert r_err.is_err()
 
                 let r_500 = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
@@ -234,7 +244,7 @@ test "MemoryCollector.spans/clear and Tracer.Batch work deterministically" {
     let ts_layer = ts.share()
     defer std.sync.Shared.release_mutex(move ts_layer)
 
-    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Tracer.Batch(proc_layer, ts_layer) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Tracer.Batch(proc_layer, ts_layer, BatchOptions {}) } {
         let prod_ts = new_tracer_state()?
         std.sync.Shared.release_mutex(move prod_ts)
 
@@ -255,8 +265,22 @@ test "MemoryCollector.spans/clear and Tracer.Batch work deterministically" {
     assert collector.spans().len() == 0u64
 }
 
-test "OTLP env config, resource merging, probe unsampling, queue drops, and ordered shutdown flush" {
+test "OTLP env config rejects grpc, merges resources, unsamples probes, and bounds flush" {
     provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+        assert (try build_otlp_config_from_env()).is_err()
+        std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_PROTOCOL")
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "GRPC")
+        assert (try build_otlp_config_from_env()).is_err()
+        std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "grpc://collector.local:4317")
+        assert (try build_otlp_config_from_env()).is_err()
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "grpcs://collector.local:4317")
+        assert (try build_otlp_config_from_env()).is_err()
+
         std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.local:4318")
         std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "k8s.pod.name=api-1,deployment.environment=prod")
         let otlp_cfg = build_otlp_config_from_env()?
@@ -291,20 +315,14 @@ test "OTLP env config, resource merging, probe unsampling, queue drops, and orde
     let ts_layer = ts.share()
     defer std.sync.Shared.release_mutex(move ts_layer)
 
-    let (lw, ld) = vein.log.new_async_sink(vein.log.Config { output: .Stdout, format: .Jsonl, min_level: .Info }, vein.log.AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
-    defer lw.release()
-    defer ld.close()
-    let _ = lw.enqueue(.Info, "{\"msg\":\"tail\"}")
-
     let stub_cfg = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/traces" }, 200u16, ""))
 
     provide {
         std.sys.Random.Fixed,
         std.sys.Clock.Test,
-        std.sys.Stdio.Capture,
-        http.Client.Stub(stub_cfg),
-        Tracer.BatchWithProbes(proc_layer, ts_layer, ["/healthz", "/readyz"], true),
+        http.Client.Stub(stub_cfg.clone()),
+        Tracer.Batch(proc_layer, ts_layer, BatchOptions { probe_paths: ["/healthz", "/readyz"], unsample_probes: true }),
     } {
         let healthy = Tracer.start_span("GET /healthz", .Server, otel.SpanContext.invalid())
         healthy.set_status(.Ok)
@@ -329,13 +347,74 @@ test "OTLP env config, resource merging, probe unsampling, queue drops, and orde
             compression: .None,
             max_retries: 0u32,
         })
-        let report = flush_traces_and_logs(mut exporter, proc, ld)
-        assert report.trace_export_ok
-        assert report.trace_stats.exported == 2u64
-        assert report.trace_stats.dropped == 1u64
-        assert report.log_stats.written == 1u64
+        let report = flush_traces_bounded(mut exporter, proc, std.sys.Clock.now() + 3_000_000_000u64)
+        assert report.export_ok
+        assert report.dropped_on_timeout == 0u64
+        assert report.stats.exported == 2u64
+        assert report.stats.dropped == 1u64
         assert http.ClientStubCtrl.requests().len() == 1u64
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("tail")
+    }
+
+    // Expired deadline drops queued spans without calling the HTTP exporter.
+    let proc2 = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("expired-svc"), p_cfg)
+    defer proc2.release()
+    let proc2_layer = proc2.share()
+    defer proc2_layer.release()
+    let ts2 = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {
+        sampler: otel.Sampler.parent_based(otel.SampleRule.always_on()),
+    }, 56u64))
+    defer std.sync.Shared.release_mutex(move ts2)
+    let ts2_layer = ts2.share()
+    defer std.sync.Shared.release_mutex(move ts2_layer)
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        http.Client.Stub(stub_cfg),
+        Tracer.Batch(proc2_layer, ts2_layer, BatchOptions {}),
+    } {
+        let s = Tracer.start_span("GET /late", .Server, otel.SpanContext.invalid())
+        Tracer.finish_span(move s)
+        let exp2 = otel.OtlpHttpExporter.new(otel.OtlpHttpConfig {
+            endpoint: "http://collector.local:4318/v1/traces",
+            protocol: .Protobuf,
+            compression: .None,
+            max_retries: 0u32,
+        })
+        let report2 = flush_traces_bounded(mut exp2, proc2, std.sys.Clock.now())
+        assert !report2.export_ok
+        assert report2.dropped_on_timeout == 1u64
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+
+    // Export error exits loop immediately with export_ok = false.
+    let err_stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/traces" }, 503u16, "down"))
+    let proc3 = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("err-svc"), p_cfg)
+    defer proc3.release()
+    let proc3_layer = proc3.share()
+    defer proc3_layer.release()
+    let ts3 = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {
+        sampler: otel.Sampler.parent_based(otel.SampleRule.always_on()),
+    }, 57u64))
+    defer std.sync.Shared.release_mutex(move ts3)
+    let ts3_layer = ts3.share()
+    defer std.sync.Shared.release_mutex(move ts3_layer)
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        http.Client.Stub(err_stub),
+        Tracer.Batch(proc3_layer, ts3_layer, BatchOptions {}),
+    } {
+        let s = Tracer.start_span("GET /err", .Server, otel.SpanContext.invalid())
+        Tracer.finish_span(move s)
+        let exp3 = otel.OtlpHttpExporter.new(otel.OtlpHttpConfig {
+            endpoint: "http://collector.local:4318/v1/traces",
+            protocol: .Protobuf,
+            compression: .None,
+            max_retries: 0u32,
+        })
+        let report3 = flush_traces_bounded(mut exp3, proc3, std.sys.Clock.now() + 3_000_000_000u64)
+        assert !report3.export_ok
     }
 }
 

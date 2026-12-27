@@ -110,8 +110,13 @@ test "domain value decoders and secret redaction" {
     assert LogFormat.parse("PRETTY") == .Some(.Pretty)
     assert LogFormat.parse("jsonl") == .Some(.Jsonl)
     assert LogFormat.parse("auto") == .Some(.Auto)
-    assert RequestIdMode.parse("always_generate") == .Some(.AlwaysGenerate)
-    assert RequestIdMode.parse("trust") == .Some(.TrustIncoming)
+    assert LogFormat.as_str(.Pretty) == "pretty"
+    assert LogFormat.as_str(.Jsonl) == "jsonl"
+    assert LogFormat.as_str(.Auto) == "auto"
+    assert RequestIdPolicy.parse("always_generate") == .Some(.AlwaysGenerate)
+    assert RequestIdPolicy.parse("trust") == .Some(.TrustIncoming)
+    assert RequestIdPolicy.as_str(.AlwaysGenerate) == "always_generate"
+    assert RequestIdPolicy.as_str(.TrustIncoming) == "trust_incoming"
 
     assert SampleRatio.parse("0.25") == .Some(SampleRatio { ratio: 0.25 })
     assert SampleRatio.parse("1.5").is_none()
@@ -170,6 +175,67 @@ test "runtime validation rejects invalid bounds and production wildcard CORS" {
             },
         }
     }
+}
+
+test "env_secret reads direct env without echoing value on failure" {
+    provide { std.sys.Env.Test } {
+        let missing = try env_secret("VEIN_TEST_SECRET")
+        match missing {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code() == "missing_secret_env",
+        }
+        std.sys.Env.Test.set("VEIN_TEST_SECRET", "\t\n ")
+        let blank = try env_secret("VEIN_TEST_SECRET")
+        match blank {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.code() == "empty_secret_env"
+                assert !e.message().contains("\t\n ")
+            },
+        }
+        std.sys.Env.Test.set("VEIN_TEST_SECRET", "s3cr3t-value")
+        let ok = env_secret("VEIN_TEST_SECRET")?
+        assert ok.eq_str("s3cr3t-value")
+    }
+}
+
+test "query_cache max_bytes, otlp_shutdown_timeout_ms bounds, and BindExposure" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("VEIN_QUERY_CACHE_MAX_BYTES", "512")
+        std.sys.Env.Test.set("VEIN_OTLP_SHUTDOWN_TIMEOUT_MS", "0")
+        let low = try load_runtime_config(LoadOptions { base_dir: "/missing" })
+        match low {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                let txt = std.text.show(e)
+                assert txt.contains("query_cache.max_bytes")
+                assert txt.contains("trace.otlp_shutdown_timeout_ms")
+            },
+        }
+        std.sys.Env.Test.set("VEIN_QUERY_CACHE_MAX_BYTES", "2GiB")
+        std.sys.Env.Test.set("VEIN_OTLP_SHUTDOWN_TIMEOUT_MS", "60000")
+        let high = try load_runtime_config(LoadOptions { base_dir: "/missing" })
+        assert high.is_err()
+
+        std.sys.Env.Test.set("VEIN_QUERY_CACHE_MAX_BYTES", "16MiB")
+        std.sys.Env.Test.set("VEIN_OTLP_SHUTDOWN_TIMEOUT_MS", "2500")
+        let ok = load_runtime_config(LoadOptions { base_dir: "/missing" })?
+        assert ok.query_cache.max_bytes.bytes == 16_777_216u64
+        assert ok.trace.otlp_shutdown_timeout_ms == 2_500u64
+
+        assert !ok.bind_exposure().is_non_loopback_tcp
+    }
+    assert !bind_exposure_for(.Production, "", .None).is_non_loopback_tcp
+    assert !bind_exposure_for(.Production, "LOCALHOST", .None).is_non_loopback_tcp
+    assert !bind_exposure_for(.Production, "localhost.", .None).is_non_loopback_tcp
+    assert !bind_exposure_for(.Production, "127.0.0.1", .None).is_non_loopback_tcp
+    assert !bind_exposure_for(.Production, "127.4.5.6", .None).is_non_loopback_tcp
+    assert !bind_exposure_for(.Production, "::1", .None).is_non_loopback_tcp
+    assert !bind_exposure_for(.Production, "::ffff:127.0.0.1", .None).is_non_loopback_tcp
+    assert !bind_exposure_for(.Production, "0.0.0.0", .Some("/tmp/app.sock")).is_non_loopback_tcp
+    assert bind_exposure_for(.Production, "0.0.0.0", .Some("")).is_non_loopback_tcp
+    assert bind_exposure_for(.Production, "0.0.0.0", .None).is_non_loopback_tcp
+    assert bind_exposure_for(.Production, "not-an-ip", .None).is_non_loopback_tcp
 }
 
 test "cors_allow_credentials rejects empty and wildcard origins in all profiles" {

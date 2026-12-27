@@ -852,7 +852,8 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
         AdapterTestDispatcher,
     } {
         std.sys.Fs.make_dir_all("/app")?
-        std.sys.write_text("/app/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\nVEIN_CORS_ORIGINS=https://env.example\nVEIN_LOG=info\nVEIN_LOG_FORMAT=jsonl\nOTEL_EXPORTER_OTLP_ENDPOINT=http://otlp.local:4318\n")?
+        std.sys.write_text("/app/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\nVEIN_CORS_ORIGINS=https://env.example\nVEIN_LOG=info\nVEIN_LOG_FORMAT=jsonl\n")?
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otlp.local:4318")
 
         // 1. --export-registry and --export-openapi exit 0 immediately.
         match ServiceRuntime.init(ServiceOptions { name: "rt-svc", registry: .Some(reg.clone()), args: .Some(["--export-registry"]) }) {
@@ -869,11 +870,12 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\"openapi\": \"3.2.0\"")
         std.sys.Stdio.Capture.clear_stdout()
 
-        // 2. Full runtime: .env overrides -> TCP request -> AsyncDrain output -> OTLP flush on shutdown.
+        // 2. Full OTLP runtime: .env overrides -> TCP request -> AsyncDrain output -> Stage 5a OTLP flush.
         let rt = match ServiceRuntime.init(ServiceOptions {
             name: "rt-svc",
             args: .Some([]),
             config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
+            enable_otlp: true,
             otlp_export_interval_ms: 60_000u64,
         }) {
             .Run(r) => r,
@@ -881,6 +883,8 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
         }
         defer rt.release()
         assert rt.config.options.cors_origins == ["https://env.example"]
+        assert rt.query_cache_config().max_bytes.bytes == 33_554_432u64
+        assert !rt.bind_exposure().is_non_loopback_tcp
 
         let lc = rt.lifecycle.share()
         defer lc.release()
@@ -888,9 +892,11 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
         defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
 
         provide { ServiceRuntime.Runtime(rt) } {
+            // Diagonal mismatch: serve() must fail fast when enable_otlp == true.
+            assert rt.serve() == 1u8
             scope {
                 let srv = fork {
-                    rt.serve_with_port_notify(port_ch.sink())
+                    rt.serve_with_otlp(.Some(port_ch.sink()))
                 }
                 let ok_req = match try port_ch.recv() {
                     .Ok(p) => hit_tcp_ping(p),
@@ -905,7 +911,146 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
         let logs = std.sys.Stdio.Capture.stdout_text()?
         assert logs.contains("vein.http listening")
         assert logs.contains("/ping")
-        assert http.ClientStubCtrl.requests().len() >= 1u64
+        let otlp_req_count = http.ClientStubCtrl.requests().len()
+        assert otlp_req_count >= 1u64
+
+        // 3. Plain non-OTLP runtime: warns when ambient OTLP env exists, fails fast on serve_with_otlp().
+        std.sys.Stdio.Capture.clear_stdout()
+        let plain = match ServiceRuntime.init(ServiceOptions {
+            name: "plain-svc",
+            args: .Some([]),
+            config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
+        }) {
+            .Run(r) => r,
+            .Exit(_) => assert false,
+        }
+        defer plain.release()
+        let plain_lc = plain.lifecycle.share()
+        defer plain_lc.release()
+        let plain_port_ch = std.sync.Channel.new<u16>(1u64)
+        defer std.sync.Channel.close_drain(move plain_port_ch) { move _ => () }
+        provide { ServiceRuntime.Runtime(plain) } {
+            assert plain.serve_with_otlp() == 1u8
+            scope {
+                let srv2 = fork {
+                    plain.serve(.Some(plain_port_ch.sink()))
+                }
+                let ok_req2 = match try plain_port_ch.recv() {
+                    .Ok(p) => hit_tcp_ping(p),
+                    .Err(_) => false,
+                }
+                plain_lc.request_shutdown()
+                let rc2 = std.tasks.Task.join_ok(move srv2)
+                assert ok_req2
+                assert rc2 == 0u8
+            }
+        }
+        let plain_logs = std.sys.Stdio.Capture.stdout_text()?
+        assert plain_logs.contains("vein.trace.otlp_env_ignored")
+        // Ambient OTLP endpoint must NOT trigger export when enable_otlp == false.
+        assert http.ClientStubCtrl.requests().len() == otlp_req_count
+
+        // 4. ServiceRuntime.init fails closed on grpc protocol when enable_otlp == true.
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+        match ServiceRuntime.init(ServiceOptions {
+            name: "grpc-svc",
+            args: .Some([]),
+            config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
+            enable_otlp: true,
+        }) {
+            .Exit(rc) => assert rc == 1u8,
+            .Run(r) => { r.release(); assert false },
+        }
+        std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_PROTOCOL")
+    }
+}
+
+test "ServiceRuntime.serve compiles without http.Client and warns on ambient OTLP env" {
+    provide {
+        std.sys.MemFs(),
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        http.SseHub.None,
+        AdapterTestDispatcher,
+    } {
+        std.sys.Fs.make_dir_all("/plain")?
+        std.sys.write_text("/plain/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\n")?
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://ignored.local:4318")
+        let plain = match ServiceRuntime.init(ServiceOptions {
+            name: "no-client-svc",
+            args: .Some([]),
+            config_options: vein.config.LoadOptions { base_dir: "/plain", load_toml: false },
+        }) {
+            .Run(r) => r,
+            .Exit(_) => assert false,
+        }
+        defer plain.release()
+        let lc = plain.lifecycle.share()
+        defer lc.release()
+        let port_ch = std.sync.Channel.new<u16>(1u64)
+        defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+        provide { ServiceRuntime.Runtime(plain) } {
+            scope {
+                let srv = fork {
+                    plain.serve(.Some(port_ch.sink()))
+                }
+                let ok_req = match try port_ch.recv() {
+                    .Ok(p) => hit_tcp_ping(p),
+                    .Err(_) => false,
+                }
+                lc.request_shutdown()
+                let rc = std.tasks.Task.join_ok(move srv)
+                assert ok_req
+                assert rc == 0u8
+            }
+        }
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("vein.trace.otlp_env_ignored")
+    }
+}
+
+test "run_otlp_export_loop skips empty queue and throttles error warnings" {
+    let p_cfg = otel.BatchConfig { max_queue_size: 4u64, max_export_batch_size: 4u64, scheduled_delay_ms: 1000u64 }
+    let proc = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("loop-svc"), p_cfg)
+    defer proc.release()
+    let proc_bg = proc.share()
+    defer proc_bg.release()
+    let stop = std.tasks.CancelSource.new()
+    let stop_bg = stop.share()
+    defer { stop_bg.close(); stop.close() }
+    let ring = log.Ring.Buffer.new(8u64)
+    defer ring.close()
+    let err_stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Url { url: "http://otlp.local:4318/v1/traces" }, 503u16, "down"))
+    let cfg = otel.OtlpHttpConfig {
+        endpoint: "http://otlp.local:4318/v1/traces",
+        protocol: .Protobuf,
+        compression: .None,
+        max_retries: 0u32,
+    }
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        log.Ring(ring),
+        http.Client.Stub(err_stub),
+    } {
+        // Empty queue -> cancel immediately: zero HTTP calls.
+        scope {
+            let t = fork { run_otlp_export_loop(cfg.clone(), proc_bg, stop_bg, 5_000_000u64) }
+            let tok = stop.token()
+            let _ = tok.wait_timeout(15_000_000u64)
+            stop.cancel()
+            std.tasks.Task.join_ok(move t)
+        }
+        assert http.ClientStubCtrl.requests().len() == 0u64
     }
 }
 

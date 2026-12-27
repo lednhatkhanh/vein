@@ -212,16 +212,40 @@ test "emit_access correlates request_id/trace fields and demotes 2xx probes" {
     ring.close()
 }
 
-test "filter_spec_from_env checks VEIN_LOG then BLOOD_LOG" {
-    provide { std.sys.Env.Test } {
-        std.sys.Env.Test.set("BLOOD_LOG", "warn")
-        let s1 = filter_spec_from_env()
-        assert s1.default_level == .Warn
-
-        std.sys.Env.Test.set("VEIN_LOG", "debug")
-        let s2 = filter_spec_from_env()
-        assert s2.default_level == .Debug
+test "format_jsonl_line preserves request_id, orig_bytes, and escapes heavy truncation" {
+    let tid = std.log.TraceId.from_u64s(0x4bf92f3577b34da6u64, 0xa3ce929d0e0e4736u64)
+    let sid = std.log.SpanId.from_u64(0x00f067aa0ba902b7u64)
+    let sc: Option<std.log.SpanContext> = match (tid, sid) {
+        (.Some(tv), .Some(sv)) => .Some(std.log.SpanContext { trace_id: tv, span_id: sv, flags: 1u8 }),
+        _ => .None,
     }
+    let heavy: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..500 {
+        heavy.push_str("\"a\nb\"é")
+    }
+    let rec = log.OwnedRecord {
+        kind: .Event,
+        level: .Warn,
+        target: "vein.heavy",
+        ts_ns: 4000i64,
+        ctx: sc,
+        parent_id: .None,
+        msg: heavy.to_str()?,
+        fields: [log.OwnedField.str("request_id", "req_keep_123\n\x1b[31m")],
+        duration_ns: 0u64,
+        status: .Unset,
+    }
+    let full_len = format_jsonl_line(rec, 0u64).len()
+    let trunc = format_jsonl_line(rec, 512u64)
+    assert trunc.len() <= 512u64
+    assert !trunc.contains("\n")
+    let cur = std.json.Cursor.new(std.bytes.of_str(trunc).view_of())
+    assert cur.field("truncated")?.as_bool()?
+    assert cur.field("orig_bytes")?.as_u64()? == full_len
+    assert cur.field("request_id")?.as_str()? == "req_keep_123 "
+    assert cur.field("trace_id")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert cur.field("span_id")?.as_str()? == "00f067aa0ba902b7"
+    assert cur.field("msg")?.as_str()?.len() > 0u64
 }
 
 priv fn count_occurrences(haystack: str, needle: str) -> u64 {
@@ -311,6 +335,7 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
         assert c_child_begin.field("span_id")?.as_str()? != "00f067aa0ba902b7"
         let c_child_end = std.json.Cursor.new(std.bytes.of_str(lines[3]).view_of())
         assert c_child_end.field("msg")?.as_str()? == "span.end"
+        assert c_child_end.field("level")?.as_str()? == "info"
         assert c_child_end.field("kind")?.as_str()? == "span_end"
         assert c_child_end.field("status")?.as_str()? == "ok"
         assert c_child_end.field("parent_span_id")?.as_str()? == "00f067aa0ba902b7"
@@ -371,30 +396,33 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
 
 test "async sink priority drop shedding and SIGTERM flush" {
     let cfg = Config { output: .Stdout, format: .Jsonl, min_level: .Trace }
-    let (writer, drain) = new_async_sink(cfg, AsyncConfig { capacity: 4u64, high_priority_reserve: 2u64 })
-    defer drain.close()
-    defer writer.release()
-    let w_copy = writer.share()
-    defer w_copy.release()
+    provide { std.sys.Stdio.Capture } {
+        let (writer, drain) = new_async_sink(cfg, AsyncConfig { capacity: 4u64, high_priority_reserve: 2u64 })
+        defer drain.close()
+        defer writer.release()
+        let w_copy = writer.share()
+        defer w_copy.release()
 
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, AsyncSink(writer), Redactor(RedactConfig {}) } {
-        std.Log.info("m1", [])
-        std.Log.info("m2", [])
-        // Queue is now at 2/4 (low_limit = 2): Debug and Trace must shed first.
-        std.Log.debug("drop_debug", [])
-        std.Log.trace("drop_trace", [])
-        // Reserved slots still accept Info/Error.
-        std.Log.warn("m3", [])
-        std.Log.error("m4", [])
-        // Queue is now full (4/4): further Error drops non-blockingly.
-        std.Log.error("drop_err", [])
+        // AsyncSink must NOT require std.sys.Stdio per call (only Clock).
+        provide { std.sys.Clock.Test, AsyncSink(writer), Redactor(RedactConfig {}) } {
+            std.Log.info("m1", [])
+            std.Log.info("m2", [])
+            // Queue is now at 2/4 (low_limit = 2): Debug and Trace must shed first.
+            std.Log.debug("drop_debug", [])
+            std.Log.trace("drop_trace", [])
+            // Reserved slots still accept Info/Error.
+            std.Log.warn("m3", [])
+            std.Log.error("m4", [])
+            // Queue is now full (4/4): further Error drops non-blockingly.
+            std.Log.error("drop_err", [])
 
-        let pre = w_copy.stats()
-        assert pre.queued == 4u64
-        assert pre.enqueued == 4u64
-        assert pre.dropped_low_priority == 2u64
-        assert pre.dropped_high_priority == 1u64
-        assert pre.dropped_total == 3u64
+            let pre = w_copy.stats()
+            assert pre.queued == 4u64
+            assert pre.enqueued == 4u64
+            assert pre.dropped_low_priority == 2u64
+            assert pre.dropped_high_priority == 1u64
+            assert pre.dropped_total == 3u64
+        }
 
         let final = drain.shutdown_and_flush()
         assert final.written == 4u64
@@ -408,21 +436,23 @@ test "async sink priority drop shedding and SIGTERM flush" {
 }
 
 test "async sink handles BrokenPipe and formats pretty with redaction" {
-    let (w1, d1) = new_async_sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
-    defer d1.close()
-    defer w1.release()
-    let _ = w1.enqueue(.Info, "{\"msg\":\"bp\"}")
-    provide { std.sys.Stdio.BrokenPipe } {
-        let st = d1.shutdown_and_flush()
-        assert st.write_errors == 1u64
-        assert st.written == 0u64
-    }
+    provide { std.sys.Stdio.Capture } {
+        let (w1, d1) = new_async_sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
+        defer d1.close()
+        defer w1.release()
+        let _ = w1.enqueue(.Info, "{\"msg\":\"bp\"}")
+        provide { std.sys.Stdio.BrokenPipe } {
+            let st = d1.shutdown_and_flush()
+            assert st.write_errors == 1u64
+            assert st.written == 0u64
+        }
 
-    let (w2, d2) = new_async_sink(Config { output: .Stdout, format: .Pretty, min_level: .Info }, AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
-    defer d2.close()
-    defer w2.release()
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, AsyncSink(w2), Redactor(RedactConfig {}) } {
-        std.Log.info("dev request", [std.log.Field.Str("api_key", "sk_live_secret")])
+        let (w2, d2) = new_async_sink(Config { output: .Stdout, format: .Pretty, min_level: .Info }, AsyncConfig { capacity: 8u64, high_priority_reserve: 2u64 })
+        defer d2.close()
+        defer w2.release()
+        provide { std.sys.Clock.Test, AsyncSink(w2), Redactor(RedactConfig {}) } {
+            std.Log.info("dev request", [std.log.Field.Str("api_key", "sk_live_secret")])
+        }
         let st = d2.shutdown_and_flush()
         assert st.written == 1u64
         let out = std.sys.Stdio.Capture.stdout_text()?
@@ -430,15 +460,13 @@ test "async sink handles BrokenPipe and formats pretty with redaction" {
         assert out.contains("dev request")
         assert !out.contains("sk_live_secret")
         assert out.contains("[REDACTED]")
-    }
 
-    // Exercise close_channel + run_until_closed deterministically.
-    let (w3, d3) = new_async_sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
-    defer d3.close()
-    let _ = w3.enqueue(.Info, "{\"msg\":\"drain_loop\"}")
-    w3.close_channel()
-    w3.release()
-    provide { std.sys.Stdio.Capture } {
+        // Exercise close_channel + run_until_closed deterministically.
+        let (w3, d3) = new_async_sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, AsyncConfig { capacity: 4u64, high_priority_reserve: 1u64 })
+        defer d3.close()
+        let _ = w3.enqueue(.Info, "{\"msg\":\"drain_loop\"}")
+        w3.close_channel()
+        w3.release()
         d3.run_until_closed()
         assert std.sys.Stdio.Capture.stdout_text()?.contains("drain_loop")
     }
