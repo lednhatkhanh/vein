@@ -179,3 +179,36 @@
 - **Default-field compatibility:** `@derive(std.Json)` decodes a synthetic legacy JSON struct missing newly added defaulted `Vec<T> = []` and enum `= .Inherit` fields cleanly (`{"name":"legacy"}` -> `OldRegistry { name: "legacy", schemes: [], sec: .Inherit }`). `Option<T> = .None` / `str = ""` defaults on `Principal` and actual `examples/*/registry.json` files will be exercised directly in Phase 1 `core_tests.blood`.
 - **`vein.core` `--engine vm` baseline (`main` at `0607372`):** `8 passed, 2 refused` (both `Registry validation rejects OutputObject used as input and serializes deterministically` and `Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation` already hit the 64 MiB VM byte cap `67108864`). Keep `std.json.format_pretty` and place new Phase 1 OpenAPI tests in focused `test` blocks.
 - **Verified:** Native & VM tests passed.
+
+---
+
+## `v0.2.0` Framework Boundary Spike
+
+> **Issue:** `#25` (`docs/designs/vein-v020-boundary.md` Phase 0)
+> **Toolchain:** `blood 0.0.23 (#d1b78d0b)` on macOS arm64.
+> **Outcome:** All `.sig` verifications confirmed and both pending empirical checks completed (`move port_notify` default param = **GO**; `http.serve_file` serves dotfiles = **guard in Phase 2 `serve_static`**).
+
+### Signature Verifications (`share/skill/{pkg,std}.sig`)
+- **`http.Cookie.{sign, verify}` (`pkg.sig:5508-5509`):** Raw `[u8]` secret + string payload, no expiry metadata — WS/SSE upgrade tickets stay restricted to `JwtAuth`.
+- **`pkg/ansi.strip_into` (`pkg.sig:39`):** ANSI/OSC stripping only — retain `vein.log.sanitize_str` for C1/`U+2028`/`U+2029` parity and existing fuzz coverage.
+- **`cache.Loading` (`pkg.sig:2546-2558`):** `Config.max_weight`, `get_weighted`, and single-key `invalidate(c, key)` only (no `clear()` or prefix delete).
+- **`std.hash.Xxh64` (`std.sig:1758-1760`):** Streaming 64-bit non-crypto hash (no 128-bit non-crypto hash in `std.hash`).
+- **`http.Form.parse` (`pkg.sig:5502`):** Infallible `fn(body: view str) -> Vec<(str, str)>` requiring UTF-8 validation first.
+- **`http.Request.bearer()` (`pkg.sig:4851`):** Returns `.None` for both absent `Authorization` and non-Bearer schemes like `Basic`.
+- **`http.ConnId.raw()` (`pkg.sig:6527`):** Returns `u64` (`http.ConnId` does not implement `std.SipHash`; used to key `TrackedSseStream`).
+- **`http.ServerConfig.addr: u32` (`pkg.sig:6561`):** IPv4-only bind address in Blood `v0.0.23`.
+- **`jwt.Audience.contains` (`pkg.sig:7588`):** Matches `Single(str)` or `Many(Vec<str>)` claims (`jwt.Validation.audience` is single `Option<str>`).
+- **`otel.normalize_traces_endpoint` (`pkg.sig:9694`):** Normalizes OTLP HTTP base URLs to `/v1/traces`.
+- **`otel.OtlpHttpExporter.flush_shared_batch` (`pkg.sig:9705`):** Returns `ExportResponse` (not `Result<u64, _>`); check queue emptiness via `SharedBatchProcessor.is_empty()` (`pkg.sig:9833`).
+- **`std.sys.Clock.now()` (`std.sig:5120`):** Available clock function (`Clock.monotonic()` does not exist).
+
+### Empirical Check 1 — Cross-Package `move port_notify: Option<std.sync.Sink<u16>> = .None` — **GO**
+- Compiled and ran in a two-package temporary workspace (`p0.lib` -> `p0.app`) calling both `p0.lib.opt_sink_default()` (omitted arg -> `false`) and `p0.lib.opt_sink_default(.Some(ch.sink()))` (`true`, linear `Sink<u16>` released cleanly).
+- Phase 1 can expose `ServiceRuntime.serve(rt, move port_notify: Option<std.sync.Sink<u16>> = .None)` and `serve_with_otlp(rt, move port_notify: Option<std.sync.Sink<u16>> = .None)` directly without a separate `serve_with_port_notify` fallback.
+
+### Empirical Check 2 — `http.serve_file` (`pkg.sig:6632`) Dotfiles & Encoded Separators — **Phase 2 Guard Needed**
+- Tested against a temporary directory containing `hello.txt`, `.env`, `.hidden/x`, `a/b`, and sibling `../secret`:
+  - **Rejected (`404`):** `../secret`, `%2e%2e%2fsecret`, `a%2fb`, `a%5cb`, `a\b`, `a/../.env`, `/etc/passwd`, `""`, `missing.txt`.
+  - **Served (`200`):** `hello.txt`, `a/b`, `a/./b`, and **dotfiles** (`.env`, `.hidden/x`, `%2eenv`, `./.env`).
+- **Action for Phase 2 (`vein.http.serve_static`):** Document serving strictly from a dedicated `public/` directory *and* reject any path segment starting with `.` (other than `.` itself) after percent-decoding `%2e`/`%2E` so dotfiles (`.env`, `.hidden/x`, `%2eenv`, `./.env`) fail closed as `vein.core.not_found("static_file", ...)` (`404`; double-encoded `%252eenv` is also checked if `serve_static` guards raw or decoded segments — add a Phase 2 regression test confirming `%252eenv` returns `404` and note RFC 8615 `.well-known/` is intentionally blocked unless served explicitly).
+- Temporary workspace `/tmp/vein_phase0_check` deleted immediately after verification.
