@@ -203,7 +203,7 @@ pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
                     <div>
                         <div class="breadcrumb">Vein / Benchmarks</div>
                         <h1 class="bench-title">performance &amp; benchmarks</h1>
-                        <p class="hero-lead" style="font-size:16px;margin:0;color:var(--ink-secondary);max-width:720px;">Reproducible 2×3 HTTP and RFC 10008 <code>QUERY</code> benchmarks on Apple M5 Pro (<code>darwin/arm64</code>) comparing Vein (<code>blood 0.0.23</code>, <code>v0.2.0-dev</code> baseline) against Go <code>net/http</code> and Rust Axum — with <strong>zero Vein safety shortcuts disabled</strong>.</p>
+                        <p class="hero-lead" style="font-size:16px;margin:0;color:var(--ink-secondary);max-width:720px;">Reproducible 2×3 HTTP and RFC 10008 <code>QUERY</code> benchmarks on Apple M5 Pro (<code>darwin/arm64</code>) comparing Vein (<code>blood 0.0.23</code>, <code>v0.2.0</code> baseline) against Go <code>net/http</code> and Rust Axum — with <strong>zero Vein safety shortcuts disabled</strong>.</p>
                     </div>
                     <span class="badge badge-crimson">ERRORS: 0 · ZERO SHORTCUTS</span>
                 </div>
@@ -227,7 +227,7 @@ pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
                 <div>
                     <div class="filter-label">BASELINE</div>
                     <div class="pill-row">
-                        <button type="button" class="filter-pill active">v0.2.0-dev baseline · blood 0.0.23</button>
+                        <button type="button" class="filter-pill active">v0.2.0 baseline · blood 0.0.23</button>
                     </div>
                 </div>
             </section>

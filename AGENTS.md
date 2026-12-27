@@ -44,7 +44,7 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth` in production) extern
    - `./scripts/regen.sh`
 5. **Finish gate (mandatory before completing any task or opening a PR)**:
    - `./scripts/check.sh` (runs `fmt-check`, `blood check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`, `notes-api`, `realtime-chat`, `tasks-api`, `auth-api` & `vein-docs` + `--export-static` smoke check, runs `vein doctor --strict`, verifies zero OpenAPI/registry/Caddyfile drift, and runs the offline `vein new demo` smoke test)
-   - `./scripts/security-check.sh` (runs `--asan`, `--ubsan`, and VM `--fuzz` on `pkg/vein/http`, `pkg/vein/log`, and `pkg/vein/auth`)
+   - `./scripts/security-check.sh [pr|deep]` (runs `--asan`, `--ubsan`, VM `--fuzz` on `pkg/vein/http`, `pkg/vein/log`, `pkg/vein/auth`, `pkg/vein/config`, and `pkg/vein/trace`, plus `--tsan` and `--release` in `deep`)
 6. **PR-only delivery & review (`main` is protected)**:
    - Always work on a branch (`feat/`, `fix/`, `refactor/`, `docs/`, `chore/`, `release/`) and open a PR with `Closes #<n>`. Never push directly to `main` or run `gh pr merge --admin` (blocked by `.agents/hooks/guard-git-main.py` and GitHub Rulesets).
    - Run the read-only `vein-reviewer` subagent (`.agents/agents/vein-reviewer.md`) on `git diff main...HEAD` before requesting `@lednhatkhanh` review & merge.

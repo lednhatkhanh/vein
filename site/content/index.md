@@ -22,7 +22,7 @@ Vein gives you **RFC 10008 HTTP `QUERY`** with multi-pod caching, everyday **for
 - [Logging & OTLP Tracing](/docs/observability) · [Databases (`pkg/sql`)](/docs/data-sql) · [Testing & `vein-cli`](/docs/cli-testing)
 - [All Guides](/guides) · [Packages](/packages) · [Benchmarks](/benchmarks) · [Raw Markdown](/index.md) · [`/llms.txt`](/llms.txt) · [`/llms-full.txt`](/llms-full.txt)
 
-## Performance Snapshot (`v0.2.0-dev` baseline)
+## Performance Snapshot (`v0.2.0` baseline)
 
 Apple M5 Pro (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `VEIN_LOG=error`, zero safety shortcuts disabled):
 

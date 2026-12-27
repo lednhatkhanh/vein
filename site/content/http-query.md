@@ -157,4 +157,4 @@ vein.http.RouteSpec {
 }
 ```
 
-> **Benchmark context (`v0.2.0-dev` baseline):** `QUERY /search` hit: **`57,394 RPS`** · miss: **`58,414 RPS`** · `0.693–0.726 ms` p99 · zero safety shortcuts disabled. See [Benchmarks](/benchmarks).
+> **Benchmark context (`v0.2.0` baseline):** `QUERY /search` hit: **`57,394 RPS`** · miss: **`58,414 RPS`** · `0.693–0.726 ms` p99 · zero safety shortcuts disabled. See [Benchmarks](/benchmarks).

@@ -9,7 +9,7 @@
   Explicit capability ceilings · RFC 10008 HTTP <code>QUERY</code> · SSE &amp; RFC 6455 WebSockets · OpenAPI <code>3.2.0</code> · 5-stage graceful shutdown.</p>
 
   <p>
-    <img alt="Release v0.2.0-dev" src="https://img.shields.io/badge/release-v0.2.0--dev-C81932?style=flat-square&labelColor=111111" />
+    <img alt="Release" src="https://img.shields.io/github/v/release/lednhatkhanh/vein?include_prereleases&style=flat-square&labelColor=111111&color=C81932" />
     <img alt="Status pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-C81932?style=flat-square&labelColor=111111" />
     <img alt="Blood v0.0.23" src="https://img.shields.io/badge/blood-0.0.23-EDEBE7?style=flat-square&labelColor=111111" />
     <img alt="Tests passing" src="https://img.shields.io/badge/tests-passing-2B6A40?style=flat-square&labelColor=111111" />
@@ -126,11 +126,23 @@ Pass `--export-openapi` to any example binary to emit canonical OpenAPI `3.2.0` 
 
 ---
 
+## Supported Platforms
+
+| Target | OS Floor | CPU Floor (Blood `v0.0.23`) | Notes |
+|---|---|---|---|
+| `linux-x86_64` | Ubuntu 24.04+ (`glibc 2.39+`) | `x86-64-v3` | CI + release CLI + deep VM `--fuzz` |
+| `linux-arm64` | Ubuntu 24.04+ (`glibc 2.39+`) | `Armv8.2+dotprod` | Release CLI built with `BLOOD_CPU=generic` |
+| `macos-arm64` | macOS 15+ (Apple Silicon) | Apple Silicon | CI + release CLI |
+
+Windows and `macos-x86_64` are **not supported**. Unix socket paths (`server.unix_socket` / `--unix`) are capped at **103 UTF-8 bytes** uniformly across Linux and macOS (matching macOS `sun_path`).
+
+---
+
 ## Security Boundary
 
 Vein runs behind a trusted TLS-terminating reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**) forwarding HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Edge JWT/OIDC/`forward_auth` is recommended for production; **`vein.http.AuthLayer`** + **`Authenticator`** (`ProxyAuth`, `SessionAuth`, `JwtAuth`) guard all 4 `Dispatcher` ingress hooks (`inline`, `worker`, `sse`, `ws_upgrade`), and `vein.http` includes crypto-free `CookiePolicy`/`CsrfPolicy`.
 
-Unaudited Blood TLS/crypto packages (`pkg/tls*`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`) are prohibited everywhere. `pkg/jwt` and cryptographic `std.crypto.*` are quarantined strictly inside opt-in **`pkg/vein/auth/`** (`ADR-023`, emitting an advisory `pre_audit_vein_auth` warning in `vein doctor --strict` and a `Production` startup `Warn`). `SipKey`, `Secret`, `SecretBytes`, and `Wipe` are allowed everywhere. Enforced by `vein doctor --strict` and `./scripts/security-check.sh` (`--asan`, `--ubsan`, VM `--fuzz`). Full threat model: **[SECURITY.md](./SECURITY.md)**.
+Unaudited Blood TLS/crypto packages (`pkg/tls*`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, `run_tls*`) are prohibited everywhere. `pkg/jwt` and cryptographic `std.crypto.*` are quarantined strictly inside opt-in **`pkg/vein/auth/`** (`ADR-023`, emitting an advisory `pre_audit_vein_auth` warning in `vein doctor --strict` and a `Production` startup `Warn`). `SipKey`, `Secret`, `SecretBytes`, and `Wipe` are allowed everywhere. Enforced by `vein doctor --strict` and `./scripts/security-check.sh [pr|deep]` (`--asan`, `--ubsan`, `--tsan`, `--release`, VM `--fuzz` across `http`, `log`, `auth`, `config`, `trace`). Full threat model: **[SECURITY.md](./SECURITY.md)**.
 
 ---
 
@@ -164,7 +176,7 @@ Unaudited Blood TLS/crypto packages (`pkg/tls*`, `pkg/bls`, `pkg/kzg`, `pkg/merk
 | `vein doctor` | `--root`, `--strict`, `--json` | Audit `caps`, lexicon, banned crypto/TLS, seeded prod tracers, `.env` hygiene, wildcard origins |
 | `vein guide [topic]` | `list`, `core`, `config`, `auth`, `db`, `http-query`, `realtime`, `logging`, `tracing`, `testing`, `deploy`, `traps` | Concise offline single-screen guides |
 | `vein completion [shell]` | `bash`, `zsh`, `fish`, `--json` | Shell completion scripts |
-| `vein --version` | — | Print CLI version (`0.1.0`) |
+| `vein --version` | — | Print CLI version (`0.2.0`) |
 
 Exit codes: `0` ok / zero drift · `1` runtime error · `2` usage / drift / `--strict` failure · `3` refused without `--force`.
 

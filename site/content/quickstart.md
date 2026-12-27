@@ -2,6 +2,8 @@
 
 Go from an empty directory to a running, tested **Vein `v0.2.0`** API with OpenAPI `3.2.0`, strict JSON validation, and graceful shutdown in about five minutes.
 
+> **Supported Platforms (Blood `v0.0.23`):** POSIX only — `linux-x86_64` (Ubuntu 24.04+, `x86-64-v3`), `linux-arm64` (Ubuntu 24.04+, `Armv8.2+dotprod`; release CLI built with `BLOOD_CPU=generic`), and `macos-arm64` (macOS 15+ Apple Silicon). Windows and `macos-x86_64` are not supported.
+
 ## 1. Scaffold a New Service
 
 Use `vein new` to generate a runnable project with a reverse-proxy config, `.env.example`, OpenAPI schema, and tests:
