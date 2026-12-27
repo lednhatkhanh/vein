@@ -40,7 +40,7 @@ body:
       placeholder: |
         - [ ] Contract / behavior implemented with one canonical API
         - [ ] Meaningful tests covering happy path + failure/security edges
-        - [ ] `./scripts/check.sh` and `./scripts/security-check.sh` pass
+        - [ ] `./scripts/check.sh` and `./scripts/security-check.sh pr` pass
     validations:
       required: true
   - type: textarea

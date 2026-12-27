@@ -29,19 +29,19 @@ Use for new features, Phase 4 protocols (`vein.grpc`, `vein.gql`), or architectu
    - Inner loop: `./scripts/check.sh fast pkg/vein/<pkg>`.
 4. **Regenerate & finish gates:**
    - If `examples/*/schema.blood` or `cmd/vein-cli/` changed: `./scripts/regen.sh`.
-   - Run `./scripts/check.sh` and `./scripts/security-check.sh`.
+   - Run `./scripts/check.sh` and `./scripts/security-check.sh [pr|deep]`.
 5. **Fresh-context Goldfish PR review:**
    - Invoke the `vein-reviewer` subagent (`.agents/agents/vein-reviewer.md`) with the diff (`git diff main...HEAD`), issue number, and spec path.
    - Fix all **Critical** findings (and sensible **Recommended** ones) and re-run finish gates if code changed.
 6. **Open PR & wait for review:**
    - Push the branch (`git push -u origin <branch>`).
    - Open PR via `gh pr create --base main` using `.github/pull_request_template.md` and `Closes #<n>`.
-   - Wait for CI (`Check & Test (linux-x64)` + `Security (ASan / UBSan / Fuzz)`) and `@lednhatkhanh` review before merging. Never use `gh pr merge --admin`.
+   - Wait for CI (`Check & Test (linux-x86_64)`, `Check & Test (linux-arm64)`, `Check & Test (macos-arm64)` + `Security (ASan / UBSan / Fuzz)`) and `@lednhatkhanh` review before merging. Never use `gh pr merge --admin`.
 
 ## 3. Cut a Release (`vX.Y.Z`)
 
 1. Create branch `release/vX.Y.Z` via PR updating:
-   - `cmd/vein-cli/main.blood` (`cli.with_version(move spec, "X.Y.Z")`)
+   - `cmd/vein-cli/main.blood` (`pub const VEIN_VERSION: str = "X.Y.Z"`)
    - `cmd/vein-cli/cli_tests.blood` (version assertion)
    - `CHANGELOG.md` (`## [X.Y.Z] - YYYY-MM-DD` section)
    - `ROADMAP.md` (`## Current Status` & Milestone link)
@@ -51,7 +51,7 @@ Use for new features, Phase 4 protocols (`vein.grpc`, `vein.gql`), or architectu
    git tag -a vX.Y.Z -m "Vein vX.Y.Z"
    git push origin vX.Y.Z
    ```
-4. `.github/workflows/release.yml` automatically verifies version/changelog match, runs full + security gates, builds/smoke-tests `linux-x86_64` & `macos-arm64` `vein-cli` archives, attests build provenance, and publishes the GitHub Release. (Use `-rc.1` / `-alpha.1` suffixes for automatic prereleases.)
+4. `.github/workflows/release.yml` automatically verifies version/changelog match, runs full + deep security gates, builds/smoke-tests `linux-x86_64`, `linux-arm64` (`BLOOD_CPU=generic`) & `macos-arm64` `vein-cli` archives, attests build provenance, and publishes the GitHub Release. (`v0.*` and hyphenated tags such as `-rc.1` / `-alpha.1` auto-mark `--prerelease`.)
 
 ## 4. Drift & Hygiene
 

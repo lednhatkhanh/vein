@@ -40,10 +40,10 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
 - **Fast inner loop:** `./scripts/check.sh fast pkg/vein/<pkg>`
 - **Regenerate artifacts:** `./scripts/regen.sh`
 - **Full finish gate (CI):** `./scripts/check.sh`
-- **Security suite (CI):** `./scripts/security-check.sh`
+- **Security suite (CI):** `./scripts/security-check.sh [pr|deep]`
 
 ## Branch & Release Policy
 
 - **Branch naming:** `feat/<slug>`, `fix/<slug>`, `refactor/<slug>`, `docs/<slug>`, `chore/<slug>`, `release/vX.Y.Z`
 - **Never push directly to `main`** (enforced by both GitHub Ruleset and `.agents/hooks/guard-git-main.py`).
-- **Releases:** Merge a release-prep PR updating `cmd/vein-cli/main.blood` (`cli.with_version`), `cmd/vein-cli/cli_tests.blood`, `CHANGELOG.md`, and `ROADMAP.md`, then push annotated tag `vX.Y.Z` to trigger `.github/workflows/release.yml`.
+- **Releases:** Merge a release-prep PR updating `cmd/vein-cli/main.blood` (`pub const VEIN_VERSION`), `cmd/vein-cli/cli_tests.blood`, `CHANGELOG.md`, and `ROADMAP.md`, then push annotated tag `vX.Y.Z` to trigger `.github/workflows/release.yml`.

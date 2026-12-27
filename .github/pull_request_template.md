@@ -11,7 +11,7 @@ Closes #
 ## Verification
 
 - [ ] `./scripts/check.sh` passes (fmt-check, `blood check`, `blood lint`, `blood lint --dead`, tests, builds, docs `--export-static`, `doctor --strict`, OpenAPI/registry/Caddyfile drift)
-- [ ] `./scripts/security-check.sh` passes (`--asan`, `--ubsan`, VM `--fuzz`)
+- [ ] `./scripts/security-check.sh pr` passes (`--asan`, `--ubsan`, VM `--fuzz`)
 - [ ] Generated artifacts refreshed via `./scripts/regen.sh` (if `examples/*/schema.blood` or `cmd/vein-cli/` changed)
 - [ ] Fresh-context diff review run (`vein-reviewer` subagent against `docs/PHILOSOPHY.md` 10-point checklist)
 - [ ] Relevant docs updated (`ROADMAP.md`, `docs/DECISIONS.md`, `README.md`, `skills/vein/SKILL.md`, `CHANGELOG.md`)
