@@ -42,6 +42,7 @@ pub fn notes_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
 Construct `QueryCache.new(sip_key, svc.query_cache_config())` **after** `ServiceRuntime.init`. It validates `Content-Type`/`Accept` before `compute`, keys by `(route_id, epoch, SipHash(framed inputs))`, preserves binary `http.Body.Bytes`, bypasses `sensitive`, non-`200`, and oversized `200` responses, computes cross-pod deterministic weak `ETag` (`std.hash.Xxh64`), serves `304` with matching `Cache-Control`, merged `Vary: Accept`, and `Deprecation`/`Sunset`, and exposes pod-local `invalidate_route(route_id)`:
 
 ```blood
+let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_NOTES)?
 let eff_id = match vein.http.classify_route_id(route_id) {
     .Primary(id) => id,
     .PostFallback(id) => id,
@@ -49,7 +50,7 @@ let eff_id = match vein.http.classify_route_id(route_id) {
 
 match eff_id {
     ROUTE_SEARCH_NOTES => {
-        query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req) { _acc, raw_body =>
+        query_cache.get_or_compute(search_route, scope_key, req) { _acc, raw_body =>
             match try parse_search_query(raw_body) {
                 .Err(e) => .Err(e),
                 .Ok(q) => {
@@ -146,4 +147,4 @@ vein.http.RouteSpec {
 }
 ```
 
-> **Benchmark context:** `QUERY /search` hit: **`60,237 RPS`** · miss: **`59,764 RPS`** · `0.642–0.645 ms` p99 · zero safety shortcuts disabled. See [Benchmarks](/benchmarks).
+> **Benchmark context:** `QUERY /search` hit: **`57,394 RPS`** · miss: **`58,414 RPS`** · `0.693–0.726 ms` p99 · zero safety shortcuts disabled. See [Benchmarks](/benchmarks).

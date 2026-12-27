@@ -607,3 +607,11 @@ pub fn find_route(routes: [RouteSpec], route_id: u32) -> Option<RouteSpec> {
     }
     .None
 }
+
+/// Looks up a route by ID (normalizing `FALLBACK_POST_OFFSET`) or fails with `Error.InvalidInput`.
+pub fn require_route(routes: [RouteSpec], route_id: u32) -> RouteSpec fails { vein.core.Error } {
+    match find_route(routes, route_id) {
+        .Some(r) => r,
+        .None => fail vein.core.invalid_input("missing_route", "route id ${route_id} not found"),
+    }
+}

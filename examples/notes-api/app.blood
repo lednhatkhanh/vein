@@ -4,20 +4,6 @@ pub const ROUTE_LIST_NOTES: u32 = 2u32
 pub const ROUTE_CREATE_NOTE: u32 = 3u32
 pub const ROUTE_SEARCH_NOTES: u32 = 4u32
 
-pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
-    id: ROUTE_SEARCH_NOTES,
-    method: .Query,
-    path: "/notes/search",
-    lane: .Worker,
-    body_plan: .Worker {},
-    accepted_media_types: ["application/json"],
-    produced_media_types: ["application/json"],
-    op_name: "search_notes",
-    compat_post_fallback: true,
-    deprecation_at: .Some(1_767_225_600i64),
-    sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
-}
-
 pub fn notes_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
     vein.http.routes_from_registry(notes_registry(), [
         vein.http.RouteEntry { op_name: "list_notes", id: ROUTE_LIST_NOTES },
@@ -75,6 +61,7 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
 
 pub layer NotesDispatcher(
     query_cache: vein.http.QueryCache,
+    search_route: vein.http.RouteSpec,
 ): vein.http.Dispatcher needs { NotesStore, vein.http.ServerLifecycle, Enricher, vein.trace.Tracer, std.sys.Clock } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         notes_routes()?
@@ -112,7 +99,7 @@ pub layer NotesDispatcher(
                 http.Response.json<Note>(201u16, created)
             },
             ROUTE_SEARCH_NOTES => {
-                query_cache.get_or_compute(SEARCH_ROUTE, principal_sub, req) { _acc, raw_body =>
+                query_cache.get_or_compute(search_route, principal_sub, req) { _acc, raw_body =>
                     match try parse_search_query(raw_body) {
                         .Err(e) => .Err(e),
                         .Ok(q) => {
@@ -132,12 +119,8 @@ pub layer NotesDispatcher(
 }
 
 /// Wrapping `vein.http.Dispatcher` layer handling cross-cutting request guard,
-/// debug entry logging on worker routes, default principal tagging, and security headers.
+/// debug entry logging on worker routes, and default principal tagging.
 pub layer RequestGuard: vein.http.Dispatcher needs { vein.http.Dispatcher, std.Log } {
-    fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
-        let res = vein.http.Dispatcher.dispatch_inline(route_id, mut ctx, mut req)?
-        res.with_header("X-Content-Type-Options", "nosniff")
-    }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         if ctx.request_id.is_empty() {
             fail vein.core.invalid_input("missing_request_id", "request_id must not be empty")
@@ -154,8 +137,7 @@ pub layer RequestGuard: vein.http.Dispatcher needs { vein.http.Dispatcher, std.L
         if ctx.principal.is_none() {
             ctx.principal = .Some(vein.core.Principal { subject: "anonymous", scopes: ["notes:read"] })
         }
-        let res = vein.http.Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
-        res.with_header("X-Content-Type-Options", "nosniff")
+        vein.http.Dispatcher.dispatch_worker(route_id, mut ctx, mut req)?
     }
     ..
 }

@@ -1,4 +1,4 @@
-# Vein `v0.1.0` Cross-Framework Benchmarks
+# Vein `v0.2.0-dev` Cross-Framework Benchmarks
 
 Reproducible **2×3** HTTP / RFC 10008 `QUERY` benchmarks comparing **Vein (`blood 0.0.23 --release --opt 3`)** against **Go `net/http` (`go 1.27.5`)** and **Rust Axum (`axum 0.8.9`, `rustc 1.101.0`)** with **zero** safety shortcuts disabled in Vein.
 
@@ -15,22 +15,22 @@ Reproducible **2×3** HTTP / RFC 10008 `QUERY` benchmarks comparing **Vein (`blo
 
 | Server | Workload | Requests | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Errors | RSS (KiB / MiB) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **Vein** | `ping` (`GET /ping`) | 323,855 | **107,262** | **0.112** | **0.283** | **0.476** | 0 | 11,360 / 11.1 |
-| Go `net/http` | `ping` (`GET /ping`) | 204,896 | 67,973 | 0.195 | 0.525 | 0.669 | 0 | 23,936 / 23.4 |
-| Rust Axum | `ping` (`GET /ping`) | 271,137 | 89,832 | 0.144 | 0.435 | 0.571 | 0 | 9,984 / **9.8** |
-| **Vein** | `item` (`POST /items/{id}`) | 193,872 | 64,342 | 0.198 | 0.511 | **0.615** | 0 | 11,360 / 11.1 |
-| Go `net/http` | `item` (`POST /items/{id}`) | 177,833 | 59,027 | 0.212 | 0.587 | 0.740 | 0 | 23,936 / 23.4 |
-| Rust Axum | `item` (`POST /items/{id}`) | 231,026 | **76,604** | **0.154** | **0.505** | 0.624 | 0 | 9,984 / **9.8** |
-| **Vein** | `query-hit` (`QUERY /search`) | 181,487 | 60,237 | 0.210 | 0.536 | 0.642 | 0 | 11,360 / 11.1 |
-| Go `net/http` | `query-hit` (`QUERY /search`) | 170,851 | 56,718 | 0.221 | 0.614 | 0.769 | 0 | 23,936 / 23.4 |
-| Rust Axum | `query-hit` (`QUERY /search`) | 235,454 | **78,004** | **0.158** | **0.496** | **0.633** | 0 | 9,984 / **9.8** |
-| **Vein** | `query-miss` (`QUERY /search`) | 180,036 | 59,764 | 0.217 | 0.535 | 0.645 | 0 | 11,360 / 11.1 |
-| Go `net/http` | `query-miss` (`QUERY /search`) | 146,545 | 48,669 | 0.264 | 0.682 | 0.866 | 0 | 23,936 / 23.4 |
-| Rust Axum | `query-miss` (`QUERY /search`) | 223,021 | **73,964** | **0.158** | **0.517** | **0.641** | 0 | 9,984 / **9.8** |
+| **Vein** | `ping` (`GET /ping`) | 279,487 | **92,585** | **0.133** | **0.400** | **0.572** | 0 | 6,784 / **6.6** |
+| Go `net/http` | `ping` (`GET /ping`) | 194,975 | 64,689 | 0.204 | 0.543 | 0.706 | 0 | 23,600 / 23.0 |
+| Rust Axum | `ping` (`GET /ping`) | 263,318 | 87,243 | 0.147 | 0.440 | 0.585 | 0 | 9,520 / 9.3 |
+| **Vein** | `item` (`POST /items/{id}`) | 174,110 | 57,796 | 0.217 | 0.555 | 0.711 | 0 | 6,784 / **6.6** |
+| Go `net/http` | `item` (`POST /items/{id}`) | 165,298 | 54,877 | 0.223 | 0.644 | 0.844 | 0 | 23,600 / 23.0 |
+| Rust Axum | `item` (`POST /items/{id}`) | 220,175 | **73,009** | **0.162** | **0.522** | **0.671** | 0 | 9,520 / 9.3 |
+| **Vein** | `query-hit` (`QUERY /search`) | 172,883 | 57,394 | 0.220 | **0.565** | **0.726** | 0 | 6,784 / **6.6** |
+| Go `net/http` | `query-hit` (`QUERY /search`) | 159,607 | 52,988 | 0.234 | 0.662 | 0.854 | 0 | 23,600 / 23.0 |
+| Rust Axum | `query-hit` (`QUERY /search`) | 193,847 | **64,311** | **0.175** | 0.581 | 0.804 | 0 | 9,520 / 9.3 |
+| **Vein** | `query-miss` (`QUERY /search`) | 175,954 | 58,414 | 0.222 | 0.548 | 0.693 | 0 | 6,784 / **6.6** |
+| Go `net/http` | `query-miss` (`QUERY /search`) | 142,280 | 47,255 | 0.273 | 0.698 | 0.897 | 0 | 23,600 / 23.0 |
+| Rust Axum | `query-miss` (`QUERY /search`) | 216,440 | **71,774** | **0.165** | **0.530** | **0.692** | 0 | 9,520 / 9.3 |
 
 ## Fairness & Caveats
 
-- **Zero Vein safety shortcuts:** keeps `ServiceRuntime`, `CompiledRoutes`, `vein.log.Redactor`, `Tracer.Batch`, `decode_json<T>`, `path_param<u64>`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, and keyed SipHash `QueryCache.get_or_compute` enabled.
+- **Zero Vein safety shortcuts:** keeps `ServiceRuntime` (default `enable_otlp: false`), `CompiledRoutes`, `vein.log.Redactor`, CSPRNG `Tracer` (W3C propagation; OTLP batch export opt-in via `enable_otlp: true`), `decode_json<T>`, `path_param<u64>`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, cross-pod `Xxh64` weak `ETag`, and keyed SipHash `QueryCache.get_or_compute` enabled.
 - **Baseline differences:** Go `net/http` and Rust Axum omit structured logging/redaction/tracing and duplicate-key JSON rejection; Go uses `fnv64a` + `map[string]` vs Vein's keyed `std.SipHash` + `cache.Loading`.
 - **Single loopback run:** results come from a single clean `./benchmarks/run.sh` invocation over `127.0.0.1` HTTP/1.1 keep-alive without TLS.
 

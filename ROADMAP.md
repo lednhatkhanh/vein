@@ -11,7 +11,7 @@
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
 | **Latest Release** | **`v0.1.0`** — published ([GitHub Release](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
 | **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `Backlog — Future Tracks`) |
-| **Active Milestone** | **`v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`** ([`#25`](https://github.com/lednhatkhanh/vein/issues/25)–[`#29`](https://github.com/lednhatkhanh/vein/issues/29), [`docs/designs/vein-v020-boundary.md`](./docs/designs/vein-v020-boundary.md)) |
+| **Active Milestone** | **`v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`** ([`#25`](https://github.com/lednhatkhanh/vein/issues/25)–[`#29`](https://github.com/lednhatkhanh/vein/issues/29) implemented on `main`; pre-release polish before cutting `v0.2.0`, [`docs/designs/vein-v020-boundary.md`](./docs/designs/vein-v020-boundary.md)) |
 | **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh` — enforced in GitHub Actions CI on every PR to `main` |
 
@@ -57,7 +57,7 @@ flowchart LR
 | **Phase 3** | **M3.3** | **Done** | `1/1` | `vein.test` loopback SSE/WS helpers, proxy blueprints & `examples/realtime-chat` slice | M3.2 | Loopback TCP + Unix SSE/WS tests, proxy configs & `doctor --strict` pass (`63/63` tests) |
 | **Phase 3** | **M3.4** | **Done** | `4/4` | **Agent-first ergonomics & simplification (`ADR-018`, `ADR-019`):** pruned `v0.2+` dead seams/duplicates, OpenAPI `{param}` & `RouteSpec.from_op`, zero-closure `ServiceRuntime` (`.env`/`AsyncDrain`/OTLP), all-4-hook `ProxyAuth`, typed handler/test helpers & standalone `.Git` packaging | M3.3 | `67/67` tests, `0` dead, `.env`/`AsyncDrain`/OTLP e2e, all-hook auth/helper tests, zero-FP `doctor` & out-of-repo `vein new` pass |
 | **Phase 3** | **M3.5** | **Done** | `4/4` | **`v0.1.0` Release Gate (`ADR-018`, `ADR-019`):** adversarial security suite, right-sized 2×3 benchmarks (Go `net/http` + Rust Axum), authenticated `pkg/sql` CRUD example (`tasks-api`) & release hygiene | M3.4 | Security/ASan/UBSan/fuzz suite, reproducible 2×3 benchmarks (`docs/benchmarks.md`), all 3 examples, `LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`--version`, out-of-repo `vein new` & `./scripts/check.sh` pass |
-| **Phase 3** | **M3.6** | **Shipped (`v0.1.0`); Polish in `v0.1.1`** | `2/3` | Static-first pure-Blood docs & benchmarks site (`site/`), `--export-static --base-path`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-022`, superseding `ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` polish tracked in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
+| **Phase 3** | **M3.6** | **Done** | `3/3` | Static-first pure-Blood docs & benchmarks site (`site/`), `--export-static --base-path`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-022`, superseding `ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` completed in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
 | **Phase 4** | **M4.1** | Backlog | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | `v0.2.0` | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`Backlog — Future Tracks`, `needs-spec`) |
 | **Phase 4** | **M4.2** | Backlog | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws`, `std.meta` | `v0.2.0` | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`Backlog — Future Tracks`, `needs-spec` / `blocked`) |
 | **Later** | **Redis** | Backlog | — | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | `v0.2.0` | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`) |
@@ -198,7 +198,7 @@ flowchart LR
   - **Scope:** Add `LICENSE` and `CHANGELOG.md`, verify `vein --version` (`cli.with_version`) in `cli_tests.blood`, and finalize `README.md` (`v0.1.0` scope, Blood `0.0.23` pin, security boundary, benchmark summary linking `docs/benchmarks.md`, examples index, and `v0.2+` roadmap).
   - **Done when:** `vein --version` tests pass, docs are synced, and the full `v0.1.0` release exit gate passes cleanly.
 
-**M3.6 — Official Static-First Documentation Site & Agent Reference (`ADR-022` superseding `ADR-020`, `v0.1.0` shipped; polish in `v0.1.1`)**
+**M3.6 — Official Static-First Documentation Site & Agent Reference (`ADR-022` superseding `ADR-020`, Done)**
 
 Uses pure-Blood **`site/`** (`vein-docs`) built on `md`/`html`/`syntax`/`mermaid`/`color` (zero docs deps in `pkg/vein/*`).
 
@@ -207,7 +207,7 @@ Uses pure-Blood **`site/`** (`vein-docs`) built on `md`/`html`/`syntax`/`mermaid
   - **Done when:** `ADR-020` recorded, `site/` builds & passes `vein-docs` HTML/htmx/`Accept: text/markdown`/`/llms.txt`/static/XSS/`--export-static` tests, and `./scripts/check.sh` passes (`0` lint, `0` dead defs).
 - [x] **`P3-15` — Full documentation content, benchmarks page, dual-theme Stitch design, README redesign, GitHub Pages & machine-readable bundle (`/llms.txt`, `/llms-full.txt`)**
   - Dual-theme Obsidian Ink & Archival Paper docs + `/benchmarks` site (17 Markdown docs, 18 exported HTML pages, 6 SVG logos, 10 dithered PNG illustrations, `⌘K` search, `--base-path`, `404.html`, `.nojekyll`, TOC anchors), `/llms.txt`, `/llms-full.txt`, raw `.md` mirrors, redesigned `README.md`, and `.github/workflows/pages.yml` deployed to GitHub Pages.
-- **`P3-16`** — Static-first docs polish (`pkg/syntax` highlighting, `pkg/mermaid` SVGs, unified client subsequence search, static `curl` recipes & mobile polish) -> tracked in **GitHub Issue [`#1`](https://github.com/lednhatkhanh/vein/issues/1)** (`v0.1.1 — Docs Polish & Post-Launch`).
+- [x] **`P3-16`** — Static-first docs polish (`pkg/syntax` highlighting, `pkg/mermaid` SVGs, unified client subsequence search, static `curl` recipes & mobile polish) -> completed in **GitHub Issue [`#1`](https://github.com/lednhatkhanh/vein/issues/1)** (`v0.1.1 — Docs Polish & Post-Launch`).
 - **`v0.1.1` Auth (`ADR-023`)** — Blood `v0.0.23` auth/crypto spike (`#17`), crypto-free core seams (`AuthLayer`, `Authenticator`, OpenAPI `3.2.0` security, `cors_allow_credentials`, `#18`), and cookies/CSRF + quarantined opt-in `pkg/vein/auth/` + `examples/auth-api` (`#19`).
 
 **`v0.1.0` Release Status:** Tagged and published at [`v0.1.0`](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0).

@@ -7,20 +7,6 @@ pub const ROUTE_UPDATE_TASK: u32 = 13u32
 pub const ROUTE_DELETE_TASK: u32 = 14u32
 pub const ROUTE_SEARCH_TASKS: u32 = 15u32
 
-pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
-    id: ROUTE_SEARCH_TASKS,
-    method: .Query,
-    path: "/tasks/search",
-    lane: .Worker,
-    body_plan: .Worker {},
-    accepted_media_types: ["application/json"],
-    produced_media_types: ["application/json"],
-    op_name: "search_tasks",
-    compat_post_fallback: true,
-    deprecation_at: .Some(1_767_225_600i64),
-    sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
-}
-
 pub fn tasks_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
     vein.http.routes_from_registry(tasks_registry(), [
         vein.http.RouteEntry { op_name: "list_tasks", id: ROUTE_LIST_TASKS },
@@ -60,6 +46,7 @@ priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
 
 pub layer TasksDispatcher(
     query_cache: vein.http.QueryCache,
+    search_route: vein.http.RouteSpec,
 ): vein.http.Dispatcher needs { TaskStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.sys.Clock } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         tasks_routes()?
@@ -141,7 +128,7 @@ pub layer TasksDispatcher(
                     },
                     .None => p.cache_scope_key(),
                 }
-                query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req) { _acc, raw_body =>
+                query_cache.get_or_compute(search_route, scope_key, req) { _acc, raw_body =>
                     match try parse_search_query(raw_body) {
                         .Err(e) => .Err(e),
                         .Ok(q) => {

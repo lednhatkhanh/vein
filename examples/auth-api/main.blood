@@ -78,6 +78,13 @@ pub fn main() -> u8 {
                     return 2u8
                 },
             }
+            let search_route = match try vein.http.require_route(routes.view_of(), ROUTE_SEARCH_ITEMS) {
+                .Ok(r) => r,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("auth-api: invalid search route: ${e.message()}")
+                    return 2u8
+                },
+            }
             let policy = match try vein.http.AuthPolicy.from_registry(auth_registry(), routes.view_of(), ["cookie"], .Some(csrf)) {
                 .Ok(p) => p,
                 .Err(e) => {
@@ -92,7 +99,7 @@ pub fn main() -> u8 {
                 vein.http.Authenticator.None,
                 vein.auth.SessionAuth(session_cfg),
                 vein.auth.JwtAuth(jwt_cfg),
-                AuthApiDispatcher(qc, hasher, jwt_cfg, session_cfg),
+                AuthApiDispatcher(qc, search_route, hasher, jwt_cfg, session_cfg),
                 vein.http.AuthLayer(policy),
             } {
                 svc.serve()

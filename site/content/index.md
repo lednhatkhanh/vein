@@ -11,13 +11,13 @@
 - [Security Boundary & `ProxyAuth`](/docs/security) · [Observability](/docs/observability) · [Performance & Benchmarks](/benchmarks)
 - [Guides](/guides) · [Packages](/packages) · [Raw Markdown](/index.md) · [`/llms.txt`](/llms.txt) · [`/llms-full.txt`](/llms-full.txt)
 
-## Performance Snapshot (`v0.1.0` baseline)
+## Performance Snapshot (`v0.2.0-dev` baseline)
 
 Apple M5 Pro (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `VEIN_LOG=error`, zero safety shortcuts disabled):
 
-- **`GET /ping` (Inline):** `107,262` RPS (`0.112 ms` p50, `0.476 ms` p99) vs Go `net/http` `67,973` / Rust Axum `89,832`
-- **`POST /items/{id}`:** `64,342` RPS (`0.615 ms` p99) vs Go `59,027` / Axum `76,604`
-- **`QUERY /search` hit / miss:** `60,237` / `59,764` RPS vs Go `56,718` / `48,669` / Axum `78,004` / `73,964`
-- **RSS:** `11.1 MiB` (vs Go `23.4 MiB`, Axum `9.8 MiB`)
+- **`GET /ping` (Inline):** `92,585` RPS (`0.133 ms` p50, `0.572 ms` p99) vs Go `net/http` `64,689` / Rust Axum `87,243`
+- **`POST /items/{id}`:** `57,796` RPS (`0.711 ms` p99) vs Go `54,877` / Axum `73,009`
+- **`QUERY /search` hit / miss:** `57,394` / `58,414` RPS vs Go `52,988` / `47,255` / Axum `64,311` / `71,774`
+- **RSS:** `6.6 MiB` (vs Go `23.0 MiB`, Axum `9.3 MiB`)
 
 See full methodology and 12-row matrix at [Benchmarks](/benchmarks).
