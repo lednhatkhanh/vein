@@ -30,3 +30,4 @@ Name files `docs/designs/<slug>.md` (lowercase kebab-case, e.g. `vein-grpc.md`).
 | [sql-baseline.md](./sql-baseline.md) | `Implemented` | `Backlog — Future Tracks` | `#10` |
 | [vein-auth.md](./vein-auth.md) | `Implemented` | `v0.1.1 — Docs Polish & Post-Launch` | `#17`, `#18`, `#19` |
 | [vein-v020-boundary.md](./vein-v020-boundary.md) | `Implemented` | `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` | `#25`, `#26`, `#27`, `#28`, `#29` |
+| [vein-v020-stabilization.md](./vein-v020-stabilization.md) | `Accepted` | `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` | `#38`, `#39`, `#40`, `#41` |

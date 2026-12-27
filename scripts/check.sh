@@ -78,12 +78,16 @@ grep -q '```mermaid' "$TMPDIR_BUILD/site-dist/docs/architecture.md"
 "$TMPDIR_BUILD/auth-api" --export-openapi | diff -u examples/auth-api/openapi.json -
 (cd examples/auth-api && "$TMPDIR_BUILD/vein-cli" openapi --check --json)
 
-"$TMPDIR_BUILD/vein-cli" new drift-check --dir "$TMPDIR_BUILD/drift-check" --preset production-proxy --json >/dev/null
-diff -u templates/production-proxy/Caddyfile "$TMPDIR_BUILD/drift-check/deploy/Caddyfile"
+"$TMPDIR_BUILD/vein-cli" new demo --dir "$TMPDIR_BUILD/demo-minimal" --preset minimal --json >/dev/null
+"$TMPDIR_BUILD/vein-cli" new demo --dir "$TMPDIR_BUILD/demo-proxy-orig" --preset production-proxy --json >/dev/null
+test ! -e "$TMPDIR_BUILD/demo-minimal/deploy"
+diff -u templates/production-proxy/Caddyfile "$TMPDIR_BUILD/demo-proxy-orig/deploy/Caddyfile"
+diff -rq -x deploy "$TMPDIR_BUILD/demo-minimal" "$TMPDIR_BUILD/demo-proxy-orig"
 
 REPO_ROOT="$(pwd)"
 mkdir -p "$TMPDIR_BUILD/demo-ws"
 cp -R "$REPO_ROOT/pkg" "$TMPDIR_BUILD/demo-ws/pkg"
+cp -R "$TMPDIR_BUILD/demo-proxy-orig" "$TMPDIR_BUILD/demo-ws/demo"
 cat > "$TMPDIR_BUILD/demo-ws/workspace.blood" <<'EOF'
 Workspace {
     toolchain: "0.0.23"
@@ -95,12 +99,21 @@ Workspace {
     ]
 }
 EOF
-"$TMPDIR_BUILD/vein-cli" new demo --dir "$TMPDIR_BUILD/demo-ws/demo" --json >/dev/null
 python3 - "$TMPDIR_BUILD/demo-ws/demo/package.blood" <<'PY'
 import re, sys
 pkg_path = sys.argv[1]
 with open(pkg_path, "r", encoding="utf-8") as f:
     src = f.read()
+expected_grants = [
+    'Grant { via: ["http", "schedule"], caps: [.Clock] }',
+    'Grant { via: ["http", "tls"], caps: [.Fs] }',
+    'Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }',
+    'Grant { via: ["vein.config", "config"], caps: [.Env, .Fs] }',
+]
+missing = [g for g in expected_grants if g not in src]
+if missing:
+    print(f"Generated demo/package.blood missing expected grants: {missing}", file=sys.stderr)
+    sys.exit(1)
 src = re.sub(
     r'\.Git \{ url: "[^"]+", tag: "[^"]+", path: "([^"]+)" \}',
     lambda m: f'.Path {{ path: "../{m.group(1)}" }}',
@@ -111,6 +124,15 @@ src = re.sub(r'\n    grants: \[.*?\n    \]', "", src, flags=re.S)
 with open(pkg_path, "w", encoding="utf-8") as f:
     f.write(src)
 PY
-(cd "$TMPDIR_BUILD/demo-ws" && blood pkg lock --offline && cd demo && blood check && "$TMPDIR_BUILD/vein-cli" doctor --strict --json >/dev/null)
+(
+    cd "$TMPDIR_BUILD/demo-ws"
+    blood pkg lock --offline
+    blood check demo
+    blood lint demo
+    blood lint --dead demo
+    blood test demo
+    blood build --dev demo -o "$TMPDIR_BUILD/demo-proxy"
+    (cd demo && "$TMPDIR_BUILD/vein-cli" doctor --strict --json >/dev/null)
+)
 
 echo "ok: all vein finish gates passed"
