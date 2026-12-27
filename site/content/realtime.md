@@ -1,8 +1,13 @@
-Vein ships first-class **Server-Sent Events (`OpKind.Stream`)** and **RFC 6455 WebSockets (`OpKind.BidiStream`)** inside `vein.http` (`ADR-017`, `ADR-024`), wired directly into `ServerLifecycle` shutdown draining, `AuthLayer`, `RealtimeHandle`, `nosniff`, and zero-payload summary telemetry.
+Live dashboards, chat rooms, and streaming AI responses shouldn't require bolting on a separate realtime server. Vein builds **Server-Sent Events (SSE)** and **RFC 6455 WebSockets** straight into `vein.http`, wired directly into `AuthLayer`, `nosniff`, and graceful `1001 Going Away` shutdown draining.
 
-## 1. Declare SSE (`GET` & `QUERY`) and WebSocket Routes
+## SSE vs WebSockets: Which Should I Pick?
 
-From `examples/realtime-chat/app.blood`:
+| Need | Use | Why |
+|---|---|---|
+| One-way server → client updates (feeds, progress, AI streams) | **SSE (`GET` or `QUERY`)** | Works through standard HTTP proxies, supports `Last-Event-ID`, and accepts JSON filters via `QUERY` |
+| Two-way interactive messaging (chat, collab, games) | **WebSocket (RFC 6455)** | Full-duplex framing with explicit `Origin` allowlists, Ping/Pong, and `WsHub` room fan-out |
+
+## 1. Declare SSE & WebSocket Routes
 
 ```blood
 vein.http.RouteSpec {
@@ -29,7 +34,7 @@ vein.http.RouteSpec {
     lane: .Inline,
     body_plan: .Discard,
     ws: .Some(vein.http.WsOptions {
-        allowed_origins: ["https://chat.example"], // never "*"
+        allowed_origins: ["https://chat.example"], // explicit list — never "*"
         subprotocols: ["vein.chat.v1"],
         ping_interval_ms: 0u64,
         idle_timeout_ms: 0u64,
@@ -37,7 +42,9 @@ vein.http.RouteSpec {
 }
 ```
 
-## 2. SSE Streams & Fan-Out (`dispatch_sse`, `SseHub`)
+> **Inline lane required:** WebSocket upgrades must declare `lane: .Inline` and `body_plan: .Discard` (worker-lane upgrades return `501`). `allowed_origins` must list exact origins — wildcards are rejected to prevent cross-site WebSocket hijacking.
+
+## 2. Stream SSE Events (`dispatch_sse` & `SseHub`)
 
 ```blood
 fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request, sse: vein.http.SseRequest) -> vein.http.SseStart fails { vein.core.Error } {
@@ -62,7 +69,7 @@ fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Reques
 }
 ```
 
-Publish simultaneously to both SSE subscribers and WebSocket rooms:
+Fan out a single event to both SSE subscribers and WebSocket rooms:
 
 ```blood
 priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseHub } {
@@ -72,7 +79,7 @@ priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseH
 }
 ```
 
-## 3. RFC 6455 WebSocket Lifecycle (`WsHub`, `WsEnqueueOutcome`, `1001` Drain)
+## 3. Manage WebSocket Rooms (`WsHub`)
 
 ```blood
 fn on_ws_upgrade(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request, info: vein.http.WsUpgradeInfo) -> vein.http.WsAccept fails { vein.core.Error } {
@@ -90,7 +97,9 @@ fn on_ws_close(_route_id: u32, _ctx: vein.core.Context, info: vein.http.WsSessio
 }
 ```
 
-## 4. Provide `WsHub` & `SseHub.MemoryWithKey` (`main.blood`)
+Vein handles protocol invariants automatically: client masking (`1002`), fragment size caps (`1009`), invalid UTF-8 (`1007`), `X-Content-Type-Options: nosniff` on both `200` SSE and `101` WS responses, and zero-payload `sse.close` / `ws.close` summary logs.
+
+## 4. Wire `WsHub` & `SseHub` (`main.blood`)
 
 ```blood
 let sip_key = match try std.crypto.SipKey.random() {
@@ -108,9 +117,9 @@ provide {
 }
 ```
 
-Full source: [`examples/realtime-chat`](https://github.com/lednhatkhanh/vein/tree/main/examples/realtime-chat).
+Full working example: [`examples/realtime-chat`](https://github.com/lednhatkhanh/vein/tree/main/examples/realtime-chat).
 
-## Realtime Flow
+## Realtime Lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -123,11 +132,11 @@ sequenceDiagram
     Client->>Vein: GET /ws/chat (Upgrade: websocket)
     Vein->>Hubs: join(room, WsSender)
     Vein-->>Client: 101 Switching Protocols (nosniff)
-    Note over Vein,Hubs: SIGTERM triggers Stage 4 drain
+    Note over Vein,Hubs: SIGTERM triggers graceful drain
     Hubs-->>Client: Close 1001 Going Away
 ```
 
-## Try SSE Locally (`examples/realtime-chat`)
+## Try SSE Locally
 
 Run `blood run examples/realtime-chat` (default `http://127.0.0.1:8080`), then open two terminals:
 

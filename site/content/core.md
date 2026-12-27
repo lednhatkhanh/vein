@@ -1,13 +1,16 @@
-`vein.core` (`pkg/vein/core/`) is completely pure: **`caps: []`** and **`deps: []`**. Every contract, validation error, and OpenAPI `3.2.0` schema originates here.
+`vein.core` is the pure foundation of every Vein app — **`caps: []`** and zero dependencies. It holds your API contract (`Registry`), request envelope (`Context`), typed error model (`Error`), and accumulating input validator (`Violations`).
 
-## SchemaIR & `Registry` (`add_probes`, `ParamDef`, `HttpBinding`)
+## 1. Define Your API Contract (`Registry`)
+
+Describe types, endpoints, parameters, and probes once. Vein uses the exact same `Registry` to validate your route bindings at startup, build `AuthPolicy`, and export OpenAPI `3.2.0`.
 
 ```blood
 namespace tasks_api
 
 pub fn tasks_registry() -> vein.core.Registry {
     let reg = vein.core.Registry.new("tasks-api", "0.2.0")
-    reg.add_probes()
+    reg.add_probes() // /healthz and /readyz
+
     reg.add_type(vein.core.TypeDef.output("Task", [
         vein.core.FieldDef.int64("id"),
         vein.core.FieldDef.str("owner"),
@@ -17,28 +20,32 @@ pub fn tasks_registry() -> vein.core.Registry {
     reg.add_type(vein.core.TypeDef.input("CreateTaskInput", [
         vein.core.FieldDef.str("title"),
     ]))
-    reg.add_type(vein.core.TypeDef.input("UpdateTaskInput", [
-        vein.core.FieldDef.opt_str("title"),
-        vein.core.FieldDef { name: "done", kind: vein.core.scalar_ref(.Bool, false) },
-    ]))
     reg.add_type(vein.core.TypeDef.output("TaskListOutput", [
         vein.core.FieldDef.list_of("tasks", "Task"),
     ]))
+
     reg.add_op(vein.core.OpDef {
         name: "create_task",
         kind: .Mutation,
         doc: "Create a new task",
         input_type: .Some("CreateTaskInput"),
         output_type: "Task",
-        http: .Some(vein.core.HttpBinding { method: "POST", path: "/tasks", lane: .Worker, success_status: 201u16 }),
+        http: .Some(vein.core.HttpBinding {
+            method: "POST",
+            path: "/tasks",
+            lane: .Worker,
+            success_status: 201u16,
+        }),
     })
     reg
 }
 ```
 
-## Accumulating Validation (`Violations` -> HTTP `422`)
+Use `vein.core.ParamDef` on `HttpBinding` (`path_params` and `query_params`) to declare typed route and query parameters — see [OpenAPI `3.2.0`](/docs/openapi).
 
-Collect every invalid field in one pass instead of stopping on the first error:
+## 2. Validate All Fields at Once (`Violations`)
+
+Good API errors report **every** invalid field in one response instead of forcing clients to fix them one by one:
 
 ```blood
 priv fn validate_title(title: str) fails { vein.core.Error } {
@@ -49,17 +56,7 @@ priv fn validate_title(title: str) fails { vein.core.Error } {
 }
 ```
 
-## Returning Typed `vein.core.Error` Variants
-
-Map domain failures directly to RFC 9457 `application/problem+json`:
-
-```blood
-fail vein.core.not_found("task", std.text.show(id))             // 404
-fail vein.core.unprocessable("invalid_query", "missing 'q'")    // 422
-fail vein.core.conflict("duplicate_email", "already exists")    // 409
-fail vein.core.forbidden("missing_scope", "tasks:write")        // 403
-fail vein.core.unavailable("database busy")                     // 503
-```
+When validation fails, Vein automatically serializes an RFC 9457 `application/problem+json` response with status `422`:
 
 ```json
 {
@@ -72,23 +69,35 @@ fail vein.core.unavailable("database busy")                     // 503
 }
 ```
 
-## Explicit `Context` Envelope
+## 3. Return Typed Errors (`vein.core.Error`)
+
+Fail with a domain error anywhere in your handler — Vein maps it straight to the right HTTP status and attaches `request_id` and `trace_id`:
+
+| Constructor | HTTP Status | When to Use |
+|---|---|---|
+| `vein.core.invalid_input(code, msg)` | `400` | Malformed syntax, bad param, empty body |
+| `vein.core.unauthenticated(msg)` | `401` | Missing or invalid credentials |
+| `vein.core.forbidden(code, msg)` | `403` | Authenticated, but missing scope/permission |
+| `vein.core.not_found(resource, id)` | `404` | Resource does not exist (or belongs to another tenant) |
+| `vein.core.not_acceptable(msg)` | `406` | `Accept` header cannot be satisfied |
+| `vein.core.conflict(code, msg)` | `409` | Unique constraint or state conflict |
+| `vein.core.precondition_failed(msg)` | `412` | Conditional header mismatch |
+| `vein.core.unsupported_media_type(msg, accepted)` | `415` | Wrong `Content-Type` |
+| `vein.core.unprocessable(code, msg)` | `422` | Semantic or schema validation failure |
+| `vein.core.rate_limited(retry_after_secs)` | `429` | Rate limit exceeded (`Retry-After` attached) |
+| `vein.core.unavailable(msg)` | `503` | Downstream busy or draining |
+| `vein.core.timeout(msg)` | `504` | Upstream timeout |
+| `vein.core.internal(detail)` | `500` | Unexpected failure (safe detail in prod logs) |
+
+## 4. Read Request Metadata from `Context`
+
+`vein.core.Context` is passed explicitly to every handler — zero thread-locals to lose across async work:
 
 ```blood
-// Passed explicitly (zero thread-locals); cancelled is plain bool (CancelToken is not Portable).
 let trace_id = match ctx.trace {
     .Some(sc) => sc.trace_id.to_hex(),
     .None => ctx.request_id.clone(),
 }
 ```
 
-## Capability Ceilings
-
-| Package | `caps` Ceiling |
-|---|---|
-| `vein.core` | `[]` |
-| `vein.config` | `Env, Fs` |
-| `vein.log` | `Stdio, Fs, Env, Clock, Scheduler` |
-| `vein.trace` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` |
-| `vein.http` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` |
-| `vein.auth` | `Clock, Random, Env, Fs, Process, Stdio, Scheduler` (opt-in quarantined) |
+Use `vein.http.require_principal(ctx)?` or `vein.http.require_scope(ctx, "tasks:write")?` to inspect the authenticated caller attached by `AuthLayer`.

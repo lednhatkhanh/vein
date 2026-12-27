@@ -10,6 +10,7 @@
 
   <p>
     <img alt="Release v0.2.0-dev" src="https://img.shields.io/badge/release-v0.2.0--dev-C81932?style=flat-square&labelColor=111111" />
+    <img alt="Status pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-C81932?style=flat-square&labelColor=111111" />
     <img alt="Blood v0.0.23" src="https://img.shields.io/badge/blood-0.0.23-EDEBE7?style=flat-square&labelColor=111111" />
     <img alt="Tests passing" src="https://img.shields.io/badge/tests-passing-2B6A40?style=flat-square&labelColor=111111" />
     <img alt="Lint 0 findings" src="https://img.shields.io/badge/lint%20%26%20dead-0-2B6A40?style=flat-square&labelColor=111111" />
@@ -29,6 +30,9 @@
 </div>
 
 ---
+
+> [!WARNING]
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.23`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
 ## Why Vein
 

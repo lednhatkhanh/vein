@@ -4,11 +4,11 @@ Reproducible **2×3** HTTP / RFC 10008 `QUERY` benchmarks comparing **Vein (`blo
 
 ## Environment
 
-- **Hardware:** Apple M5 Pro, `arm64`, 18 cores, 48 GiB RAM (`51539607552` bytes)
+- **Hardware:** Apple M5 Pro, `arm64`, 18 cores, 48 GiB RAM
 - **OS:** macOS (`darwin/arm64`)
-- **Vein:** `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`), `blood build --release --opt 3`
-- **Go baseline:** `go version go1.27.5 darwin/arm64` (`benchmarks/go/`, stdlib `net/http` only)
-- **Rust baseline:** `rustc 1.101.0 (4fe83d837 2026-12-22)` (`benchmarks/rust/`, `axum 0.8.9`, `tokio 1.55.0`, `cargo build --release`)
+- **Vein:** `blood 0.0.23`, `blood build --release --opt 3`
+- **Go baseline:** `go version go1.27.5 darwin/arm64` (stdlib `net/http` only)
+- **Rust baseline:** `rustc 1.101.0 (4fe83d837 2026-12-22)` (`axum 0.8.9`, `tokio 1.55.0`, `cargo build --release`)
 - **Load profile:** `c=16` concurrent keep-alive clients, `warmup=1s`, `duration=3s`, `errors=0`, `127.0.0.1` loopback (no TLS), `VEIN_LOG=error`
 
 ## Complete 12-Row Results Matrix
@@ -30,9 +30,9 @@ Reproducible **2×3** HTTP / RFC 10008 `QUERY` benchmarks comparing **Vein (`blo
 
 ## Fairness & Caveats
 
-- **Zero Vein safety shortcuts:** keeps `ServiceRuntime` (default `enable_otlp: false`), `CompiledRoutes`, `vein.log.Redactor`, CSPRNG `Tracer` (W3C propagation; OTLP batch export opt-in via `enable_otlp: true`), `decode_json<T>`, `path_param<u64>`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, cross-pod `Xxh64` weak `ETag`, and keyed SipHash `QueryCache.get_or_compute` enabled.
-- **Baseline differences:** Go `net/http` and Rust Axum omit structured logging/redaction/tracing and duplicate-key JSON rejection; Go uses `fnv64a` + `map[string]` vs Vein's keyed `std.SipHash` + `cache.Loading`.
-- **Single loopback run:** results come from a single clean `./benchmarks/run.sh` invocation over `127.0.0.1` HTTP/1.1 keep-alive without TLS.
+- **Zero Vein safety shortcuts:** keeps `ServiceRuntime` (default `enable_otlp: false`), `CompiledRoutes`, `vein.log.Redactor`, CSPRNG `Tracer`, `decode_json<T>`, `path_param<u64>`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, cross-pod `Xxh64` weak `ETag`, and keyed SipHash `QueryCache.get_or_compute` enabled.
+- **Baseline differences:** Go `net/http` and Rust Axum omit structured logging, redaction, tracing, and duplicate-key JSON rejection; Go uses `fnv64a` + `map[string]` instead of Vein's keyed `std.SipHash` + bounded cache.
+- **Single loopback run:** numbers come from a single clean `./benchmarks/run.sh` run over `127.0.0.1` HTTP/1.1 keep-alive without TLS.
 
 ## Reproduce
 

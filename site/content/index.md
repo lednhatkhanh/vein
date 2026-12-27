@@ -1,15 +1,26 @@
 # Vein
 
-**Agent-first, human-ergonomic** backend framework for **Blood `v0.0.23`** (`#d1b78d0b`, store vintage `#ce5d0f30`) with explicit capability ceilings, RFC 10008 HTTP `QUERY`, first-class Server-Sent Events & RFC 6455 WebSockets, OpenAPI `3.2.0`, CRI-safe structured logging, W3C tracing with opt-in OTLP, and built-in 5-stage graceful shutdown.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.23`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-**Status:** `v0.2.0` (Unreleased) · MIT License · terminate TLS & edge JWT externally (Caddy, Envoy `v1.40+`, nginx).
+Build fast, explicit backend services in **Blood `v0.0.23`** without hidden globals, silent magic, or guesswork.
 
-## Navigation
+Vein gives you **RFC 10008 HTTP `QUERY`** with multi-pod caching, everyday **forms / params / static files**, **Server-Sent Events & WebSockets**, **OpenAPI `3.2.0`**, **all-ingress Auth & CSRF**, **redacted structured logs**, **opt-in OTLP tracing**, and **5-stage graceful shutdown** — all under explicit Blood capability ceilings.
 
-- [Quickstart](/docs/quickstart) · [Agent Setup & SKILL.md](/docs/agent-setup) · [Architecture](/docs/architecture)
-- [RFC 10008 HTTP `QUERY`](/docs/http-query) · [Realtime SSE & WebSockets](/docs/realtime) · [OpenAPI `3.2.0`](/docs/openapi)
-- [Security Boundary & `ProxyAuth`](/docs/security) · [Observability](/docs/observability) · [Performance & Benchmarks](/benchmarks)
-- [Guides](/guides) · [Packages](/packages) · [Raw Markdown](/index.md) · [`/llms.txt`](/llms.txt) · [`/llms-full.txt`](/llms-full.txt)
+**Current release:** `v0.2.0` · MIT License · terminate TLS & edge JWT externally (Caddy, Envoy `v1.40+`, nginx).
+
+## Start Here
+
+- [Quickstart](/docs/quickstart) — build and run a Vein `v0.2.0` API in five minutes
+- [What's New & Upgrading](/docs/upgrading) — `v0.2.0` highlights and Before/After migration guide
+- [How Vein Works](/docs/architecture) — request lifecycle, packages, and explicit capabilities
+- [AI Agents & `SKILL.md`](/docs/agent-setup) — give coding agents live Vein signatures and `/llms.txt`
+
+## Core Guides
+
+- [Forms, Params & Static Files](/docs/web) · [RFC 10008 HTTP `QUERY`](/docs/http-query) · [OpenAPI `3.2.0`](/docs/openapi)
+- [SSE & WebSockets](/docs/realtime) · [Auth, Sessions & JWTs](/docs/auth) · [Production Security & Proxies](/docs/security)
+- [Logging & OTLP Tracing](/docs/observability) · [Databases (`pkg/sql`)](/docs/data-sql) · [Testing & `vein-cli`](/docs/cli-testing)
+- [All Guides](/guides) · [Packages](/packages) · [Benchmarks](/benchmarks) · [Raw Markdown](/index.md) · [`/llms.txt`](/llms.txt) · [`/llms-full.txt`](/llms-full.txt)
 
 ## Performance Snapshot (`v0.2.0-dev` baseline)
 
@@ -20,4 +31,4 @@ Apple M5 Pro (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `
 - **`QUERY /search` hit / miss:** `57,394` / `58,414` RPS vs Go `52,988` / `47,255` / Axum `64,311` / `71,774`
 - **RSS:** `6.6 MiB` (vs Go `23.0 MiB`, Axum `9.3 MiB`)
 
-See full methodology and 12-row matrix at [Benchmarks](/benchmarks).
+See the full 12-row matrix and methodology at [Benchmarks](/benchmarks).

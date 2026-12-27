@@ -121,7 +121,7 @@ pub layer DocsDispatcher(snapshot: SiteSnapshot, static_root: str): vein.http.Di
                     .with_content_type("text/markdown; charset=utf-8")
             },
             ROUTE_DOCS_INDEX => {
-                let rendered = find_rendered(snapshot, "http-query") ?? snapshot.pages[0].clone()
+                let rendered = find_rendered(snapshot, "quickstart") ?? snapshot.pages[0].clone()
                 if wants_markdown(req) {
                     markdown_response(rendered.page.markdown.clone())
                 } else {

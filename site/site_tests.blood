@@ -82,7 +82,7 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
                 let doc_text = doc.body_text()?
                 assert doc_text.contains("RFC 10008 HTTP QUERY")
                 assert doc_text.contains("routes_from_registry")
-                assert doc_text.contains("v0.2+ EXTENSIONS")
+                assert doc_text.contains("ON THE ROADMAP")
                 assert doc_text.contains("<h2 id=\"declaring-query\">Declaring <code>QUERY</code></h2>")
                 assert doc_text.contains("<h2 id=\"caching-headers\">Caching &amp; Headers</h2>")
                 assert doc_text.contains("href=\"#declaring-query\"")
@@ -252,6 +252,7 @@ test "vein-docs escapes raw HTML and script tags in Markdown and search index JS
                 fig_num: "FIG. 02",
                 fig_caption: "QUERY",
                 fig_img_base: "band-2-query",
+                sig_query: "vein.http.*",
                 is_doc: true,
                 markdown: "",
             },
@@ -335,7 +336,29 @@ test "vein-docs renders mermaid blocks to single themed SVG and falls back escap
 test "vein-docs renders all real site/content mermaid diagrams without fallbacks and keeps Markdown raw" {
     provide { std.sys.Host } {
         let snapshot = build_site_snapshot("site/content")
-        let diagram_slugs: [str] = ["architecture", "http-lanes", "http-query", "realtime"]
+        assert !snapshot.home_html.contains("./scripts/check.sh")
+        assert !snapshot.home_html.contains("ADR-0")
+        assert snapshot.home_html.contains("v0.2.0")
+        assert snapshot.home_html.contains("pre-alpha")
+        let qs = find_rendered(snapshot, "quickstart") ?? fail vein.core.internal("missing:quickstart")
+        assert !qs.page.markdown.contains("./scripts/check.sh")
+        assert !qs.page.markdown.contains("ADR-0")
+        assert qs.page.markdown.contains("pre-alpha")
+
+        let new_slugs: [str] = ["upgrading", "web", "auth"]
+        let doc_pages = snapshot_doc_pages(snapshot)
+        for i in 0..new_slugs.len() {
+            let slug = new_slugs[i]
+            let r = find_rendered(snapshot, slug) ?? fail vein.core.internal("missing:$slug")
+            assert r.page.is_doc
+            assert !r.prose_html.is_empty()
+            if slug == "auth" {
+                let rendered_html = render_docs_page(r, doc_pages.view_of(), snapshot.search_index_json).into_str()
+                assert rendered_html.contains("blood map --sig &#39;vein.auth.*&#39;")
+            }
+        }
+
+        let diagram_slugs: [str] = ["architecture", "http-lanes", "http-query", "realtime", "auth"]
         for i in 0..diagram_slugs.len() {
             let slug = diagram_slugs[i]
             let r = find_rendered(snapshot, slug) ?? fail vein.core.internal("missing:$slug")
@@ -348,9 +371,39 @@ test "vein-docs renders all real site/content mermaid diagrams without fallbacks
             assert r.page.markdown.contains("```mermaid")
             assert !r.page.markdown.contains("<svg")
         }
-        let doc_pages = snapshot_doc_pages(snapshot)
         let llms_full = render_llms_full_txt(doc_pages.view_of())
         assert llms_full.contains("```mermaid")
+        assert llms_full.contains("Vein v0.2.0")
         assert !llms_full.contains("<figure class=\"mermaid-diagram\">")
+        let llms = render_llms_txt(doc_pages.view_of())
+        assert llms.contains("pre-alpha")
+        assert llms.contains("/docs/upgrading.md")
+        assert llms.contains("/docs/web.md")
+        assert llms.contains("/docs/auth.md")
+    }
+}
+
+test "vein-docs serves Quickstart on /docs and serves new v0.2.0 docs and .md mirrors" {
+    provide { std.sys.Host } {
+        let snapshot = build_site_snapshot("site/content")
+        let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+        defer h.close()
+        provide { std.sys.Clock.Test, vein.test.Harness.Runtime(h), DocsDispatcher(snapshot, "site/static") } {
+            vein.test.with_app(h) { app =>
+                let docs_idx = app.get("/docs")
+                vein.test.expect_status(docs_idx, 200u16)?
+                assert docs_idx.body_text()?.contains("Scaffold a New Service")
+
+                let slugs: [str] = ["upgrading", "web", "auth"]
+                for i in 0..slugs.len() {
+                    let s = slugs[i]
+                    let page_res = app.get("/docs/$s")
+                    vein.test.expect_status(page_res, 200u16)?
+                    let md_res = app.get("/docs/$s.md")
+                    vein.test.expect_status(md_res, 200u16)?
+                    assert (md_res.header("content-type") ?? "").contains("text/markdown")
+                }
+            }?
+        }
     }
 }

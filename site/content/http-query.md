@@ -1,8 +1,10 @@
-> **Explicit middlebox defaults:** Vein emits `Cache-Control: private` by default unless you opt into `trust_body_keyed_shared_cache: true` (and `scope_key == "public"`). Legacy `POST` fallback is strictly opt-in via `compat_post_fallback: true` and emits RFC 9745 `Deprecation: @<epoch>` + `Sunset` on both `200` and `304`. Stateful `QueryHandleStore` handles (`303 Location` / `Content-Location`) are deferred until shared multi-replica backing exists.
+Every API eventually hits the same awkward wall: your search filter is too big (or too sensitive) for a `GET` query string, so you reach for `POST` — and immediately lose HTTP caching, `ETag` revalidation, and safe retries.
+
+**RFC 10008 HTTP `QUERY`** solves this cleanly: it is a **safe, idempotent, cacheable** method that carries a request body. Vein gives you strict RFC compliance, binary payload support, pod-local `QueryCache`, and deterministic cross-pod `Xxh64` weak `ETag`s out of the box.
+
+> **Safe defaults for shared proxies:** Vein sends `Cache-Control: private` by default so user-specific responses are never leaked by a CDN. Shared caching (`public`) requires both `trust_body_keyed_shared_cache: true` **and** `scope_key == "public"`.
 
 ## 1. Declare a `QUERY` Operation in `schema.blood`
-
-From `examples/tasks-api/schema.blood`:
 
 ```blood
 reg.add_op(vein.core.OpDef {
@@ -16,7 +18,7 @@ reg.add_op(vein.core.OpDef {
         method: "QUERY",
         path: "/tasks/search",
         lane: .Worker,
-        compat_post_fallback: true,
+        compat_post_fallback: true, // optional legacy POST alias
         sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
         deprecation_at: .Some(1_767_225_600i64),
     }),
@@ -35,11 +37,15 @@ pub fn notes_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
 }
 ```
 
-`routes_from_registry` enforces 1-to-1 parity by `op_name`, rejects duplicate `RouteEntry.id`, and validates declared `path_params` against the route template.
+## 3. Cache Safely Across Single or Multiple Pods
 
-## 3. Handle `QUERY` with Pod-Local `QueryCache.get_or_compute`
+Construct `QueryCache.new(sip_key, svc.query_cache_config())` **after** `ServiceRuntime.init` (sized via `VEIN_QUERY_CACHE_MAX_BYTES`).
 
-Construct `QueryCache.new(sip_key, svc.query_cache_config())` **after** `ServiceRuntime.init`. It validates `Content-Type`/`Accept` before `compute`, keys by `(route_id, epoch, SipHash(framed inputs))`, preserves binary `http.Body.Bytes`, bypasses `sensitive`, non-`200`, and oversized `200` responses, computes cross-pod deterministic weak `ETag` (`std.hash.Xxh64`), serves `304` with matching `Cache-Control`, merged `Vary: Accept`, and `Deprecation`/`Sunset`, and exposes pod-local `invalidate_route(route_id)`:
+How Vein handles **multi-pod deployments** cleanly:
+- **Pod-local cache:** `QueryCache` keeps hot results inside each pod keyed by `(route_id, epoch, SipHash(framed inputs))`.
+- **Cross-pod `ETag` parity:** Weak `ETag`s are computed deterministically with `std.hash.Xxh64`, so a client hitting Pod A and revalidating with `If-None-Match` on Pod B still gets `304 Not Modified`.
+- **Binary-safe payloads:** Response bytes flow through `http.Body.Bytes`, so non-UTF-8 binary responses work identically to JSON.
+- **Explicit bypasses:** `sensitive` routes, non-`200` responses, and oversized `200` bodies bypass the cache automatically.
 
 ```blood
 let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_NOTES)?
@@ -68,44 +74,46 @@ match eff_id {
 }
 ```
 
-On local mutations, bump the pod-local epoch so subsequent queries recompute:
+When a local mutation changes results for a route, bump that route's pod-local epoch:
 
 ```blood
 query_cache.invalidate_route(ROUTE_SEARCH_NOTES)?
 ```
 
-## Header & Status Matrix
+> **Tip:** Always pass a real tenant/user identifier as `scope_key` (for example `p.cache_scope_key()`) so one user can never hit another user's cached query result.
+
+## Request & Response Flow
 
 ```mermaid
 sequenceDiagram
     participant Client
-    participant Vein as vein.http (CompiledRoutes)
-    participant Cache as QueryCache (scope_key, epoch)
+    participant Vein as vein.http
+    participant Cache as QueryCache (pod-local)
     Client->>Vein: OPTIONS /notes/search
     Vein-->>Client: 204 Allow + Accept-Query: application/json
     Client->>Vein: QUERY /notes/search {"q":"architecture"}
     Vein->>Cache: lookup(route_id, epoch, SipHash)
-    Cache-->>Vein: miss -> execute handler
+    Cache-->>Vein: miss -> run handler
     Vein-->>Client: 200 Cache-Control: private + weak Xxh64 ETag
     Client->>Vein: QUERY /notes/search (If-None-Match)
-    Vein-->>Client: 304 Not Modified
-    Client->>Vein: POST /notes/search (compat_post_fallback)
+    Vein-->>Client: 304 Not Modified (even on another pod)
+    Client->>Vein: POST /notes/search (opt-in fallback)
     Vein-->>Client: 200 Deprecation: @1767225600 + Sunset
 ```
 
-| Status | Condition | Key Response Headers |
+| Status | Trigger | Key Response Headers |
 |---|---|---|
 | `400` | Missing or malformed `Content-Type` (no sniffing) | `Content-Type: application/problem+json` |
 | `415` | Unsupported request media type | `Accept-Query: application/json` (RFC 9651) |
 | `406` | Unsatisfiable `Accept` negotiation | `Content-Type: application/problem+json` |
 | `422` | Duplicate JSON keys, depth overflow, trailing bytes, or `Violations` | `Content-Type: application/problem+json` |
-| `304` | Weak or list `If-None-Match` ETag match (cross-pod `Xxh64`) | `ETag`, merged `Vary: Accept`, `Cache-Control`, `Deprecation`/`Sunset` |
-| `200` | Successful query (`scope_key`-isolated `QueryCache`, binary-safe) | `Cache-Control: private`, merged `Vary: Accept`, `ETag`, `X-Request-Id` |
+| `304` | Weak or list `If-None-Match` match (cross-pod `Xxh64`) | `ETag`, merged `Vary: Accept`, `Cache-Control`, `Deprecation`/`Sunset` |
+| `200` | Successful query (binary-safe, `scope_key`-isolated) | `Cache-Control: private`, merged `Vary: Accept`, `ETag`, `X-Request-Id` |
 | `200` (`POST`) | Opt-in `compat_post_fallback` via `classify_route_id` | `Deprecation: @<epoch>` (RFC 9745), `Sunset` (RFC 8594) |
 
 ## Try It Locally (`examples/notes-api`)
 
-Run `blood run examples/notes-api` (default `http://127.0.0.1:8080`), then run:
+Run `blood run examples/notes-api` (listens on `http://127.0.0.1:8080`):
 
 ```sh
 # 1. Seed a note
@@ -113,7 +121,7 @@ curl -i -X POST http://127.0.0.1:8080/notes \
   -H 'Content-Type: application/json' \
   -d '{"title":"Vein architecture","body":"RFC 10008 QUERY over HTTP/1.1"}'
 
-# 2. Discover QUERY media types
+# 2. Discover accepted QUERY media types
 curl -i -X OPTIONS http://127.0.0.1:8080/notes/search
 
 # 3. Execute native RFC 10008 QUERY (copy the returned ETag for step 4)
@@ -127,13 +135,15 @@ curl -i -X QUERY http://127.0.0.1:8080/notes/search \
   -H 'If-None-Match: W/"<etag-from-step-3>"' \
   -d '{"q":"architecture"}'
 
-# 5. Opt-in legacy POST fallback -> Deprecation: @1767225600 + Sunset
+# 5. Opt-in legacy POST fallback -> Deprecation + Sunset headers
 curl -i -X POST http://127.0.0.1:8080/notes/search \
   -H 'Content-Type: application/json' \
   -d '{"q":"architecture"}'
 ```
 
-## SSE over `QUERY`
+## Streaming Results with SSE over `QUERY`
+
+Need to pass a structured JSON filter to open a Server-Sent Events stream? Combine `method: .Query` with `sse`:
 
 ```blood
 vein.http.RouteSpec {
@@ -147,4 +157,4 @@ vein.http.RouteSpec {
 }
 ```
 
-> **Benchmark context:** `QUERY /search` hit: **`57,394 RPS`** · miss: **`58,414 RPS`** · `0.693–0.726 ms` p99 · zero safety shortcuts disabled. See [Benchmarks](/benchmarks).
+> **Benchmark context (`v0.2.0-dev` baseline):** `QUERY /search` hit: **`57,394 RPS`** · miss: **`58,414 RPS`** · `0.693–0.726 ms` p99 · zero safety shortcuts disabled. See [Benchmarks](/benchmarks).

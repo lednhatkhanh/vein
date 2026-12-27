@@ -1,8 +1,8 @@
-Vein keeps **zero SQL and zero Redis dependencies inside `pkg/vein/*`** (`ADR-002`). Applications wire Blood `v0.0.23`'s non-`(early)` `pkg/sql` (`sql.sqlite` / `sql.pg`) behind an app-owned `shareable service`.
+Vein has **zero SQL or Redis dependencies** — you bring Blood's `pkg/sql` (`sql.sqlite` or `sql.pg`) directly and wrap database access behind your own `shareable service`. That keeps your worker lanes safe, your error responses consistent, and your app free of framework lock-in.
 
-## 1. Row Model, Column Handles, Migrations & Error Mapping (`store.blood`)
+## 1. Define a Row Model, Column Handles & Migrations
 
-From `examples/tasks-api/store.blood`:
+For multi-tenant tables, derive `sql.Row` and keep private typed column handles (`sql.Col<T>`) so every query enforces an explicit `owner` predicate:
 
 ```blood
 @derive(Eq, Show, std.Json, sql.Row)
@@ -32,7 +32,11 @@ priv fn task_cols() -> TaskCols fails { sql.Error } {
 priv fn fetch_task(cols: TaskCols, owner: str, id: i64) -> Option<Task> needs { sql.Db } fails { sql.Error } {
     sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".query_opt<Task>()?
 }
+```
 
+Map `sql.Error` cleanly to RFC 9457 `vein.core.Error`:
+
+```blood
 priv fn map_sql_error(err: sql.Error, resource: str, id: str, trace_id: str) -> vein.core.Error {
     match err {
         .NotFound => vein.core.not_found(resource, id),
@@ -41,14 +45,11 @@ priv fn map_sql_error(err: sql.Error, resource: str, id: str, trace_id: str) -> 
         _ => vein.core.internal(trace_id),
     }
 }
+```
 
-priv fn map_sql_result<T>(move res: Result<T, sql.Error>, resource: str, id: str, trace_id: str) -> Result<T, vein.core.Error> {
-    match res {
-        .Ok(v) => .Ok(v),
-        .Err(e) => .Err(map_sql_error(e, resource, id, trace_id)),
-    }
-}
+Run embedded migrations at startup with `sql.migrate`:
 
+```blood
 priv fn migrations() -> Vec<sql.Migration> {
     [
         sql.Migration {
@@ -76,12 +77,10 @@ pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock } fails { vein.co
 }
 ```
 
-## 2. Tagged Queries & Atomic `sql.Update` (`TaskStore.Sqlite`)
-
-Keep `sql.sqlite.Open` errors separated from inner `sql.Error` failures via `map_sql_result`:
+## 2. Tagged Queries & Atomic `sql.Update`
 
 ```blood
-// list: optional filter composition with sql.where_all + sql.opt
+// Optional filter composition with sql.where_all + sql.opt
 let filter = sql.where_all([
     sql.eq(cols.owner, owner),
     sql.opt(done_filter) { d => sql.eq(cols.done, d) },
@@ -89,10 +88,10 @@ let filter = sql.where_all([
 let ord = sql.order_by([sql.asc(cols.id)])
 sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks $filter $ord".query_as<Task>()?
 
-// create: SQLite >= 3.23.0 supports the false boolean literal
+// Insert returning the created row
 sql"INSERT INTO tasks (${cols.owner}, ${cols.title}, ${cols.done}) VALUES ($owner, $title, false) RETURNING ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done}".returning_one<Task>()?
 
-// update: single-statement PATCH with RFC 7396 empty {} read fallback
+// Partial PATCH update returning the updated row
 let u = sql.Update.new("tasks")?
 u.set_if_some(cols.title.name(), title)?
 u.set_if_some(cols.done.name(), done)?
@@ -105,7 +104,9 @@ if u.is_empty() {
 }
 ```
 
-## 3. Service Boundary (`shareable service TaskStore`)
+## 3. Wrap Access in a `shareable service`
+
+Because `sql.Db` connections are not shared directly across worker threads, expose a clean `shareable service` boundary that returns `vein.core.Error`:
 
 ```blood
 pub shareable service TaskStore {
@@ -118,7 +119,7 @@ pub shareable service TaskStore {
 }
 ```
 
-## 4. Provide `TaskStore.Sqlite` in `main.blood`
+Provide it right alongside `ServiceRuntime` in `main.blood`:
 
 ```blood
 let db_lock = std.sync.Shared.new_mutex<bool>(false)
@@ -136,39 +137,14 @@ provide {
 }
 ```
 
-## 5. Production Boundaries
+> **Error mapping tip:** Keep an inner `let inner: Result<T, sql.Error> = try { ... }` block inside `provide { sql.sqlite.Open(...) }` so query errors (like `UniqueViolation` → `409`) don't get swallowed into the outer connection-open `catch` (`503`).
 
-Distinguish **durable `pkg/sql` patterns** (`shareable service`, explicit `owner` predicates, dialect-neutral `sql"..."` queries, `map_sql_error`, and `sql.pg.Pool`/`sql.pg.Pooled` for PostgreSQL) from **example-only SQLite shortcuts** in `examples/tasks-api/store.blood` (per-call `sql.sqlite.Open`, non-reentrant `Shared<Mutex<bool>>` serialization, single-writer WAL with `readers == 0`, and no cross-request connection pooling).
+## 4. Moving from SQLite to PostgreSQL
 
-### Service Boundary & Worker Lanes
+The same `shareable service` pattern works identically for PostgreSQL:
+- Swap `sql.sqlite.Open` for `sql.pg.Pool` / `sql.pg.Pooled` so connections are reused across requests.
+- Use static `sql"..."` queries (with `sql.Col<T>` handles) rather than raw string SQL so pooled connections benefit from prepared-statement caching.
+- If you run behind a transaction pooler like **PgBouncer**, set `sql.StmtCache.Off`.
+- Terminate PostgreSQL TLS in a local sidecar proxy (PgBouncer, Cloud SQL Auth Proxy, or Envoy) and connect `sql.pg` over loopback TCP or a Unix socket.
 
-`sql.Db` is not `shareable`, so it cannot cross worker threads directly under `vein.http`'s `WorkerHandler` (`ADR-003`). Wrap database access inside an app-owned `shareable service` (such as `TaskStore`) that provides `sql.sqlite.Open` or `sql.pg.Pool`/`sql.pg.Pooled` inside each call and maps `sql.Error` to `vein.core.Error` before returning.
-
-Because Blood `v0.0.23` closures cannot borrow a service provided inside their callee, keep the inner `let inner: Result<T, sql.Error> = try { ... }` block inside `provide { sql.sqlite.Open(...) }` and pass it to `map_sql_result` so query/builder `?` errors never leak into the outer `Open` `catch` (`503 database unavailable`). Never call `TaskStore.get` inside `TaskStore.update` while holding the non-reentrant `db_lock`; share a non-locking `fetch_task` helper instead.
-
-### Multi-Tenant Column Safety
-
-Reserve `@derive(sql.Table)` for single-tenant tables. On multi-tenant tables, use `@derive(sql.Row)` with private `sql.Col.new<T>` column handles (`TaskCols`) so primary-key-only helpers (`find`, `update`, `delete`) do not exist on the type and every `SELECT`, `UPDATE`, and `DELETE` enforces an explicit `owner` predicate.
-
-### Prepared-Statement Caching
-
-Raw string helpers (`sql.query_as`, `sql.query_one`, `sql.query_opt`, `sql.exec`) hardcode `stmt_id = 0` and bypass prepared-statement caching. Static-shape `sql"..."` queries (with literal table name `tasks` and `sql.Col<T>` handles) and static-shape `sql.Update` builders assign deterministic non-zero `wyhash` `stmt_id`s (`PrepareMode.Auto`) that are cache-eligible on reused or pooled connections (`sql.pg.Pool` or a long-lived `sql.sqlite.Open`).
-
-In `examples/tasks-api/store.blood`, opening and closing `sql.sqlite.Open` per call gives a `0%` cross-request LRU cache hit rate by design. When running `sql.pg.Pool` behind transaction-pooled proxies such as PgBouncer, configure `sql.StmtCache.Off`.
-
-### PostgreSQL Sidecar TLS (ADR-009)
-
-While Blood crypto and TLS remain unaudited (`ADR-009`), terminate PostgreSQL TLS and authentication in a local sidecar proxy (PgBouncer, Cloud SQL Auth Proxy, or Envoy), optionally reached over a Unix domain socket, and connect `sql.pg` to that local endpoint over plaintext.
-
-### Static .sql Codegen Boundaries
-
-Blood `v0.0.23` `std.meta` derivers are pure (`fn(std.meta.Schema) -> std.meta.DerivePlan`, zero `.Net`/`.Fs`) and Blood has no expression proc-macros, so compile-time live-DB `sqlx::query!()` macros cannot run. For `.sql`-file static type safety across PostgreSQL or SQLite, use a future standalone `sqlc-gen-blood` package (outside Vein) once available.
-
-## 6. Build, Run & Export OpenAPI
-
-```sh
-blood build --dev examples/tasks-api -o /tmp/tasks-api
-TASKS_DB_PATH=/tmp/tasks.db /tmp/tasks-api
-/tmp/tasks-api --export-openapi
-vein guide db
-```
+Full working examples: [`examples/tasks-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/tasks-api) and [`examples/auth-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/auth-api).

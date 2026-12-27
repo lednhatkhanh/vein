@@ -1,11 +1,11 @@
 namespace vein_docs
 
-priv const DEFAULT_INDEX_MD: str = "# Vein\n\nAgent-first, human-ergonomic backend framework for Blood `v0.0.23`.\n\n- [Quickstart](/docs/quickstart)\n- [RFC 10008 HTTP QUERY](/docs/http-query)\n- [Benchmarks](/benchmarks)\n- [Raw Markdown](/index.md)\n- [LLM Index](/llms.txt)\n"
+priv const DEFAULT_INDEX_MD: str = "# Vein\n\nAgent-first, human-ergonomic backend framework for Blood `v0.0.23`.\n\n- [Quickstart](/docs/quickstart)\n- [What's New in v0.2.0](/docs/upgrading)\n- [RFC 10008 HTTP QUERY](/docs/http-query)\n- [Benchmarks](/benchmarks)\n- [Raw Markdown](/index.md)\n- [LLM Index](/llms.txt)\n"
 
 pub const DOC_GROUP_ORDER: [str; 7] = [
     "GETTING STARTED",
     "CORE & CONFIG",
-    "HTTP & QUERY",
+    "HTTP, WEB & QUERY",
     "REALTIME",
     "SECURITY & AUTH",
     "OBSERVABILITY",
@@ -44,6 +44,7 @@ pub struct DocPage {
     pub fig_num: str
     pub fig_caption: str
     pub fig_img_base: str
+    pub sig_query: str
     pub is_doc: bool
     pub markdown: str
 }
@@ -58,6 +59,7 @@ priv struct DocSpec {
     pub fig_num: str
     pub fig_caption: str
     pub fig_img_base: str
+    pub sig_query: str
     pub is_doc: bool
 }
 
@@ -67,168 +69,221 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "index",
             group: "SITE",
             title: "Vein Documentation",
-            summary: "Agent-first, human-ergonomic backend framework for Blood v0.0.23.",
-            badge: "v0.1.0 READY",
+            summary: "Explicit, agent-first backend framework for Blood v0.0.23.",
+            badge: "v0.2.0",
             guide_topic: "core",
             fig_num: "FIG. 01",
             fig_caption: "HYDRAULIC MANIFOLD",
             fig_img_base: "band-1-lanes",
+            sig_query: "vein.*",
             is_doc: false,
         },
         DocSpec {
             slug: "quickstart",
             group: "GETTING STARTED",
             title: "Quickstart",
-            summary: "Scaffold with vein new, wire ServiceRuntime, and run ./scripts/check.sh.",
-            badge: "v0.1.0 READY",
+            summary: "Scaffold a Vein v0.2.0 API in five minutes with vein new, ServiceRuntime, and OpenAPI 3.2.0.",
+            badge: "v0.2.0",
             guide_topic: "core",
             fig_num: "FIG. 01",
             fig_caption: "HYDRAULIC MANIFOLD",
             fig_img_base: "band-1-lanes",
+            sig_query: "vein.http.*",
             is_doc: true,
         },
         DocSpec {
-            slug: "agent-setup",
+            slug: "upgrading",
             group: "GETTING STARTED",
-            title: "Agent Setup / SKILL.md",
-            summary: "Signature queries, /llms.txt, /llms-full.txt, and deterministic agent work-loop.",
-            badge: "ADR-019",
-            guide_topic: "traps",
+            title: "What's New & Upgrading",
+            summary: "Everything new in Vein v0.2.0 plus a Before/After migration guide for breaking changes.",
+            badge: "v0.2.0 NEW",
+            guide_topic: "core",
             fig_num: "FIG. 06",
             fig_caption: "PUNCHED-TAPE READER",
             fig_img_base: "band-5-cli",
+            sig_query: "vein.*",
             is_doc: true,
         },
         DocSpec {
             slug: "architecture",
             group: "GETTING STARTED",
-            title: "Architecture",
-            summary: "7-package bottom-up DAG, explicit capability ceilings, and ADR-001 through ADR-024.",
-            badge: "ADR-002",
+            title: "How Vein Works",
+            summary: "Request lifecycle, package boundaries, and why explicit Blood capabilities matter in practice.",
+            badge: "MENTAL MODEL",
             guide_topic: "core",
             fig_num: "FIG. 05",
             fig_caption: "VACUUM BELL JAR",
             fig_img_base: "band-4-core",
+            sig_query: "vein.*",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "agent-setup",
+            group: "GETTING STARTED",
+            title: "AI Agents & SKILL.md",
+            summary: "Give coding agents live Vein signatures, /llms.txt bundles, and deterministic CLI checks.",
+            badge: "AI AGENTS",
+            guide_topic: "traps",
+            fig_num: "FIG. 06",
+            fig_caption: "PUNCHED-TAPE READER",
+            fig_img_base: "band-5-cli",
+            sig_query: "vein.*",
             is_doc: true,
         },
         DocSpec {
             slug: "core",
             group: "CORE & CONFIG",
-            title: "Core (vein.core)",
-            summary: "Zero-cap SchemaIR, Context envelope, 13-variant Error, and Violations.",
+            title: "Schemas, Errors & Context",
+            summary: "Define your API contract once with Registry, validate with Violations, and return RFC 9457 errors.",
             badge: "CAPS: []",
             guide_topic: "core",
             fig_num: "FIG. 05",
             fig_caption: "VACUUM BELL JAR",
             fig_img_base: "band-4-core",
+            sig_query: "vein.core.*",
             is_doc: true,
         },
         DocSpec {
             slug: "config",
             group: "CORE & CONFIG",
-            title: "Config & .env (vein.config)",
-            summary: "VEIN_ENV precedence, secret-safe Value decoders, and explain_sources.",
-            badge: "ENV, FS",
+            title: "Config & Secrets",
+            summary: "Layer .env, TOML profiles, and environment variables with vein.config.env_secret and safe decoders.",
+            badge: "ENV & SECRETS",
             guide_topic: "config",
             fig_num: "FIG. 04",
             fig_caption: "SPLIT-SECOND CHRONOGRAPH",
             fig_img_base: "band-3-traces",
+            sig_query: "vein.config.*",
             is_doc: true,
         },
         DocSpec {
             slug: "http-lanes",
-            group: "HTTP & QUERY",
-            title: "Explicit Lanes & Shutdown",
-            summary: "Dual-lane Inline/Worker runtime, ServiceRuntime, and 5-stage graceful shutdown.",
-            badge: "ADR-006",
+            group: "HTTP, WEB & QUERY",
+            title: "Routing, Lanes & Shutdown",
+            summary: "Keep probes fast with .Inline vs .Worker lanes, bind routes with routes_from_registry, and drain cleanly.",
+            badge: "LANES & DRAIN",
             guide_topic: "deploy",
             fig_num: "FIG. 01",
             fig_caption: "HYDRAULIC MANIFOLD",
             fig_img_base: "band-1-lanes",
+            sig_query: "vein.http.*",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "web",
+            group: "HTTP, WEB & QUERY",
+            title: "Forms, Params & Static Files",
+            summary: "Extract path params, query strings, JSON, and HTML forms; build safe redirects and serve static assets.",
+            badge: "STANDARD WEB",
+            guide_topic: "http-query",
+            fig_num: "FIG. 01",
+            fig_caption: "HYDRAULIC MANIFOLD",
+            fig_img_base: "band-1-lanes",
+            sig_query: "vein.http.*",
             is_doc: true,
         },
         DocSpec {
             slug: "http-query",
-            group: "HTTP & QUERY",
+            group: "HTTP, WEB & QUERY",
             title: "RFC 10008 HTTP QUERY",
-            summary: "routes_from_registry, RFC 9651 Accept-Query, QueryCache, and opt-in POST fallback.",
-            badge: "RFC 10008 · IDEMPOTENT",
+            summary: "Safe, cacheable body-bearing queries with cross-pod Xxh64 ETags, binary payloads, and POST fallback.",
+            badge: "RFC 10008",
             guide_topic: "http-query",
             fig_num: "FIG. 02",
             fig_caption: "PNEUMATIC CAPSULE",
             fig_img_base: "band-2-query",
+            sig_query: "vein.http.*",
             is_doc: true,
         },
         DocSpec {
             slug: "openapi",
-            group: "HTTP & QUERY",
+            group: "HTTP, WEB & QUERY",
             title: "OpenAPI 3.2.0",
-            summary: "Single-source SchemaIR export with auto-extracted {param}, itemSchema, and 101.",
+            summary: "Generate OpenAPI 3.2.0 directly from your Registry with typed params, QUERY, SSE, WebSockets, and CI drift checks.",
             badge: "OPENAPI 3.2.0",
             guide_topic: "http-query",
             fig_num: "FIG. 02",
             fig_caption: "PNEUMATIC CAPSULE",
             fig_img_base: "band-2-query",
+            sig_query: "vein.core.*",
             is_doc: true,
         },
         DocSpec {
             slug: "realtime",
             group: "REALTIME",
-            title: "SSE & RFC 6455 WebSockets",
-            summary: "OpKind.Stream on GET/QUERY, SseHub, inline 101 upgrade, WsHub, and 1001 drain.",
+            title: "SSE & WebSockets",
+            summary: "Stream events with SSE on GET or QUERY and fan out WebSocket rooms with WsHub and 1001 shutdown drain.",
             badge: "SSE + RFC 6455",
             guide_topic: "realtime",
             fig_num: "FIG. 03",
             fig_caption: "DUPLEX CONDUIT",
             fig_img_base: "duplex-conduit",
+            sig_query: "vein.http.*",
+            is_doc: true,
+        },
+        DocSpec {
+            slug: "auth",
+            group: "SECURITY & AUTH",
+            title: "Auth, Sessions & JWTs",
+            summary: "Protect HTTP, SSE, and WebSockets with AuthLayer, ProxyAuth, cookie sessions, passwords, and JWTs.",
+            badge: "AUTH & SESSIONS",
+            guide_topic: "auth",
+            fig_num: "FIG. 05",
+            fig_caption: "VACUUM BELL JAR",
+            fig_img_base: "band-4-core",
+            sig_query: "vein.auth.*",
             is_doc: true,
         },
         DocSpec {
             slug: "security",
             group: "SECURITY & AUTH",
-            title: "Security Boundary & ProxyAuth",
-            summary: "External TLS/JWT proxy, all-4-hook AuthLayer/ProxyAuth, CSRF, quarantined vein.auth, and fuzzing.",
-            badge: "ZERO UNAUDITED CRYPTO",
+            title: "Production Security & Proxies",
+            summary: "Reverse proxy TLS termination, CSRF and cookie hardening, CORS credentials, and vein doctor --strict.",
+            badge: "PRODUCTION",
             guide_topic: "auth",
             fig_num: "FIG. 05",
             fig_caption: "VACUUM BELL JAR",
             fig_img_base: "band-4-core",
+            sig_query: "vein.http.*",
             is_doc: true,
         },
         DocSpec {
             slug: "observability",
             group: "OBSERVABILITY",
-            title: "Logging & OTLP Traces",
-            summary: "CRI-safe <= 14 KiB JSONL, AsyncDrain, ECMA-48 Redactor, W3C traceparent, CSPRNG.",
-            badge: "CRI + W3C OTLP",
+            title: "Logging & OTLP Tracing",
+            summary: "Redacted structured logs, W3C trace propagation, outbound ClientPropagator, and opt-in OTLP export.",
+            badge: "LOGS & OTLP",
             guide_topic: "logging",
             fig_num: "FIG. 04",
             fig_caption: "SPLIT-SECOND CHRONOGRAPH",
             fig_img_base: "band-3-traces",
+            sig_query: "vein.trace.*",
             is_doc: true,
         },
         DocSpec {
             slug: "data-sql",
             group: "DATA, CLI & TESTING",
-            title: "pkg/sql App Pattern",
-            summary: "Wire sql.sqlite / sql.pg as a shareable service (zero SQL deps inside vein.*).",
-            badge: "EXAMPLES/TASKS-API",
+            title: "Databases (pkg/sql)",
+            summary: "Use SQLite and PostgreSQL safely via Blood's pkg/sql behind an app-owned shareable service.",
+            badge: "SQLITE & PG",
             guide_topic: "db",
             fig_num: "FIG. 05",
             fig_caption: "VACUUM BELL JAR",
             fig_img_base: "band-4-core",
+            sig_query: "vein.core.*",
             is_doc: true,
         },
         DocSpec {
             slug: "cli-testing",
             group: "DATA, CLI & TESTING",
-            title: "vein-cli & vein.test",
-            summary: "Fail-closed --json CLI envelopes, Harness, typed JSON, and live SSE/WS tests.",
-            badge: "EXIT 0/1/2/3",
+            title: "Testing & vein-cli",
+            summary: "Fast zero-sleep tests with Harness, StaticAuth, and live SSE/WS helpers, plus vein-cli commands.",
+            badge: "ZERO-SLEEP TESTS",
             guide_topic: "testing",
             fig_num: "FIG. 06",
             fig_caption: "PUNCHED-TAPE READER",
             fig_img_base: "band-5-cli",
+            sig_query: "vein.test.*",
             is_doc: true,
         },
         DocSpec {
@@ -236,23 +291,25 @@ priv fn doc_specs() -> Vec<DocSpec> {
             group: "SITE",
             title: "Guides",
             summary: "Task-oriented guides mirrored offline in vein guide <topic>.",
-            badge: "12 TOPICS",
+            badge: "16 GUIDES",
             guide_topic: "list",
             fig_num: "FIG. 06",
             fig_caption: "PUNCHED-TAPE READER",
             fig_img_base: "band-5-cli",
+            sig_query: "vein.*",
             is_doc: false,
         },
         DocSpec {
             slug: "packages",
             group: "SITE",
             title: "Packages",
-            summary: "7 packages (6 core + opt-in vein.auth), capability ceilings, CLI, and docs site.",
-            badge: "BLOOD 0.0.23",
+            summary: "Choose the right Vein v0.2.0 packages for your Blood v0.0.23 service.",
+            badge: "v0.2.0 · BLOOD 0.0.23",
             guide_topic: "core",
             fig_num: "FIG. 05",
             fig_caption: "VACUUM BELL JAR",
             fig_img_base: "band-4-core",
+            sig_query: "vein.*",
             is_doc: false,
         },
         DocSpec {
@@ -265,6 +322,7 @@ priv fn doc_specs() -> Vec<DocSpec> {
             fig_num: "FIG. 02",
             fig_caption: "PNEUMATIC CAPSULE",
             fig_img_base: "band-2-query",
+            sig_query: "vein.http.*",
             is_doc: false,
         },
     ]
@@ -296,6 +354,7 @@ pub fn load_pages(content_root: str) -> Vec<DocPage> needs { std.sys.Fs } {
             fig_num: s.fig_num,
             fig_caption: s.fig_caption,
             fig_img_base: s.fig_img_base,
+            sig_query: s.sig_query,
             is_doc: s.is_doc,
             markdown,
         })
@@ -520,7 +579,7 @@ pub fn build_search_index_json(rendered: [RenderedPage]) -> str {
     w.field_str("title", "Home")
     w.field_str("group", "SITE")
     w.field_str("url", "/")
-    w.field_str("summary", "Vein v0.1.0 overview, ServiceRuntime, QUERY, SSE/WS, and benchmarks snapshot.")
+    w.field_str("summary", "Vein v0.2.0 overview, routing, RFC 10008 QUERY, auth, realtime SSE/WS, and benchmarks.")
     w.field_str("kind", "page")
     w.end_object()
     w.begin_object()
@@ -587,12 +646,12 @@ pub fn build_site_snapshot(content_root: str) -> SiteSnapshot needs { std.sys.Fs
 /// Builds the concise `/llms.txt` index for coding agents.
 pub fn render_llms_txt(pages: [DocPage]) -> str {
     let buf = std.bytes.Bytes.new()
-    buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.23 (v0.1.0 Ready).\n\n")
+    buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.23 (v0.2.0, pre-alpha — do not use in production; breaking changes can happen anytime; Blood is also pre-alpha and moving fast).\n\n")
     buf.push_str("## Top-Level Endpoints\n\n")
-    buf.push_str("- [Home](/index.md): Overview, dual-lane runtime, RFC 10008 QUERY, realtime SSE/WS, and performance snapshot.\n")
+    buf.push_str("- [Home](/index.md): Overview, routing, RFC 10008 QUERY, auth, realtime SSE/WS, and benchmarks.\n")
     buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (92,585 RPS GET /ping, 6.6 MiB RSS).\n")
     buf.push_str("- [Guides](/guides.md): Task-oriented guides index mirrored in `vein guide <topic>`.\n")
-    buf.push_str("- [Packages](/packages.md): 7 packages (6 core + opt-in vein.auth), capability ceilings, and CLI.\n")
+    buf.push_str("- [Packages](/packages.md): Choose the right Vein v0.2.0 packages for your service.\n")
     buf.push_str("- [Full Documentation Bundle](/llms-full.txt): Combined Markdown corpus for coding agents.\n\n")
     buf.push_str("## Docs\n\n")
     for i in 0..pages.len() {
@@ -607,8 +666,9 @@ pub fn render_llms_txt(pages: [DocPage]) -> str {
 /// Builds the combined `/llms-full.txt` Markdown bundle for coding agents.
 pub fn render_llms_full_txt(pages: [DocPage]) -> str {
     let buf = std.bytes.Bytes.new()
-    buf.push_str("# Vein v0.1.0 — Full Documentation Bundle\n\n")
-    buf.push_str("> Blood v0.0.23 (#d1b78d0b) · OpenAPI 3.2.0 · RFC 10008 QUERY · SSE & RFC 6455 WS\n\n")
+    buf.push_str("# Vein v0.2.0 — Full Documentation Bundle\n\n")
+    buf.push_str("> **Pre-alpha — do not use in production.** Both Vein and Blood v0.0.23 are pre-alpha and move fast; breaking changes can happen at any time.\n\n")
+    buf.push_str("> Blood v0.0.23 · OpenAPI 3.2.0 · RFC 10008 QUERY · Auth & CSRF · SSE & RFC 6455 WS\n\n")
     for i in 0..pages.len() {
         let p = pages[i]
         buf.push_str("---\n\n## ${p.title}\n\n")
@@ -820,7 +880,7 @@ pub fn export_static(
         }
     }
     if doc_rendered.len() > 0u64 {
-        let first_doc = find_rendered(snapshot, "http-query") ?? doc_rendered[0].clone()
+        let first_doc = find_rendered(snapshot, "quickstart") ?? doc_rendered[0].clone()
         write_doc_file(std.path.join(docs_out, "index.html"), apply_html_base_path(render_docs_page(first_doc, pages, snapshot.search_index_json).into_str(), bp))?
         written = written + 1u64
     }

@@ -201,9 +201,9 @@ pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
             <section class="bench-hero">
                 <div class="bench-hero-top">
                     <div>
-                        <div class="breadcrumb">Vein / Benchmarks / v0.2.0-dev</div>
+                        <div class="breadcrumb">Vein / Benchmarks</div>
                         <h1 class="bench-title">performance &amp; benchmarks</h1>
-                        <p class="hero-lead" style="font-size:16px;margin:0;color:var(--ink-secondary);max-width:720px;">Reproducible 2×3 HTTP and RFC 10008 <code>QUERY</code> benchmarks on Apple M5 Pro (<code>darwin/arm64</code>) comparing Vein (<code>blood 0.0.23</code>) against Go <code>net/http</code> and Rust Axum — with <strong>zero Vein safety shortcuts disabled</strong>.</p>
+                        <p class="hero-lead" style="font-size:16px;margin:0;color:var(--ink-secondary);max-width:720px;">Reproducible 2×3 HTTP and RFC 10008 <code>QUERY</code> benchmarks on Apple M5 Pro (<code>darwin/arm64</code>) comparing Vein (<code>blood 0.0.23</code>, <code>v0.2.0-dev</code> baseline) against Go <code>net/http</code> and Rust Axum — with <strong>zero Vein safety shortcuts disabled</strong>.</p>
                     </div>
                     <span class="badge badge-crimson">ERRORS: 0 · ZERO SHORTCUTS</span>
                 </div>
@@ -213,8 +213,8 @@ pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
                     <div class="filter-label">SUITE</div>
                     <div class="pill-row">
                         <button type="button" class="filter-pill active">HTTP &amp; QUERY 2×3</button>
-                        <button type="button" class="filter-pill planned" data-filter-msg="Planned for v0.2+: SSE &amp; WebSocket fan-out suite slots directly into this filter bar.">SSE &amp; WS (v0.2+)</button>
-                        <button type="button" class="filter-pill planned" data-filter-msg="Planned for v0.2+: pkg/sql CRUD suite slots directly into this filter bar.">pkg/sql CRUD (v0.2+)</button>
+                        <button type="button" class="filter-pill planned" data-filter-msg="Planned suite: SSE &amp; WebSocket fan-out benchmarks will slot directly into this filter bar.">SSE &amp; WS (planned)</button>
+                        <button type="button" class="filter-pill planned" data-filter-msg="Planned suite: pkg/sql CRUD benchmarks will slot directly into this filter bar.">pkg/sql CRUD (planned)</button>
                     </div>
                 </div>
                 <div>
@@ -225,9 +225,9 @@ pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
                     </div>
                 </div>
                 <div>
-                    <div class="filter-label">RELEASE</div>
+                    <div class="filter-label">BASELINE</div>
                     <div class="pill-row">
-                        <button type="button" class="filter-pill active">v0.2.0-dev · blood 0.0.23</button>
+                        <button type="button" class="filter-pill active">v0.2.0-dev baseline · blood 0.0.23</button>
                     </div>
                 </div>
             </section>
@@ -313,7 +313,7 @@ pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
                 <div class="bench-section-head">
                     <div>
                         <h2 class="bench-section-title">Internal <code>@budget(max_heap_allocs: 0)</code> Gates</h2>
-                        <p class="bench-section-sub">Allocation budgets enforced in <code>pkg/vein/http/bench_tests.blood</code> alongside <code>std.perf.Bencher</code> baselines.</p>
+                        <p class="bench-section-sub">Allocation budgets enforced by continuous zero-allocation hot-path checks alongside <code>std.perf.Bencher</code> baselines.</p>
                     </div>
                 </div>
                 <div class="audit-grid">
