@@ -118,5 +118,5 @@ vein --version
 | `vein map` | `--registry-json`, `--filter`, `--json` | `0` ok / `1` I/O error |
 | `vein openapi` | `--registry-json`, `--out`, `--check`, `--dry-run`, `--json` | `0` ok / `2` drift |
 | `vein doctor` | `--root`, `--strict`, `--json` | `0` ok / `2` strict security failure |
-| `vein guide [topic]` | `core`, `config`, `auth`, `db`, `http-query`, `realtime`, `testing`, `traps` | `0` ok |
+| `vein guide [topic]` | `list`, `core`, `config`, `auth`, `db`, `http-query`, `realtime`, `logging`, `tracing`, `middleware`, `testing`, `deploy`, `traps` | `0` ok |
 | `vein completion [shell]` | `bash`, `zsh`, `fish`, `--json` | `0` ok |

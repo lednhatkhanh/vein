@@ -183,6 +183,7 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         std.sys.Fs.make_dir_all("/static")?
         std.sys.write_text("/content/index.md", "# Vein\n\nSee [Query](/docs/http-query).\n")?
         std.sys.write_text("/content/http-query.md", "## Query\n\nSee [Bench](/benchmarks).\n")?
+        std.sys.write_text("/content/auth.md", "## Auth\n\n```mermaid\nflowchart LR\n    A[Req] --> B[AuthLayer]\n```\n")?
         std.sys.write_text("/static/site.css", ":root { --ground: #000; }\n")?
         std.sys.write_text("/static/site.js", "console.log('ok');\n")?
         std.sys.write_text("/static/dither-anim.js", "console.log('dither');\n")?
@@ -194,6 +195,9 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         assert home.contains("href=\"/vein/static/site.css\"")
         assert home.contains("src=\"/vein/static/site.js\"")
         assert home.contains("href=\"/vein/docs/http-query\"")
+        assert home.contains("href=\"/vein/docs/upgrading\"")
+        assert home.contains("href=\"/vein/docs/web\"")
+        assert home.contains("href=\"/vein/docs/auth\"")
         assert home.contains("href=\"/vein/benchmarks\"")
         assert home.contains("src=\"/vein/static/illustrations/band-1-lanes-dark.png\"")
         assert home.contains("\"url\":\"/vein/benchmarks\"")
@@ -205,9 +209,13 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         assert bench.contains("href=\"/vein/static/site.css\"")
         let doc = std.sys.Fs.read_text("/gh/docs/http-query/index.html")?
         assert doc.contains("href=\"/vein/benchmarks\"")
+        assert doc.contains("href=\"/vein/docs/upgrading\"")
         assert doc.contains("href=\"#query\"")
         assert doc.contains("<h2 id=\"query\">Query</h2>")
         assert !doc.contains("data-toc-heading")
+        let auth_doc = std.sys.Fs.read_text("/gh/docs/auth/index.html")?
+        assert auth_doc.contains("<figure class=\"mermaid-diagram\"><div class=\"mermaid-scroll\"><svg")
+        assert !auth_doc.contains("prose-code-lang\">mermaid<")
         let nf = std.sys.Fs.read_text("/gh/404.html")?
         assert nf.contains("href=\"/vein/static/site.css\"")
         let llms = std.sys.Fs.read_text("/gh/llms.txt")?

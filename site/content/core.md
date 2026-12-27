@@ -77,7 +77,7 @@ Fail with a domain error anywhere in your handler — Vein maps it straight to t
 |---|---|---|
 | `vein.core.invalid_input(code, msg)` | `400` | Malformed syntax, bad param, empty body |
 | `vein.core.unauthenticated(msg)` | `401` | Missing or invalid credentials |
-| `vein.core.forbidden(code, msg)` | `403` | Authenticated, but missing scope/permission |
+| `vein.core.forbidden(msg)` | `403` | Authenticated, but missing scope/permission |
 | `vein.core.not_found(resource, id)` | `404` | Resource does not exist (or belongs to another tenant) |
 | `vein.core.not_acceptable(msg)` | `406` | `Accept` header cannot be satisfied |
 | `vein.core.conflict(code, msg)` | `409` | Unique constraint or state conflict |
@@ -87,7 +87,7 @@ Fail with a domain error anywhere in your handler — Vein maps it straight to t
 | `vein.core.rate_limited(retry_after_secs)` | `429` | Rate limit exceeded (`Retry-After` attached) |
 | `vein.core.unavailable(msg)` | `503` | Downstream busy or draining |
 | `vein.core.timeout(msg)` | `504` | Upstream timeout |
-| `vein.core.internal(detail)` | `500` | Unexpected failure (safe detail in prod logs) |
+| `vein.core.internal(trace_id)` | `500` | Unexpected failure (`trace_id` is returned in `problem+json` — never pass secrets or raw internal errors) |
 
 ## 4. Read Request Metadata from `Context`
 

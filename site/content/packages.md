@@ -9,7 +9,7 @@ Add only the Vein packages your service actually needs. Every package targets **
 | `vein.log` | Custom logging pipelines | `Stdio, Fs, Env, Clock, Scheduler` | Redacted JSONL (`<= 14 KiB`), dev pretty logs, async writer, `AccessRecord` |
 | `vein.trace` | Direct span / propagation helpers | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | W3C `traceparent`/`tracestate`/`baggage`, `in_span*`, `ClientPropagator`, CSPRNG `new_prod_tracer_state`, opt-in OTLP |
 | `vein.http` | Any HTTP, `QUERY`, SSE, or WebSocket service | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `ServiceRuntime`, `routes_from_registry`, `.Inline`/`.Worker` lanes, `path_param<T>`/`decode_query<Q>`/`decode_form<Q>`/`redirect`/`serve_static`, `QueryCache`, SSE/WS, `AuthLayer`/`ProxyAuth`, `CookiePolicy`/`CsrfPolicy` |
-| `vein.auth` | Opt-in in-app sessions, passwords, or JWTs | `Clock, Random, Env, Fs, Process, Stdio, Scheduler` | Pre-audit `SessionAuth` (`SessionResolver`, linear `SessionToken`), `PasswordHasher.verify_optional`, `JwtAuth` (`JwtSigningKey`/`JwtVerifyKey`, multi-audience) |
+| `vein.auth` | Opt-in in-app sessions, passwords, or JWTs | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | Pre-audit `SessionAuth` (`SessionResolver`, linear `SessionToken`), `PasswordHasher.verify_optional`, `JwtAuth` (`JwtSigningKey`/`JwtVerifyKey`, multi-audience) |
 | `vein.test` | `test_deps` only | full (tests) | `Harness`, `with_app`, `StaticAuth`, typed JSON helpers, live loopback SSE/WS test helpers |
 | `vein-cli` | Local dev & CI | `Fs, Env, Stdio, Process, Clock` | `vein new`, `map`, `openapi --check`, `doctor --strict`, `guide`, `completion` |
 
@@ -21,7 +21,7 @@ deps: [
     Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/core" } }
     Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     // Opt-in only if you need in-app sessions, password hashing, or JWTs:
-    // Dep { name: "vein.auth", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/auth" }, caps: [.Clock, .Random, .Env, .Fs, .Process, .Stdio, .Scheduler] }
+    // Dep { name: "vein.auth", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/auth" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
 ]
 test_deps: [
     Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }

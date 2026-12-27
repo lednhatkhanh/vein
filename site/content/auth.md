@@ -67,7 +67,7 @@ let csrf = vein.http.CsrfPolicy.from_cors_origins(
 let policy = vein.http.AuthPolicy.from_registry(
     auth_registry(),
     routes.view_of(),
-    ["cookie"], // Schemes that trigger CSRF protection
+    ["cookie"], // Schemes that perform blocking I/O (forbidden on .Inline/WS routes)
     .Some(csrf),
 )?
 ```
@@ -216,6 +216,7 @@ Stack `SessionAuth` and `JwtAuth` together inside `provide`:
 
 ```blood
 provide {
+    vein.http.ServiceRuntime.Runtime(svc),
     http.SseHub.None,
     UserStore.Sqlite(db_path, db_lock),
     SessionResolverSqlite(db_path, db_lock),

@@ -26,7 +26,7 @@
 | `VEIN_OTLP_SHUTDOWN_TIMEOUT_MS` | Max wait for OTLP span flush on shutdown | `3000` |
 | `VEIN_CORS_ORIGINS` | Comma-separated allowed CORS origins | `https://app.example` |
 | `VEIN_RETRY_AFTER_SECS` | `Retry-After` header value on `503` overload | `5` |
-| `VEIN_REQUEST_ID_POLICY` | Request ID handling (`trust_valid`, etc.) | `trust_valid` |
+| `VEIN_REQUEST_ID_POLICY` | Request ID handling (`trust_incoming` / `trust`, or `always_generate`) | `trust_incoming` |
 | `VEIN_BAGGAGE_ALLOWLIST` | W3C `baggage` keys forwarded to outbound calls | `tenant,region` |
 | `VEIN_EXPOSE_TRACEPARENT` | Echo `traceparent` on HTTP responses | `true` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP collector URL (active only when `enable_otlp: true`) | `http://127.0.0.1:4318` |
@@ -48,8 +48,9 @@ let jwt_secret = match try vein.config.env_secret("JWT_SIGNING_KEY") {
 ## Debug Config Sources Without Leaking Secrets
 
 ```blood
-let cfg = vein.config.load_runtime_config()?
-let sources = vein.config.explain_sources(cfg)
+let (_profile, snap) = vein.config.load_snapshot(vein.config.LoadOptions {})?
+let keys = vein.config.all_runtime_env_keys()
+let sources = vein.config.explain_sources(snap, keys.view_of())
 // Reports origin (.Env / .File / .Default) without printing secret values.
 ```
 

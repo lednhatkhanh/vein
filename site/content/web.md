@@ -75,7 +75,7 @@ Set-Cookie: __Host-sid=...; HttpOnly; Secure; SameSite=Lax; Path=/
 X-Content-Type-Options: nosniff
 ```
 
-> **Why `redirect` instead of setting `Location` by hand?** Open-redirect bugs love `//evil.com`, `/\evil.com`, `javascript:`, and CRLF bytes. `vein.http.redirect` allows only single-leading-slash relative paths with printable non-whitespace ASCII bytes.
+> **Why `redirect` instead of setting `Location` by hand?** Open-redirect bugs love `//evil.com`, `/\evil.com`, `javascript:`, and CRLF bytes. `vein.http.redirect` allows only single-leading-slash relative paths without whitespace or ASCII control bytes.
 
 ## 4. Serving Static Files (`serve_static`)
 
