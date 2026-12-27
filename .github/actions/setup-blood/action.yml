@@ -98,10 +98,19 @@ runs:
         ln -sfn "$INSTALL_ROOT" "$HOME/.blood/default"
         ln -sfn "../default/blood" "$BIN_DIR/blood"
         echo "$BIN_DIR" >> "$GITHUB_PATH"
+        echo "BLOOD_CACHE_DIR=$HOME/.cache/blood" >> "$GITHUB_ENV"
         "$BIN_DIR/blood" --version
 
-    - name: Fetch Blood packages
+    - name: Cache Blood packages
+      id: cache-blood-pkgs
       if: inputs.fetch-packages == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/blood/v1/pkgs
+        key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ hashFiles('package.lock') }}
+
+    - name: Fetch Blood packages
+      if: inputs.fetch-packages == 'true' && steps.cache-blood-pkgs.outputs.cache-hit != 'true'
       shell: bash
       run: |
         set -euo pipefail

@@ -218,3 +218,33 @@
   - **Served (`200`):** `hello.txt`, `a/b`, `a/./b`, and **dotfiles** (`.env`, `.hidden/x`, `%2eenv`, `./.env`).
 - **Action for Phase 2 (`vein.http.serve_static`):** Document serving strictly from a dedicated `public/` directory *and* reject any path segment starting with `.` (other than `.` itself) after percent-decoding `%2e`/`%2E` so dotfiles (`.env`, `.hidden/x`, `%2eenv`, `./.env`) fail closed as `vein.core.not_found("static_file", ...)` (`404`; double-encoded `%252eenv` is also checked if `serve_static` guards raw or decoded segments — add a Phase 2 regression test confirming `%252eenv` returns `404` and note RFC 8615 `.well-known/` is intentionally blocked unless served explicitly).
 - Temporary workspace `/tmp/vein_phase0_check` deleted immediately after verification.
+
+---
+
+## `v0.2.0` Stabilization Empirical Probes
+
+> **Design spec:** `docs/designs/vein-v020-stabilization.md` (Phase 0 / Slice 0)
+> **Toolchain:** `blood 0.0.23 (#d1b78d0b)` remains pinned in `workspace.blood` for `v0.2.0`. Developers with `blood 0.0.24+` installed as the default toolchain must export `BLOOD_TOOLCHAIN=0.0.23` before running `blood` or `./scripts/*.sh`.
+
+### Local `macos-arm64` Results (`BLOOD_TOOLCHAIN=0.0.23`)
+- `blood test --tsan --skip-tag fuzz pkg/vein/http pkg/vein/auth pkg/vein/log pkg/vein/trace`: **55/55 passed (10s)**.
+- `blood test --release --skip-tag fuzz pkg/vein/core pkg/vein/http pkg/vein/auth pkg/vein/log pkg/vein/trace pkg/vein/test cmd/vein-cli`: **81/81 passed (15s)**.
+- `blood test --release --skip-tag fuzz examples/tasks-api examples/auth-api site`: **13/13 passed**.
+- `blood test --tsan --skip-tag fuzz examples/tasks-api examples/auth-api site`: **13/13 passed**.
+- `blood test --asan`, `--ubsan`, and `--fuzz 1s --tag fuzz pkg/vein/log` (**895 cases / 1s**, `corpus=47 edges=1295`): exit `0`.
+
+### Standalone `Package` Offline `.Path` Probe (`B-04`)
+- Blood `v0.0.23` rejects resolving `.Path` dependencies from a standalone `Package` manifest without a common-ancestor `workspace.blood`:
+  `pkg: package.blood: dependency 'vein.core' at '...' does not resolve to a workspace member; declare both packages in a workspace at their common ancestor`
+- **Decision:** `scripts/check.sh` retains `demo-ws/workspace.blood`, asserts all 4 generated `Grant` entries (`http/schedule`, `http/tls`, `http/tls.io`, `vein.config/config`) before stripping `toolchain:` and `grants:`, and verifies `--preset production-proxy` package-scoped alongside `diff -rq -x deploy` parity with `--preset minimal`.
+
+### `http.Response.with_header` Value Validation (`M-08`)
+- Inspected `pkg/http` (`app/routes.blood`): `Response.with_header` checks `valid_header_pair(name, value)`, which calls `http.token_end` and `http.field_value_end` with **no maximum value-length cap**.
+- **Action for Slice 1 (`vein.http.redirect`):** Tightening the byte check at `pkg/vein/http/extract.blood:73` from `b < 0x21u8 || b == 0x7fu8` to `b < 0x21u8 || b >= 0x7fu8` enforces visible US-ASCII (`0x21..=0x7e`).
+
+### Remote GitHub Actions Runner Probes (Pending `workflow_dispatch`)
+- Note: `blood test --fuzz 15s` runs 15s **per target** (currently 4 fuzz targets ≈ 60s; ~8 targets ≈ 2m in Slice 1).
+- `ubuntu-24.04` (`linux-x86_64` ASLR `mmap_rnd_bits` under `--tsan`, 64 MiB VM cap scope per-test vs. per-invocation): pending Slice 0 PR `workflow_dispatch`.
+- `ubuntu-24.04-arm` (`linux-arm64` `--asan`/`--ubsan`/`--tsan`/`--release`): pending Slice 0 PR `workflow_dispatch`.
+- `macos-15` (`macos-arm64` `--asan`/`--ubsan`/`--tsan`/`--release`): pending Slice 0 PR `workflow_dispatch`.
+- `setup-blood/action.yml` `~/.cache/blood/v1/pkgs` cache-hit path (skipping `blood pkg fetch`): verify on a second `workflow_dispatch` run across all 3 runners.

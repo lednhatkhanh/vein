@@ -11,13 +11,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
-    name: Check & Test (linux-x64)
-    runs-on: ubuntu-latest
+    name: Check & Test (${{ matrix.target }})
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-15
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,7 +41,9 @@ jobs:
 
   security:
     name: Security (ASan / UBSan / Fuzz)
-    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,5 +51,35 @@ jobs:
       - name: Setup Blood toolchain
         uses: ./.github/actions/setup-blood
 
-      - name: Run security suite
-        run: ./scripts/security-check.sh
+      - name: Run PR security suite
+        run: ./scripts/security-check.sh pr
+
+  security-deep:
+    name: Security Deep (${{ matrix.target }})
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            skip_fuzz: "0"
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            skip_fuzz: "1"
+          - os: macos-15
+            target: macos-arm64
+            skip_fuzz: "1"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Blood toolchain
+        uses: ./.github/actions/setup-blood
+
+      - name: Run deep security suite
+        env:
+          VEIN_SKIP_FUZZ: ${{ matrix.skip_fuzz }}
+        run: ./scripts/security-check.sh deep
