@@ -33,3 +33,4 @@ Name files `docs/designs/<slug>.md` (lowercase kebab-case, e.g. `vein-grpc.md`).
 | [vein-v020-stabilization.md](./vein-v020-stabilization.md) | `Implemented` | `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` | `#38`, `#39`, `#40`, `#41` |
 | [vein-v030-web-files.md](./vein-v030-web-files.md) | `Draft` | `v0.3.0 — Per-Route Body-Limit Isolation, Safe File Downloads & SSR/htmx Reference App` | — |
 | [vein-v030-blood-024-decoding.md](./vein-v030-blood-024-decoding.md) | `Draft` | `v0.3.0 — Blood 0.0.24 Upgrade & Unified Request-Decoding Error Contract` | — |
+| [vein-v030-roadmap.md](./vein-v030-roadmap.md) | `Draft` | `v0.3.0 — Blood 0.0.25 Upgrade, Unified Request Decoding, Core HTTP/OpenAPI Fixes & Pre-Alpha Pruning` | — |
