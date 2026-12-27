@@ -258,3 +258,143 @@ test "cors_allow_credentials rejects empty and wildcard origins in all profiles"
         }
     }
 }
+
+test "unix_socket enforces portable 103-byte UTF-8 cap, rejects NUL, and treats blank as TCP" {
+    let exact_103 = std.text.repeat("a", 103u64)
+    let over_104 = std.text.repeat("a", 104u64)
+    let with_nul = "/tmp/a\x00b.sock"
+
+    // 103 bytes passes; 104 bytes and embedded NUL fail on server.unix_socket.
+    let cfg_ok = RuntimeConfig {
+        profile: .Production,
+        server: ServerConfig { unix_socket: .Some(exact_103.clone()) },
+        log: LogConfig {},
+        trace: TraceConfig {},
+        query_cache: QueryCacheConfig {},
+    }
+    validate_runtime_config(cfg_ok)?
+
+    let cfg_empty = RuntimeConfig {
+        profile: .Development,
+        server: ServerConfig { unix_socket: .Some("   ") },
+        log: LogConfig {},
+        trace: TraceConfig {},
+        query_cache: QueryCacheConfig {},
+    }
+    validate_runtime_config(cfg_empty)?
+
+    let cfg_104 = RuntimeConfig {
+        profile: .Production,
+        server: ServerConfig { unix_socket: .Some(over_104.clone()) },
+        log: LogConfig {},
+        trace: TraceConfig {},
+        query_cache: QueryCacheConfig {},
+    }
+    match try validate_runtime_config(cfg_104) {
+        .Ok(_) => assert false,
+        .Err(e) => assert std.text.show(e).contains("server.unix_socket"),
+    }
+
+    let cfg_nul = RuntimeConfig {
+        profile: .Development,
+        server: ServerConfig { unix_socket: .Some(with_nul) },
+        log: LogConfig {},
+        trace: TraceConfig {},
+        query_cache: QueryCacheConfig {},
+    }
+    match try validate_runtime_config(cfg_nul) {
+        .Ok(_) => assert false,
+        .Err(e) => assert std.text.show(e).contains("server.unix_socket"),
+    }
+
+    // Override path (used by CLI --unix) enforces the same cap.
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let ov_res = try load_runtime_config(LoadOptions {
+            base_dir: "/missing",
+            load_toml: false,
+            load_dotenv: false,
+            overrides: [("server.unix_socket", over_104.clone())],
+        })
+        match ov_res {
+            .Ok(_) => assert false,
+            .Err(e) => assert std.text.show(e).contains("server.unix_socket"),
+        }
+
+        let ov_ok = load_runtime_config(LoadOptions {
+            base_dir: "/missing",
+            load_toml: false,
+            load_dotenv: false,
+            overrides: [("server.unix_socket", exact_103)],
+        })?
+        assert ov_ok.server.unix_socket.is_some()
+    }
+
+    let utf8_102 = std.text.repeat("é", 51u64)
+    let utf8_104 = std.text.repeat("é", 52u64)
+    validate_runtime_config(RuntimeConfig {
+        profile: .Production,
+        server: ServerConfig { unix_socket: .Some(utf8_102) },
+        log: LogConfig {},
+        trace: TraceConfig {},
+        query_cache: QueryCacheConfig {},
+    })?
+    match try validate_runtime_config(RuntimeConfig {
+        profile: .Production,
+        server: ServerConfig { unix_socket: .Some(utf8_104) },
+        log: LogConfig {},
+        trace: TraceConfig {},
+        query_cache: QueryCacheConfig {},
+    }) {
+        .Ok(_) => assert false,
+        .Err(e) => assert std.text.show(e).contains("server.unix_socket"),
+    }
+
+    assert DurationMs.parse("18446744073709551616").is_none()
+    assert ByteSize.parse("99999999999999999999KiB").is_none()
+
+    // Property checks: unix_socket length boundary & DurationMs/ByteSize round-trips and overflows.
+    verify.property(verify.TrialOptions { seed: 11u64, trials: 100u64 }) { mut t =>
+        let len = t.pick(130u64)
+        let sock = if len == 0u64 { "" } else { std.text.repeat("s", len) }
+        let rc = RuntimeConfig {
+            profile: .Test,
+            server: ServerConfig { unix_socket: .Some(sock) },
+            log: LogConfig {},
+            trace: TraceConfig {},
+            query_cache: QueryCacheConfig {},
+        }
+        let ok = (try validate_runtime_config(rc)).is_ok()
+        let expected_ok = len <= 103u64
+        let dur_ms = t.pick(10_000u64)
+        let dur_ok = DurationMs.parse(std.text.show(dur_ms)) == .Some(DurationMs { ms: dur_ms })
+        let sz_bytes = t.pick(1_048_576u64)
+        let sz_ok = ByteSize.parse(std.text.show(sz_bytes)) == .Some(ByteSize { bytes: sz_bytes })
+        let ov_ok = DurationMs.parse("${std.text.show(dur_ms)}99999999999999999999").is_none()
+            && ByteSize.parse("${std.text.show(sz_bytes)}99999999999999999999").is_none()
+        ok == expected_ok && dur_ok && sz_ok && ov_ok
+    }
+}
+
+@tag("fuzz")
+test "fuzz: config value decoders and is_loopback_host never trap" (seed: u64, mut t: std.Tape) {
+    let s1 = t.utf8(128u64)
+    let s2 = t.ascii(128u64)
+    let _ = DurationMs.parse(s1)
+    let _ = DurationMs.parse(s2)
+    let _ = ByteSize.parse(s1)
+    let _ = ByteSize.parse(s2)
+    let sr1_ok = match SampleRatio.parse(s1) {
+        .Some(sr) => sr.ratio >= 0.0 && sr.ratio <= 1.0,
+        .None => true,
+    }
+    let sr2_ok = match SampleRatio.parse(s2) {
+        .Some(sr) => sr.ratio >= 0.0 && sr.ratio <= 1.0,
+        .None => true,
+    }
+    assert sr1_ok && sr2_ok
+    let orig = config.Origin.env("FUZZ_KEY")
+    let _ = try CommaList.from_config(s1, "fuzz_list", orig)
+    let _ = try CommaList.from_config(s2, "fuzz_list", orig)
+    let _ = is_loopback_host(s1)
+    let _ = is_loopback_host(s2)
+}

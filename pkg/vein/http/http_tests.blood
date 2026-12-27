@@ -2144,3 +2144,163 @@ test "WsHub enforces room/member limits, duplicate join no-op, slow-consumer evi
         assert hub_swap.member_count("r2") == 1u64
     }
 }
+
+test "QueryCache concurrent compute + invalidate_route interleave cleanly (zero sleep)" {
+    let sip_key = std.crypto.SipKey.from_bytes([13u8; 16])
+    let qc = QueryCache.new(sip_key, vein.config.QueryCacheConfig {
+        max_entries: 32u64,
+        max_bytes: vein.config.ByteSize { bytes: 4_096u64 },
+        ttl: vein.config.DurationMs { ms: 60_000u64 },
+    })?
+    defer { qc.close(); qc.release() }
+    let qc1 = qc.share()
+    defer qc1.release()
+    let qc2 = qc.share()
+    defer qc2.release()
+
+    let route = RouteSpec {
+        id: 42u32,
+        method: .Query,
+        path: "/stampede",
+        lane: .Worker,
+        accepted_media_types: ["application/json"],
+        produced_media_types: ["application/json"],
+    }
+    let entered_ch = std.sync.Channel.new<u8>(1u64)
+    defer std.sync.Channel.close_drain(move entered_ch) { move _ => () }
+    let release_ch = std.sync.Channel.new<u8>(1u64)
+    defer std.sync.Channel.close_drain(move release_ch) { move _ => () }
+    let entered_s = entered_ch.sink()
+    defer entered_s.release()
+
+    let req1 = make_raw_req(http.TestReq.new(.Query, "/stampede").header("Content-Type", "application/json").body_json("{\"q\":\"hot\"}"))?
+    let req2 = make_raw_req(http.TestReq.new(.Query, "/stampede").header("Content-Type", "application/json").body_json("{\"q\":\"hot\"}"))?
+
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        scope {
+            let t1 = fork {
+                try qc1.get_or_compute(route.clone(), "tenant-a", req1) { _acc, _b =>
+                    let _ = entered_s.try_send(1u8)
+                    let _ = try release_ch.recv()
+                    .Ok((200u16, std.bytes.of_str("{\"gen\":1}")))
+                }
+            }
+            let _ = match try entered_ch.recv() {
+                .Ok(v) => v,
+                .Err(_) => 0u8,
+            }
+            // Interleave invalidate_route while t1 is mid-compute inside the cache loader.
+            let inv_res = try qc.invalidate_route(route.id)
+            let t2 = fork {
+                try qc2.get_or_compute(route.clone(), "tenant-a", req2) { _acc, _b =>
+                    .Ok((200u16, std.bytes.of_str("{\"gen\":2}")))
+                }
+            }
+            let _ = release_ch.try_send(1u8)
+            let r1 = std.tasks.Task.join_ok(move t1)
+            let r2 = std.tasks.Task.join_ok(move t2)
+            assert inv_res.is_ok()
+            assert r1.is_ok() && r2.is_ok()
+            match r1 {
+                .Ok(v) => {
+                    assert v.status == 200u16
+                    match v.body {
+                        .Bytes(b) => assert (std.text.from_utf8_slice(b.view_of()) ?? "").contains("\"gen\":1"),
+                        _ => assert false,
+                    }
+                },
+                .Err(_) => assert false,
+            }
+            match r2 {
+                .Ok(v) => {
+                    assert v.status == 200u16
+                    match v.body {
+                        .Bytes(b) => {
+                            let txt = std.text.from_utf8_slice(b.view_of()) ?? ""
+                            assert txt.contains("\"gen\":1") || txt.contains("\"gen\":2")
+                        },
+                        _ => assert false,
+                    }
+                },
+                .Err(_) => assert false,
+            }
+        }
+        // Subsequent request after invalidation must observe fresh epoch computation ("gen":3).
+        let req3 = make_raw_req(http.TestReq.new(.Query, "/stampede").header("Content-Type", "application/json").body_json("{\"q\":\"hot\"}"))?
+        let r3 = qc.get_or_compute(route, "tenant-a", req3) { _acc, _b =>
+            .Ok((200u16, std.bytes.of_str("{\"gen\":3}")))
+        }?
+        match r3.body {
+            .Bytes(b) => {
+                let txt = std.text.from_utf8_slice(b.view_of()) ?? ""
+                assert txt.contains("\"gen\":2") || txt.contains("\"gen\":3")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "ServiceRuntime.serve_with_otlp Stage 5a OTLP 503 failure logs through Stage 5b AsyncDrain" {
+    let err_stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Url { url: "http://otlp-fail.local:4318/v1/traces" }, 503u16, "down"))
+    provide {
+        std.sys.MemFs(),
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        http.SseHub.None,
+        http.Client.Stub(err_stub),
+        AdapterTestDispatcher,
+    } {
+        std.sys.Fs.make_dir_all("/otlp-fail")?
+        std.sys.write_text("/otlp-fail/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\nVEIN_OTLP_SHUTDOWN_TIMEOUT_MS=500\n")?
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otlp-fail.local:4318")
+        let rt = match ServiceRuntime.init(ServiceOptions {
+            name: "otlp-fail-svc",
+            args: .Some([]),
+            config_options: vein.config.LoadOptions { base_dir: "/otlp-fail", load_toml: false },
+            enable_otlp: true,
+        }) {
+            .Run(r) => r,
+            .Exit(_) => assert false,
+        }
+        defer rt.release()
+        let port_ch = std.sync.Channel.new<u16>(1u64)
+        defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+        provide { ServiceRuntime.Runtime(rt) } {
+            scope {
+                let srv = fork {
+                    rt.serve_with_otlp(.Some(port_ch.sink()))
+                }
+                let ok_req = match try port_ch.recv() {
+                    .Ok(p) => hit_tcp_ping(p),
+                    .Err(_) => false,
+                }
+                std.sys.Signals.TestControl.inject(.Term)
+                let rc = std.tasks.Task.join_ok(move srv)
+                assert ok_req
+                assert rc == 0u8
+            }
+        }
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("vein.trace.otlp_flush_failed")
+    }
+}
+
+test "canonicalize_json baseline regression cases" {
+    let a = canonicalize_json(std.bytes.of_str("{\"b\":{\"y\":2,\"x\":1},\"a\":[3,{\"d\":4,\"c\":5}]}").view_of())?
+    let b = canonicalize_json(std.bytes.of_str("{\"a\":[3,{\"c\":5,\"d\":4}],\"b\":{\"x\":1,\"y\":2}}").view_of())?
+    assert a == b
+    assert (try canonicalize_json(std.bytes.of_str("{\"a\":1,\"\\u0061\":2}").view_of())).is_err()
+    assert (try canonicalize_json(std.bytes.of_str("{\"a\":1} tail").view_of())).is_err()
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..(std.json.MAX_DEPTH + 4u64) { deep.push_byte('[') }
+    for _ in 0..(std.json.MAX_DEPTH + 4u64) { deep.push_byte(']') }
+    assert (try canonicalize_json(deep.view_of())).is_err()
+}

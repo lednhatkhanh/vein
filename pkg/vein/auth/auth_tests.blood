@@ -531,4 +531,205 @@ test "fuzz: jwt peek/verify and CSRF/cookie parsing never trap" (seed: u64, mut 
         }
     }
     let _ = http.Cookie.get(raw_origin, "__Host-sid")
+    let _ = parse_phc(raw_tok)
+}
+
+test "JwtConfig HS384/HS512, key lengths, nbf/skew, scp array, custom/empty tenant_claim, and header rejections" {
+    let s32 = make_test_secret(std.text.repeat("a", 32u64))?
+    let s47 = make_test_secret(std.text.repeat("b", 47u64))?
+    let s48 = make_test_secret(std.text.repeat("b", 48u64))?
+    let s63 = make_test_secret(std.text.repeat("c", 63u64))?
+    let s64 = make_test_secret(std.text.repeat("c", 64u64))?
+
+    let ring = log.Ring.Buffer.new(8u64)
+    defer ring.close()
+    provide { std.sys.Clock.Test, std.Log.Null, log.Ring(ring) } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+
+        // Reject short HMAC keys for HS384 (< 48B) and HS512 (< 64B).
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            default_audience: "api",
+            signing_key: .Some(.Hs384 { kid: "k384", secret: s47.clone() }),
+            verify_keys: [.Hs384 { kid: "k384", secret: s47 }],
+        }, .Test)).is_err()
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            default_audience: "api",
+            signing_key: .Some(.Hs512 { kid: "k512", secret: s63.clone() }),
+            verify_keys: [.Hs512 { kid: "k512", secret: s63 }],
+        }, .Test)).is_err()
+
+        // HS384 round-trip.
+        let c384 = JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            default_audience: "api",
+            expected_typ: .Some("at+jwt"),
+            clock_skew_secs: 10u64,
+            signing_key: .Some(.Hs384 { kid: "k384", secret: s48.clone() }),
+            verify_keys: [.Hs384 { kid: "k384", secret: s48 }],
+        }, .Test)?
+        let t384 = sign_jwt(c384, JwtClaims { sub: "u384", scopes: ["r"], exp: 1_700_000_100i64, nbf: .Some(1_700_000_005i64) })?
+        assert verify_jwt(c384, t384)?.sub == "u384"
+
+        // nbf at exact clock skew boundary (+10s passes; +11s fails).
+        let t_edge_ok = sign_jwt(c384, JwtClaims { sub: "u-ok", exp: 1_700_000_200i64, nbf: .Some(1_700_000_010i64) })?
+        assert verify_jwt(c384, t_edge_ok)?.sub == "u-ok"
+        let t_edge_bad = sign_jwt(c384, JwtClaims { sub: "u-bad", exp: 1_700_000_200i64, nbf: .Some(1_700_000_011i64) })?
+        assert (try verify_jwt(c384, t_edge_bad)).is_err()
+
+        // HS512 round-trip + scp array + custom tenant_claim + empty tenant_claim.
+        let c512 = JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            default_audience: "api",
+            tenant_claim: "org_id",
+            signing_key: .Some(.Hs512 { kid: "k512", secret: s64.clone() }),
+            verify_keys: [.Hs512 { kid: "k512", secret: s64.clone() }],
+        }, .Test)?
+        let t512 = sign_jwt(c512, JwtClaims { sub: "u512", exp: 1_700_000_100i64 })?
+        assert verify_jwt(c512, t512)?.sub == "u512"
+
+        let hdr512 = jwt.Header { alg: .HS512, typ: .Some("JWT"), kid: .Some("k512") }
+        let sk512 = jwt.SigningKey.hs512(std.bytes.of_str(std.text.repeat("c", 64u64)).view_of())?
+        defer sk512.wipe()
+        let scp_tok = jwt.sign_raw_payload(hdr512, std.bytes.of_str("{\"iss\":\"vein-auth\",\"aud\":\"api\",\"sub\":\"scp-user\",\"exp\":1700000100,\"scp\":[\"read\",\"write\"],\"org_id\":\"org-42\"}").view_of(), sk512)?
+        let v_scp = verify_jwt(c512, scp_tok)?
+        assert v_scp.scopes == ["read", "write"]
+        assert v_scp.tenant_id == .Some("org-42")
+
+        let c_empty_tenant = JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            tenant_claim: "",
+            verify_keys: [.Hs512 { kid: "k512", secret: s64 }],
+        }, .Test)?
+        assert verify_jwt(c_empty_tenant, scp_tok)?.tenant_id.is_none()
+
+        // expected_typ mismatch, iss mismatch, aud mismatch, unknown kid, duplicate kid.
+        let hdr_wrong_typ = jwt.Header { alg: .HS384, typ: .Some("JWT"), kid: .Some("k384") }
+        let sk384 = jwt.SigningKey.hs384(std.bytes.of_str(std.text.repeat("b", 48u64)).view_of())?
+        defer sk384.wipe()
+        let t_bad_typ = jwt.sign_raw_payload(hdr_wrong_typ, std.bytes.of_str("{\"iss\":\"vein-auth\",\"aud\":\"api\",\"sub\":\"x\",\"exp\":1700000100}").view_of(), sk384)?
+        let t_bad_iss = jwt.sign_raw_payload(jwt.Header { alg: .HS384, typ: .Some("at+jwt"), kid: .Some("k384") }, std.bytes.of_str("{\"iss\":\"wrong\",\"aud\":\"api\",\"sub\":\"x\",\"exp\":1700000100}").view_of(), sk384)?
+        let t_bad_aud = jwt.sign_raw_payload(jwt.Header { alg: .HS384, typ: .Some("at+jwt"), kid: .Some("k384") }, std.bytes.of_str("{\"iss\":\"vein-auth\",\"aud\":\"wrong\",\"sub\":\"x\",\"exp\":1700000100}").view_of(), sk384)?
+        let t_bad_kid = jwt.sign_raw_payload(jwt.Header { alg: .HS384, typ: .Some("at+jwt"), kid: .Some("unknown") }, std.bytes.of_str("{\"iss\":\"vein-auth\",\"aud\":\"api\",\"sub\":\"x\",\"exp\":1700000100}").view_of(), sk384)?
+        assert (try verify_jwt(c384, t_bad_typ)).is_err()
+        assert (try verify_jwt(c384, t_bad_iss)).is_err()
+        assert (try verify_jwt(c384, t_bad_aud)).is_err()
+        assert (try verify_jwt(c384, t_bad_kid)).is_err()
+
+        // Duplicate kid & JwtConfig / SessionConfig bounds & Production Warn log.
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            verify_keys: [.Hs256 { kid: "dup", secret: s32.clone() }, .Hs256 { kid: "dup", secret: s32.clone() }],
+        }, .Test)).is_err()
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            clock_skew_secs: 301u64,
+            verify_keys: [.Hs256 { kid: "k1", secret: s32.clone() }],
+        }, .Test)).is_err()
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["api"],
+            max_token_bytes: 128u64,
+            verify_keys: [.Hs256 { kid: "k1", secret: s32 }],
+        }, .Test)).is_err()
+
+        assert (try SessionConfig.init(SessionConfig {
+            scheme_name: "   ",
+            cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Production },
+        }, .Production)).is_err()
+        ring.drain()
+        let _ = SessionConfig.init(SessionConfig {
+            cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Production },
+        }, .Production)?
+        let logs = ring.drain()
+        assert logs.len() == 1u64 && logs[0].level == .Warn
+    }
+}
+
+test "PasswordHasher parallelism > 1, clamping, ctx.trace None, and multi-worker stress" {
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts_st = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 99u64))
+    defer std.sync.Shared.release_mutex(move ts_st)
+    let ids_st = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(99u64))
+    defer std.sync.Shared.release_mutex(move ids_st)
+
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, vein.trace.Tracer.Memory(c_layer, ts_st, ids_st), std.tasks.PoolTasks } {
+        let p2_cfg = PasswordHasherConfig {
+            memory_kib: 64u32,
+            iterations: 1u32,
+            parallelism: 2u32,
+            max_verify_memory_kib: 256u32,
+            max_verify_iterations: 4u32,
+            max_verify_parallelism: 2u32,
+            max_concurrent: 4u64,
+            max_memory_kib: 1_024u64,
+        }
+        // max_concurrent >= serve_workers clamps to serve_workers - 1.
+        let h_clamp = PasswordHasher.new(p2_cfg, .Test, 3u64)?
+        defer h_clamp.release()
+        assert h_clamp.effective_max == 2u64
+
+        let phc = hash_password(h_clamp, "pw-parallel")?
+        let ctx_none = vein.core.Context { request_id: "req-no-trace", protocol: .Http, trace: .None }
+        assert verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone()))?
+        assert !verify_optional(h_clamp, ctx_none, "wrong", .Some(phc.clone()))?
+
+        // Multi-worker fork stress with channel start barrier: only Ok or Unavailable (503), active == 0 at end.
+        let start_ch = std.sync.Channel.new<u8>(4u64)
+        defer std.sync.Channel.close_drain(move start_ch) { move _ => () }
+        scope {
+            let t0 = fork {
+                let _ = try start_ch.recv()
+                match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
+                    .Ok(v) => v,
+                    .Err(.Unavailable { .. }) => true,
+                    .Err(_) => false,
+                }
+            }
+            let t1 = fork {
+                let _ = try start_ch.recv()
+                match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
+                    .Ok(v) => v,
+                    .Err(.Unavailable { .. }) => true,
+                    .Err(_) => false,
+                }
+            }
+            let t2 = fork {
+                let _ = try start_ch.recv()
+                match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
+                    .Ok(v) => v,
+                    .Err(.Unavailable { .. }) => true,
+                    .Err(_) => false,
+                }
+            }
+            let t3 = fork {
+                let _ = try start_ch.recv()
+                match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
+                    .Ok(v) => v,
+                    .Err(.Unavailable { .. }) => true,
+                    .Err(_) => false,
+                }
+            }
+            for _ in 0..4 {
+                let _ = start_ch.try_send(1u8)
+            }
+            assert std.tasks.Task.join_ok(move t0)
+            assert std.tasks.Task.join_ok(move t1)
+            assert std.tasks.Task.join_ok(move t2)
+            assert std.tasks.Task.join_ok(move t3)
+        }
+        assert std.sync.Shared.with_mutex(h_clamp.active) { mut c => c } == 0u64
+    }
 }

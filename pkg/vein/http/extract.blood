@@ -70,8 +70,8 @@ pub fn redirect(status: u16, location: str) -> http.Response fails { vein.core.E
     }
     for i in 0..location.len() {
         let b = location.byte(i)
-        if b < 0x21u8 || b == 0x7fu8 {
-            fail vein.core.invalid_input("invalid_redirect", "redirect location contains forbidden control or whitespace byte")
+        if b < 0x21u8 || b >= 0x7fu8 {
+            fail vein.core.invalid_input("invalid_redirect", "redirect location contains forbidden control, non-ASCII, or whitespace byte")
         }
     }
     http.Response {

@@ -171,3 +171,123 @@ test "auth-api end-to-end: register, JSON + form login (303), CSRF 403, SessionR
         }
     }
 }
+
+test "auth-api failure modes: duplicate email 409, wrong password 401, malformed form, missing Origin/SFS 403, expired JWT 401" {
+    let reg = auth_registry()
+    reg.validate()?
+    let routes = auth_routes()?
+    let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_ITEMS)?
+    let test_csrf = vein.http.CsrfPolicy { profile: .Test }
+    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), ["cookie"], .Some(test_csrf))?
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "va")?
+        defer { let _ = try std.r#test.TempDir.close(move tmp) }
+        let db_path = tmp.join("auth-neg.db")?
+        init_db(db_path)?
+
+        let db_lock = std.sync.Shared.new_mutex<bool>(false)
+        defer std.sync.Shared.release_mutex(move db_lock)
+        let qc = vein.http.QueryCache.new(std.crypto.SipKey.from_bytes([6u8; 16]), vein.config.QueryCacheConfig { max_entries: 64u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
+        defer release_qc(move qc)
+
+        let jwt_secret = config.Value.from_config<vein.config.NonEmptySecret>("0123456789abcdef0123456789abcdef", "JWT_SIGNING_KEY", .Default { key: "JWT_SIGNING_KEY" })?
+        let sign_key = vein.auth.JwtSigningKey.Hs256 { kid: "k1", secret: jwt_secret.clone() }
+        let verify_key = vein.auth.JwtVerifyKey.Hs256 { kid: "k1", secret: jwt_secret }
+        let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+        defer h.close()
+
+        provide { std.sys.Clock.Test, std.sys.Random.Live, vein.test.Harness.Runtime(h) } {
+            std.sys.Clock.Test.reset()
+            std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+            let jwt_cfg = vein.auth.JwtConfig.init(vein.auth.JwtConfig {
+                issuer: "auth-api",
+                accepted_audiences: ["auth-api"],
+                default_audience: "auth-api",
+                signing_key: .Some(sign_key),
+                verify_keys: [verify_key],
+            }, .Test)?
+            let session_cfg = vein.auth.SessionConfig.init(vein.auth.SessionConfig {
+                cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Test },
+            }, .Test)?
+            let hasher = vein.auth.PasswordHasher.new(vein.auth.PasswordHasherConfig.for_tests(), .Test, 4u64)?
+            defer hasher.release()
+
+            provide {
+                UserStore.Sqlite(db_path, db_lock),
+                SessionResolverSqlite(db_path, db_lock),
+                vein.http.Authenticator.None,
+                vein.auth.SessionAuth(session_cfg),
+                vein.auth.JwtAuth(jwt_cfg),
+                AuthApiDispatcher(qc, search_route, hasher, jwt_cfg, session_cfg),
+                vein.http.AuthLayer(policy),
+            } {
+                vein.test.with_app(h) { app =>
+                    // 1. Duplicate email registration returns 409 conflict.
+                    vein.test.expect_status(
+                        app.post_json("/register", "{\"email\":\"dup@example.com\",\"password\":\"correct horse battery staple\",\"tenant_id\":\"acme\"}"),
+                        201u16,
+                    )?
+                    let dup_res = app.post_json("/register", "{\"email\":\"DUP@example.com\",\"password\":\"another password\",\"tenant_id\":\"acme\"}")
+                    vein.test.expect_problem(dup_res, 409u16, "email_exists")?
+
+                    // 2. Wrong password returns 401.
+                    let wrong_pw = app.post_json("/login", "{\"email\":\"dup@example.com\",\"password\":\"wrong-password\"}")
+                    vein.test.expect_problem(wrong_pw, 401u16, "unauthenticated")?
+
+                    // 3. POST /login/form missing BOTH Origin and Sec-Fetch-Site returns 403 (RequireBrowserOrigin).
+                    let missing_origin = app.call(
+                        http.TestReq.post("/login/form")
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .body_text("email=dup%40example.com&password=correct+horse+battery+staple")
+                    )
+                    vein.test.expect_problem(missing_origin, 403u16, "forbidden")?
+
+                    // 4. Missing/malformed form fields return 400 or 422.
+                    let bad_form = app.call(
+                        http.TestReq.post("/login/form")
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .header("Sec-Fetch-Site", "same-origin")
+                            .body_text("email=dup%40example.com")
+                    )
+                    vein.test.expect_problem(bad_form, 422u16, "missing_form_field")?
+
+                    let empty_form = app.call(
+                        http.TestReq.post("/login/form")
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .header("Sec-Fetch-Site", "same-origin")
+                            .body_text("email=&password=")
+                    )
+                    vein.test.expect_problem(empty_form, 422u16, "invalid_credentials")?
+
+                    // 5. Valid login -> GET /me with Bearer & POST /items/search compat fallback.
+                    let login_res = app.post_json("/login", "{\"email\":\"dup@example.com\",\"password\":\"correct horse battery staple\"}")
+                    let login_out = vein.test.expect_json<LoginOutput>(login_res, 200u16)?
+
+                    let me_bearer = app.call(
+                        http.TestReq.get("/me").header("Authorization", "Bearer ${login_out.access_token}")
+                    )
+                    let me_out = vein.test.expect_json<MeOutput>(me_bearer, 200u16)?
+                    assert me_out.scheme == "bearer"
+                    assert me_out.tenant_id == .Some("acme")
+
+                    let post_fallback = app.call(
+                        http.TestReq.post("/items/search")
+                            .header("Authorization", "Bearer ${login_out.access_token}")
+                            .header("Content-Type", "application/json")
+                            .body_json("{\"q\":\"fallback\"}")
+                    )
+                    let pf_out = vein.test.expect_json<SearchItemsOutput>(post_fallback, 200u16)?
+                    assert pf_out.query == "fallback"
+
+                    // 6. Expired JWT returns 401.
+                    std.sys.Clock.Test.advance(std.time.millis(1_000_000i64))
+                    let expired_me = app.call(
+                        http.TestReq.get("/me").header("Authorization", "Bearer ${login_out.access_token}")
+                    )
+                    vein.test.expect_problem(expired_me, 401u16, "unauthenticated")?
+                }?
+            }
+        }
+    }
+}

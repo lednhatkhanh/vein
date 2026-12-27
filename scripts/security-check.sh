@@ -21,7 +21,7 @@ if [[ "$VEIN_SKIP_FUZZ" != "0" && "$VEIN_SKIP_FUZZ" != "1" ]]; then
     exit 2
 fi
 
-FUZZ_PKGS=(pkg/vein/http pkg/vein/log pkg/vein/auth)
+FUZZ_PKGS=(pkg/vein/http pkg/vein/log pkg/vein/auth pkg/vein/config pkg/vein/trace)
 
 echo "==> blood test --asan (native tests)"
 blood test --asan --skip-tag fuzz
