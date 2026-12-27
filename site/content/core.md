@@ -1,12 +1,13 @@
 `vein.core` (`pkg/vein/core/`) is completely pure: **`caps: []`** and **`deps: []`**. Every contract, validation error, and OpenAPI `3.2.0` schema originates here.
 
-## SchemaIR & `@derive(std.Json)` `Registry`
+## SchemaIR & `Registry` (`add_probes`, `ParamDef`, `HttpBinding`)
 
 ```blood
 namespace tasks_api
 
 pub fn tasks_registry() -> vein.core.Registry {
-    let reg = vein.core.Registry.new("tasks-api", "0.1.0")
+    let reg = vein.core.Registry.new("tasks-api", "0.2.0")
+    reg.add_probes()
     reg.add_type(vein.core.TypeDef.output("Task", [
         vein.core.FieldDef.int64("id"),
         vein.core.FieldDef.str("owner"),
@@ -90,3 +91,4 @@ let trace_id = match ctx.trace {
 | `vein.log` | `Stdio, Fs, Env, Clock, Scheduler` |
 | `vein.trace` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` |
 | `vein.http` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` |
+| `vein.auth` | `Clock, Random, Env, Fs, Process, Stdio, Scheduler` (opt-in quarantined) |

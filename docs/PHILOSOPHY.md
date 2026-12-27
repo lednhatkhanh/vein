@@ -2,7 +2,7 @@
 
 > **Required reading before proposing or making any architectural, API, or behavioral change in Vein.**
 >
-> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-023`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
+> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs `ADR-001`–`ADR-024`), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
 
 ---
 
@@ -10,7 +10,7 @@
 
 1. **Agent-First, Human-Second Ergonomics (Explicit Inside, Low-Ceremony Outside)**
    - **Optimize for coding agents #1, human developers #2 (`ADR-019`):** When trade-offs arise between clever human sugar/DSLs and machine-verifiable clarity, **agent accuracy and context efficiency win every time**.
-   - **Explicit inside `pkg/vein/*`, ergonomic for app authors:** Enforce strict explicit-over-implicit discipline inside framework internals (`caps`, lane/body budgets, linear handle teardown, security boundaries), while exposing **low-ceremony, pit-of-success consumer APIs** (`ServiceRuntime`, `ServeConfig.from_runtime`, `RouteSpec.from_op`, `decode_json<T>`, `Violations`, `QueryCache.get_or_compute`, `ProxyAuth`, typed `vein.test` helpers). Eliminating 90-line repetitive wiring saves agent tokens, prevents agent wiring bugs (dropped `.env` keys, unwired `AsyncDrain`, missing handle owner checks), and makes Vein pleasant for humans too.
+   - **Explicit inside `pkg/vein/*`, ergonomic for app authors:** Enforce strict explicit-over-implicit discipline inside framework internals (`caps`, lane/body budgets, linear handle teardown, security boundaries), while exposing **low-ceremony, pit-of-success consumer APIs** (`ServiceRuntime`, `ServeConfig.from_runtime`, `Registry.add_probes`, `routes_from_registry`, `decode_json<T>`, `path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`, `serve_static`, `Violations`, `QueryCache.get_or_compute`, `ProxyAuth`, typed `vein.test` helpers). Eliminating 90-line repetitive wiring saves agent tokens, prevents agent wiring bugs (dropped env keys, unwired `AsyncDrain`, missing handle owner checks), and makes Vein pleasant for humans too.
    - **Never oversimplify via hidden magic:** Every ergonomic helper MUST remain a plain, statically typed Blood function, struct with explicit defaults, or `layer` with inspectable `needs`/`fails` in `blood map --sig 'vein.*'` — never hidden thread-locals, reflection, stringly conventions, or opaque codegen.
    - **One canonical API, zero unnecessary or speculative code (`ADR-019`):** Leave zero dead, duplicate, or "better-implemented-later" code in `v0.1.0`. Audit `blood lint --dead`'s `"only tests use it"` report regularly: if a feature requires `v0.2+` infrastructure to work in multi-replica production (e.g., stateful `QueryHandleStore` handles needing shared Redis, GraphQL/gRPC fields, `vein db` stubs), **leave it out of `v0.1.0` rather than shipping half-wired placeholders** that pollute `blood map --sig`.
 
@@ -36,7 +36,7 @@
 
 6. **Explicit Framework Internals & Machine-Checkable Contracts**
    - Declare explicit `caps` ceilings on every `package.blood` (deduplicated transitive `grants` in `workspace.blood`).
-   - Keep `Registry` (`SchemaIR`) and `RouteSpec` machine-verified against each other (`RouteSpec.from_op` / `verify_registry_routes`) and drift-checked via `vein openapi --check --json`.
+   - Keep `Registry` (`SchemaIR`) and `RouteSpec` machine-verified against each other (`routes_from_registry`, 1-to-1 by `op_name`) and drift-checked via `vein openapi --check --json`.
    - Keep `compat_post_fallback` and shared caching strictly opt-in.
 
 7. **Strong, Extendable, Testable Architecture (With Built-In Graceful Shutdown)**
@@ -71,7 +71,7 @@ Run through all 10 points **before** writing code or proposing a design change:
 - **All-ingress auth & spoofing defense:** `AuthLayer` (wrapping `Authenticator` stacks such as `ProxyAuth`, `SessionAuth`, `JwtAuth`) MUST guard all four `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), clear pre-existing `ctx.principal`, fail closed on malformed credentials, strip untrusted identity headers, and optionally verify a constant-time `NonEmptySecret` proxy header on TCP hops.
 - **Realtime safety:** WebSocket routes are inline-only (`BodyPlan.Discard`), require an explicit non-wildcard `Origin` allowlist, enforce client masking (`1002`), message size (`1009`), UTF-8 (`1007`), bounded connection permits, `defer` fd cleanup, and `1001 Going Away` drain. SSE routes enforce bounded queues and automatic `unsubscribe_all` on close.
 - **HashDoS & `QUERY` cache isolation:** Use `std.SecureMap.with_key(sip_key)` and SipHash pre-hashing; require explicit `scope_key` on `QueryCache` (`QueryHandleStore` stateful handles are deferred post-`v0.1.0` until shared multi-replica backing exists).
-- **Safe encoding, CRI logs & bounded prod telemetry:** Percent-encode outbound query strings (`std.url.push_with_query(..., .Percent)`). Cap single-line JSONL at `<= 14 KiB` (`std.json.Writer`, RFC 7493 guard, ECMA-48 CSI/C1/`U+2028` redaction, zero raw `QUERY`/WS/SSE payload logging). Use CSPRNG `Tracer.Batch` / `BatchWithProbes` in production (never `MemoryCollector` or `Tracer.seeded`).
+- **Safe encoding, CRI logs & bounded prod telemetry:** Percent-encode outbound query strings (`std.url.push_with_query(..., .Percent)`). Cap single-line JSONL at `<= 14 KiB` (`std.json.Writer`, RFC 7493 guard, ECMA-48 CSI/C1/`U+2028` redaction, zero raw `QUERY`/WS/SSE payload logging). Use CSPRNG `Tracer.Batch` with opt-in `enable_otlp` + `serve_with_otlp()` in production (never `MemoryCollector` or `Tracer.seeded`).
 
 ---
 

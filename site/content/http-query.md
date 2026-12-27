@@ -1,4 +1,4 @@
-> **Explicit middlebox defaults:** Vein emits `Cache-Control: private` by default unless you opt into `trust_body_keyed_shared_cache: true`. Legacy `POST` fallback is strictly opt-in via `compat_post_fallback: true` and emits RFC 9745 `Deprecation: @<epoch>` + `Sunset`. Stateful `QueryHandleStore` handles (`303 Location` / `Content-Location`) are deferred to `v0.2+` until shared multi-replica Redis backing exists.
+> **Explicit middlebox defaults:** Vein emits `Cache-Control: private` by default unless you opt into `trust_body_keyed_shared_cache: true` (and `scope_key == "public"`). Legacy `POST` fallback is strictly opt-in via `compat_post_fallback: true` and emits RFC 9745 `Deprecation: @<epoch>` + `Sunset` on both `200` and `304`. Stateful `QueryHandleStore` handles (`303 Location` / `Content-Location`) are deferred until shared multi-replica backing exists.
 
 ## 1. Declare a `QUERY` Operation in `schema.blood`
 
@@ -23,53 +23,33 @@ reg.add_op(vein.core.OpDef {
 })
 ```
 
-## 2. Bind Routes with `RouteSpec.from_op` & Verify Zero Drift
+## 2. Bind Routes 1-to-1 with `routes_from_registry`
 
 ```blood
-pub const SEARCH_ROUTE: vein.http.RouteSpec = vein.http.RouteSpec {
-    id: ROUTE_SEARCH_NOTES,
-    method: .Query,
-    path: "/notes/search",
-    lane: .Worker,
-    body_plan: .Worker {},
-    accepted_media_types: ["application/json"],
-    produced_media_types: ["application/json"],
-    op_name: "search_notes",
-    compat_post_fallback: true,
-    deprecation_at: .Some(1_767_225_600i64),
-    sunset: "Wed, 01 Dec 2027 00:00:00 GMT",
+pub fn notes_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+    vein.http.routes_from_registry(notes_registry(), [
+        vein.http.RouteEntry { op_name: "list_notes", id: ROUTE_LIST_NOTES },
+        vein.http.RouteEntry { op_name: "create_note", id: ROUTE_CREATE_NOTE },
+        vein.http.RouteEntry { op_name: "search_notes", id: ROUTE_SEARCH_NOTES },
+    ])?
 }
-
-pub fn notes_routes() -> Vec<vein.http.RouteSpec> {
-    let reg = notes_registry()
-    let ids: [u32] = [ROUTE_HEALTH, ROUTE_READY, ROUTE_LIST_NOTES, ROUTE_CREATE_NOTE, ROUTE_SEARCH_NOTES]
-    let out: Vec<vein.http.RouteSpec> = []
-    for i in 0..reg.ops.len() {
-        match try vein.http.RouteSpec.from_op(ids[i], reg.ops[i]) {
-            .Ok(r) => out.push(r),
-            .Err(_) => (),
-        }
-    }
-    out
-}
-
-// In tests or startup:
-vein.http.verify_registry_routes(reg, routes.view_of())?
 ```
 
-## 3. Handle `QUERY` with SipHash `QueryCache.get_or_compute`
+`routes_from_registry` enforces 1-to-1 parity by `op_name`, rejects duplicate `RouteEntry.id`, and validates declared `path_params` against the route template.
 
-Real handler from `examples/notes-api/app.blood` — canonicalizes JSON (rejecting duplicate keys, depth overflow, and trailing bytes), isolates tenants by `scope_key` (`principal_sub`), and handles `If-None-Match` `304`, `Vary: Accept`, and RFC 9745 `Deprecation`/`Sunset` automatically:
+## 3. Handle `QUERY` with Pod-Local `QueryCache.get_or_compute`
+
+Construct `QueryCache.new(sip_key, svc.query_cache_config())` **after** `ServiceRuntime.init`. It validates `Content-Type`/`Accept` before `compute`, keys by `(route_id, epoch, SipHash(framed inputs))`, preserves binary `http.Body.Bytes`, bypasses `sensitive`, non-`200`, and oversized `200` responses, computes cross-pod deterministic weak `ETag` (`std.hash.Xxh64`), serves `304` with matching `Cache-Control`, merged `Vary: Accept`, and `Deprecation`/`Sunset`, and exposes pod-local `invalidate_route(route_id)`:
 
 ```blood
-let (eff_id, is_post_fallback) = match vein.http.classify_route_id(route_id) {
-    .Primary(id) => (id, false),
-    .PostFallback(id) => (id, true),
+let eff_id = match vein.http.classify_route_id(route_id) {
+    .Primary(id) => id,
+    .PostFallback(id) => id,
 }
 
 match eff_id {
     ROUTE_SEARCH_NOTES => {
-        query_cache.get_or_compute(SEARCH_ROUTE, principal_sub, req, is_post_fallback) { _acc, raw_body =>
+        query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req) { _acc, raw_body =>
             match try parse_search_query(raw_body) {
                 .Err(e) => .Err(e),
                 .Ok(q) => {
@@ -87,19 +67,25 @@ match eff_id {
 }
 ```
 
+On local mutations, bump the pod-local epoch so subsequent queries recompute:
+
+```blood
+query_cache.invalidate_route(ROUTE_SEARCH_NOTES)?
+```
+
 ## Header & Status Matrix
 
 ```mermaid
 sequenceDiagram
     participant Client
     participant Vein as vein.http (CompiledRoutes)
-    participant Cache as QueryCache (scope_key)
+    participant Cache as QueryCache (scope_key, epoch)
     Client->>Vein: OPTIONS /notes/search
     Vein-->>Client: 204 Allow + Accept-Query: application/json
     Client->>Vein: QUERY /notes/search {"q":"architecture"}
-    Vein->>Cache: lookup(scope_key, canonical_json)
+    Vein->>Cache: lookup(route_id, epoch, SipHash)
     Cache-->>Vein: miss -> execute handler
-    Vein-->>Client: 200 Cache-Control: private + ETag
+    Vein-->>Client: 200 Cache-Control: private + weak Xxh64 ETag
     Client->>Vein: QUERY /notes/search (If-None-Match)
     Vein-->>Client: 304 Not Modified
     Client->>Vein: POST /notes/search (compat_post_fallback)
@@ -112,8 +98,8 @@ sequenceDiagram
 | `415` | Unsupported request media type | `Accept-Query: application/json` (RFC 9651) |
 | `406` | Unsatisfiable `Accept` negotiation | `Content-Type: application/problem+json` |
 | `422` | Duplicate JSON keys, depth overflow, trailing bytes, or `Violations` | `Content-Type: application/problem+json` |
-| `304` | Weak or list `If-None-Match` ETag match | `ETag`, `Vary: Accept`, `Cache-Control: private` |
-| `200` | Successful query (`scope_key`-isolated `QueryCache`) | `Cache-Control: private`, `Vary: Accept`, `ETag`, `X-Request-Id` |
+| `304` | Weak or list `If-None-Match` ETag match (cross-pod `Xxh64`) | `ETag`, merged `Vary: Accept`, `Cache-Control`, `Deprecation`/`Sunset` |
+| `200` | Successful query (`scope_key`-isolated `QueryCache`, binary-safe) | `Cache-Control: private`, merged `Vary: Accept`, `ETag`, `X-Request-Id` |
 | `200` (`POST`) | Opt-in `compat_post_fallback` via `classify_route_id` | `Deprecation: @<epoch>` (RFC 9745), `Sunset` (RFC 8594) |
 
 ## Try It Locally (`examples/notes-api`)
@@ -137,35 +123,13 @@ curl -i -X QUERY http://127.0.0.1:8080/notes/search \
 # 4. Revalidate with If-None-Match -> 304 Not Modified
 curl -i -X QUERY http://127.0.0.1:8080/notes/search \
   -H 'Content-Type: application/json' \
-  -H 'If-None-Match: "<etag-from-step-3>"' \
+  -H 'If-None-Match: W/"<etag-from-step-3>"' \
   -d '{"q":"architecture"}'
 
 # 5. Opt-in legacy POST fallback -> Deprecation: @1767225600 + Sunset
 curl -i -X POST http://127.0.0.1:8080/notes/search \
   -H 'Content-Type: application/json' \
   -d '{"q":"architecture"}'
-```
-
-## Wire Example
-
-```http
-QUERY /notes/search HTTP/1.1
-Content-Type: application/json
-X-Tenant: acme_prod
-Accept: application/json
-traceparent: 00-4bf92f3577b34da6-00f067aa0ba902b7-01
-
-{"q":"architecture"}
-```
-
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json
-Cache-Control: private
-Vary: Accept
-ETag: "w/8c4e12"
-X-Request-Id: req_01j8f9c2
-traceparent: 00-4bf92f3577b34da6-b7ad6b7169203331-01
 ```
 
 ## SSE over `QUERY`

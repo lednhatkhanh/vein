@@ -22,7 +22,7 @@ All three servers implement the exact same three endpoints:
 2. **`POST /items/{id}`** — parses `id: u64`, requires `Content-Type: application/json`, decodes `{"name": str, "count": i64}`, validates `name` non-empty & `<= 128` bytes and `count >= 0` (`422` otherwise), returns `200 application/json`.
 3. **`QUERY /search`** (measured as **`query-hit`** and **`query-miss`**) — requires `Content-Type: application/json`, canonicalizes JSON body `{"q": str}` (alternating key order & whitespace for `query-hit`), keys cache by `X-Tenant` `scope_key` + canonicalized body, sets `Cache-Control: private` & `ETag`, returns `200 application/json`.
 
-**No Vein safety shortcuts:** `benchmarks/vein/` keeps full `ServiceRuntime`, `CompiledRoutes`, `vein.log.Redactor`, `Tracer.BatchWithProbes`, `decode_json<T>`, `path_u64`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, and keyed SipHash `QueryCache.get_or_compute` enabled (`VEIN_LOG=error`).
+**No Vein safety shortcuts:** `benchmarks/vein/` keeps full `ServiceRuntime`, `CompiledRoutes`, `vein.log.Redactor`, `Tracer.Batch`, `decode_json<T>`, `path_param<u64>`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, and keyed SipHash `QueryCache.get_or_compute` enabled (`VEIN_LOG=error`).
 
 ## Results
 

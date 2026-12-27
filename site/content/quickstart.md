@@ -1,4 +1,4 @@
-Build a complete Vein `v0.1.0` HTTP + RFC 10008 `QUERY` service on **Blood `v0.0.23`** in four small files.
+Build a complete Vein `v0.2.0` HTTP + RFC 10008 `QUERY` service on **Blood `v0.0.23`** in four small files.
 
 ## 1. Scaffold with `vein-cli`
 
@@ -20,11 +20,11 @@ Package {
     test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.1.0", path: "pkg/vein/core" } }
-        Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.1.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+        Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/core" } }
+        Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     ]
     test_deps: [
-        Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.1.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+        Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     ]
 }
 ```
@@ -35,10 +35,8 @@ Package {
 namespace my_api
 
 pub fn api_registry() -> vein.core.Registry {
-    let reg = vein.core.Registry.new("my-api", "0.1.0")
-    reg.add_type(vein.core.TypeDef.output("HealthOutput", [
-        vein.core.FieldDef.str("status"),
-    ]))
+    let reg = vein.core.Registry.new("my-api", "0.2.0")
+    reg.add_probes()
     reg.add_type(vein.core.TypeDef.input("CreateNoteInput", [
         vein.core.FieldDef.str("title"),
     ]))
@@ -46,14 +44,6 @@ pub fn api_registry() -> vein.core.Registry {
         vein.core.FieldDef.int64("id"),
         vein.core.FieldDef.str("title"),
     ]))
-    reg.add_op(vein.core.OpDef {
-        name: "health",
-        kind: .Query,
-        doc: "Liveness probe",
-        output_type: "HealthOutput",
-        idempotent: true,
-        http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
-    })
     reg.add_op(vein.core.OpDef {
         name: "create_note",
         kind: .Mutation,
@@ -71,7 +61,6 @@ pub fn api_registry() -> vein.core.Registry {
 ```blood
 namespace my_api
 
-pub const ROUTE_HEALTH: u32 = vein.http.PROBE_HEALTH_ID
 pub const ROUTE_CREATE_NOTE: u32 = 10u32
 
 @derive(Eq, Show, std.Json)
@@ -80,21 +69,14 @@ pub struct CreateNoteInput { pub title: str }
 @derive(Eq, Show, std.Json)
 pub struct Note { pub id: i64, pub title: str }
 
-pub fn api_routes() -> Vec<vein.http.RouteSpec> {
-    let reg = api_registry()
-    let ids: [u32] = [ROUTE_HEALTH, ROUTE_CREATE_NOTE]
-    let out: Vec<vein.http.RouteSpec> = []
-    for i in 0..reg.ops.len() {
-        match try vein.http.RouteSpec.from_op(ids[i], reg.ops[i]) {
-            .Ok(r) => out.push(r),
-            .Err(_) => (),
-        }
-    }
-    out
+pub fn api_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+    vein.http.routes_from_registry(api_registry(), [
+        vein.http.RouteEntry { op_name: "create_note", id: ROUTE_CREATE_NOTE },
+    ])?
 }
 
 pub layer ApiDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {
-    fn routes() -> Vec<vein.http.RouteSpec> { api_routes() }
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } { api_routes()? }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
         match vein.http.dispatch_probe(route_id) {
             .Some(res) => return res,
@@ -118,11 +100,13 @@ pub layer ApiDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle 
 
 ## 5. Wire `ServiceRuntime` (`main.blood`)
 
+Notice no `http.Client.Host` is required unless you opt into `enable_otlp: true` + `svc.serve_with_otlp()`:
+
 ```blood
 namespace my_api
 
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
             name: "my-api",
             registry: .Some(api_registry()),

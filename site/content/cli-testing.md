@@ -2,7 +2,7 @@ Test HTTP, `QUERY`, auth, validation, SQL, SSE, and WebSockets deterministically
 
 ## 1. Socket-Free Dual-Lane Tests (`Harness` + `with_app`)
 
-From `examples/tasks-api/tasks_tests.blood`:
+From `examples/tasks-api/tasks_tests.blood` (`TestExchange(config, compiled)` compiles routes once per `with_app`):
 
 ```blood
 let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
@@ -28,7 +28,7 @@ provide {
                 .header("X-Auth-Subject", "alice")
                 .header("X-Auth-Scopes", "tasks:read tasks:write")
                 .header("Content-Type", "application/json")
-                .body_json("{\"title\":\"Ship Vein v0.1.0\"}")
+                .body_json("{\"title\":\"Ship Vein v0.2.0\"}")
         )
         let created = vein.test.expect_json<Task>(created_res, 201u16)?
         assert created.owner == "alice"
@@ -88,5 +88,5 @@ vein --version
 | `vein new <name>` | `--dir`, `--preset`, `--dry-run`, `--diff`, `--force`, `--json` | `0` ok / `3` refused |
 | `vein map` | `--registry-json`, `--filter`, `--json` | `0` ok / `1` io error |
 | `vein openapi` | `--registry-json`, `--out`, `--check`, `--dry-run`, `--json` | `0` ok / `2` drift |
-| `vein doctor` | `--root`, `--strict`, `--json` | `0` ok / `2` strict fail |
+| `vein doctor` | `--root`, `--strict`, `--json` | `0` ok / `2` strict fail (incl. `ADR-002` SQL/Redis dep ban) |
 | `vein guide [topic]` | `core`, `config`, `auth`, `db`, `http-query`, `realtime`, `testing`, `traps` | `0` ok |

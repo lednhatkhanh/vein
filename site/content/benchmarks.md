@@ -30,7 +30,7 @@ Reproducible **2×3** HTTP / RFC 10008 `QUERY` benchmarks comparing **Vein (`blo
 
 ## Fairness & Caveats
 
-- **Zero Vein safety shortcuts:** keeps `ServiceRuntime`, `CompiledRoutes`, `vein.log.Redactor`, `Tracer.BatchWithProbes`, `decode_json<T>`, `path_u64`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, and keyed SipHash `QueryCache.get_or_compute` enabled.
+- **Zero Vein safety shortcuts:** keeps `ServiceRuntime`, `CompiledRoutes`, `vein.log.Redactor`, `Tracer.Batch`, `decode_json<T>`, `path_param<u64>`, `Violations`, duplicate-key/depth/trailing-byte `canonicalize_json`, and keyed SipHash `QueryCache.get_or_compute` enabled.
 - **Baseline differences:** Go `net/http` and Rust Axum omit structured logging/redaction/tracing and duplicate-key JSON rejection; Go uses `fnv64a` + `map[string]` vs Vein's keyed `std.SipHash` + `cache.Loading`.
 - **Single loopback run:** results come from a single clean `./benchmarks/run.sh` invocation over `127.0.0.1` HTTP/1.1 keep-alive without TLS.
 

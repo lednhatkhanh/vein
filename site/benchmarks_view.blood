@@ -293,8 +293,8 @@ pub fn render_benchmarks_page(search_index_json: str) -> html.Html {
                         <div class="audit-card-head"><span>KEPT ON IN VEIN</span><span class="badge badge-crimson">100% ACTIVE</span></div>
                         <ul>
                             <li><code>ServiceRuntime</code> &amp; <code>CompiledRoutes</code> — full route compilation, lane enforcement, and lifecycle wiring.</li>
-                            <li><code>vein.log.Redactor</code> &amp; <code>Tracer.BatchWithProbes</code> — ECMA-48 sanitization and W3C trace context propagation.</li>
-                            <li><code>decode_json&lt;T&gt;</code>, <code>path_u64</code>, &amp; <code>Violations</code> — strict typed extraction and RFC 9457 validation.</li>
+                            <li><code>vein.log.Redactor</code> &amp; <code>Tracer.Batch</code> — ECMA-48 sanitization and W3C trace context propagation.</li>
+                            <li><code>decode_json&lt;T&gt;</code>, <code>path_param&lt;u64&gt;</code>, &amp; <code>Violations</code> — strict typed extraction and RFC 9457 validation.</li>
                             <li><code>canonicalize_json</code> &amp; keyed SipHash <code>QueryCache.get_or_compute</code> — duplicate-key, depth, and trailing-byte rejection.</li>
                         </ul>
                     </div>

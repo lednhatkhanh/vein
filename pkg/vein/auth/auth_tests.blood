@@ -1,75 +1,36 @@
 namespace vein.auth
 
-priv struct MemSessionState {
-    sessions: Vec<StoredSession> = []
-    fail_reads: bool = false
-    fail_touch: bool = false
-    read_count: u64 = 0u64
-    touch_count: u64 = 0u64
+priv struct MemResolverState {
+    mode: u8 = 0u8
+    principal: Option<vein.core.Principal> = .None
+    expected_hash: str = ""
+    resolve_count: u64 = 0u64
 }
 
-priv layer SessionStore.Memory(state: std.sync.Shared<std.sync.Mutex<MemSessionState>>): SessionStore {
-    fn get_by_token_hash(token_hash_hex: str) -> Option<StoredSession> fails { SessionStoreError } {
-        std.sync.Shared.with_mutex(state) { mut st =>
-            st.read_count += 1u64
-            if st.fail_reads {
-                fail SessionStoreError.Unavailable("db down")
-            }
-            for i in 0..st.sessions.len() {
-                if st.sessions[i].token_hash_hex == token_hash_hex {
-                    return .Some(st.sessions[i].clone())
-                }
-            }
-            .None
-        }
-    }
-    fn put(session: StoredSession) fails { SessionStoreError } {
-        std.sync.Shared.with_mutex(state) { mut st =>
-            st.sessions.push(session.clone())
-        }
-    }
-    fn rotate(old_session_ref: str, new_session: StoredSession) fails { SessionStoreError } {
-        std.sync.Shared.with_mutex(state) { mut st =>
-            let found: Option<u64> = for i in 0..st.sessions.len() {
-                if st.sessions[i].session_ref == old_session_ref {
-                    break .Some(i)
-                }
+priv layer SessionResolver.Memory(state: std.sync.Shared<std.sync.Mutex<MemResolverState>>): SessionResolver {
+    fn resolve(token_hash_hex: str) -> Option<vein.core.Principal> fails { vein.core.Error } {
+        let mode_and_p: (u8, Option<vein.core.Principal>) = std.sync.Shared.with_mutex(state) { mut st =>
+            st.resolve_count += 1u64
+            if st.mode == 1u8 {
+                (1u8, .None)
+            } else if st.mode == 2u8 {
+                (2u8, .None)
+            } else if st.mode == 3u8 {
+                (3u8, .None)
+            } else if st.mode == 4u8 {
+                (4u8, .None)
+            } else if st.expected_hash == token_hash_hex {
+                (0u8, st.principal.clone())
             } else {
-                .None
-            }
-            match found {
-                .Some(idx) => {
-                    let _ = try st.sessions.remove(idx)
-                    st.sessions.push(new_session.clone())
-                },
-                .None => fail SessionStoreError.NotFound,
+                (0u8, .None)
             }
         }
-    }
-    fn touch(session_ref: str, last_seen_unix: i64) fails { SessionStoreError } {
-        std.sync.Shared.with_mutex(state) { mut st =>
-            st.touch_count += 1u64
-            if st.fail_touch {
-                fail SessionStoreError.Unavailable("sqlite busy")
-            }
-            for i in 0..st.sessions.len() {
-                if st.sessions[i].session_ref == session_ref {
-                    st.sessions[i].last_seen_unix = last_seen_unix
-                    return
-                }
-            }
-            fail SessionStoreError.NotFound
-        }
-    }
-    fn delete_by_id(session_ref: str) fails { SessionStoreError } {
-        std.sync.Shared.with_mutex(state) { mut st =>
-            for i in 0..st.sessions.len() {
-                if st.sessions[i].session_ref == session_ref {
-                    let _ = try st.sessions.remove(i)
-                    return
-                }
-            }
-            fail SessionStoreError.NotFound
+        match mode_and_p {
+            (1u8, _) => fail vein.core.unavailable("db down"),
+            (2u8, _) => fail vein.core.timeout("db timeout"),
+            (3u8, _) => fail vein.core.unauthenticated("revoked"),
+            (4u8, _) => fail vein.core.conflict("unexpected", "weird error"),
+            (_, p_opt) => p_opt,
         }
     }
 }
@@ -100,37 +61,65 @@ priv fn auth_make_req(req_t: http.TestReq) -> http.Request fails { http.TestReqE
     auth_make_req_bytes(raw.view_of())?
 }
 
-priv fn extract_cookie_value_from_set_cookie(set_cookie: str) -> str {
-    let eq = match try set_cookie.find("=") { .Ok(i) => i, .Err(_) => return "" }
-    let rest = set_cookie[(eq + 1u64)..set_cookie.len()]
-    match try rest.find(";") {
-        .Ok(semi) => rest[0u64..semi].clone(),
-        .Err(_) => rest.clone(),
-    }
-}
-
 priv fn make_test_secret(val: str) -> vein.config.NonEmptySecret fails { config.Error } {
     config.Value.from_config<vein.config.NonEmptySecret>(val, "jwt_secret", .Default { key: "jwt_secret" })?
 }
 
-test "JwtAuth verifies HS256/EdDSA, kid rotation, expected_typ, clock skew, alg:none, and fails closed over cookie" {
+priv fn test_trace_id_hex() -> str {
+    "0102030405060708090a0b0c0d0e0f10"
+}
+
+test "JwtAuth verifies HS256/Ed25519, kid rotation, audiences, duplicate Authorization, Basic, and fails closed" {
     let s1 = make_test_secret("11111111111111111111111111111111")?
     let s2 = make_test_secret("22222222222222222222222222222222")?
-    let k1 = JwtKey { kid: "k1", alg: .HS256, secret: s1 }
-    let k2 = JwtKey { kid: "k2", alg: .HS256, secret: s2 }
+    let k1 = JwtVerifyKey.Hs256 { kid: "k1", secret: s1 }
+    let k2_sign = JwtSigningKey.Hs256 { kid: "k2", secret: s2.clone() }
+    let k2_ver = JwtVerifyKey.Hs256 { kid: "k2", secret: s2 }
 
     let ring = log.Ring.Buffer.new(8u64)
     defer ring.close()
     provide { std.sys.Clock.Test, std.Log.Null, log.Ring(ring) } {
         std.sys.Clock.Test.reset()
         std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+
+        // Reject empty accepted_audiences or whitespace entry.
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: [],
+            verify_keys: [k1.clone()],
+        }, .Test)).is_err()
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["vein-api", "   "],
+            verify_keys: [k1.clone()],
+        }, .Test)).is_err()
+
+        // Verify-only config allows default_audience == "".
+        let verify_only = JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["vein-api"],
+            default_audience: "",
+            verify_keys: [k1.clone()],
+        }, .Test)?
+        assert verify_only.default_audience.is_empty()
+
+        // Signing config rejects default_audience missing from accepted_audiences.
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-auth",
+            accepted_audiences: ["vein-api"],
+            default_audience: "other-api",
+            signing_key: .Some(k2_sign.clone()),
+            verify_keys: [k2_ver.clone()],
+        }, .Test)).is_err()
+
         let cfg = JwtConfig.init(JwtConfig {
             issuer: "vein-auth",
-            audience: "vein-api",
+            accepted_audiences: ["vein-api", "vein-admin"],
+            default_audience: "vein-api",
             clock_skew_secs: 30u64,
             expected_typ: .Some("at+jwt"),
-            signing_key: .Some(k2.clone()),
-            verify_keys: [k1, k2],
+            signing_key: .Some(k2_sign.clone()),
+            verify_keys: [k1.clone(), k2_ver],
         }, .Production)?
 
         // Production init must emit pre_audit_vein_auth Warn log.
@@ -138,22 +127,72 @@ test "JwtAuth verifies HS256/EdDSA, kid rotation, expected_typ, clock skew, alg:
         assert init_logs.len() == 1u64
         assert init_logs[0].level == .Warn
 
+        // Single default audience round-trip.
         let token = sign_jwt(cfg, JwtClaims {
             sub: "alice",
             scopes: ["tasks:read", "tasks:write"],
             tenant_id: .Some("acme"),
             exp: 1_700_000_600i64,
         })?
-        assert token.len() > 20u64
-
-        // Pure inline verify_jwt (WS ticket pattern).
         let verified = verify_jwt(cfg, token)?
         assert verified.sub == "alice"
+        assert verified.aud == ["vein-api"]
         assert verified.tenant_id == .Some("acme")
         assert verified.scopes.contains("tasks:read")
 
+        // Multi-audience array round-trip.
+        let multi_tok = sign_jwt(cfg, JwtClaims {
+            sub: "bob",
+            aud: ["other-svc", "vein-admin"],
+            exp: 1_700_000_600i64,
+        })?
+        let verified_multi = verify_jwt(cfg, multi_tok)?
+        assert verified_multi.aud == ["other-svc", "vein-admin"]
+
+        // Empty aud: [] fails closed post-verify.
+        let hdr = jwt.Header { alg: .HS256, typ: .Some("at+jwt"), kid: .Some("k2") }
+        let sk_raw = jwt.SigningKey.hs256(std.bytes.of_str("22222222222222222222222222222222").view_of())?
+        let empty_aud_tok = jwt.sign_raw_payload(hdr, std.bytes.of_str("{\"iss\":\"vein-auth\",\"aud\":[],\"sub\":\"mallory\",\"exp\":1700000600}").view_of(), sk_raw)?
+        sk_raw.wipe()
+        assert (try verify_jwt(cfg, empty_aud_tok)).is_err()
+
+        // Ed25519Seed derives verifying key; Ed25519Public accepts 32-byte base64url only (rejects 64-hex & wrong len).
+        let seed_bytes = [7u8; 32]
+        let seed_b64 = std.enc.base64_str(seed_bytes, .UrlNoPad)
+        let pub_bytes = std.crypto.ed25519_public(seed_bytes)
+        let pub_b64 = std.enc.base64_str(pub_bytes, .UrlNoPad)
+        let seed_hex = std.enc.hex_32(seed_bytes)
+        let ed_seed_sec = make_test_secret(seed_b64)?
+        let ed_hex_sec = make_test_secret(seed_hex)?
+        let ed_cfg_derived = JwtConfig.init(JwtConfig {
+            issuer: "vein-ed",
+            accepted_audiences: ["api"],
+            default_audience: "api",
+            signing_key: .Some(.Ed25519Seed { kid: "ed1", seed_b64url: ed_seed_sec.clone() }),
+            verify_keys: [.Ed25519Seed { kid: "ed1", seed_b64url: ed_seed_sec }],
+        }, .Test)?
+        let ed_tok = sign_jwt(ed_cfg_derived, JwtClaims { sub: "carol", exp: 1_700_000_600i64 })?
+        let ed_cfg_pub = JwtConfig.init(JwtConfig {
+            issuer: "vein-ed",
+            accepted_audiences: ["api"],
+            verify_keys: [.Ed25519Public { kid: "ed1", public_key_b64url: pub_b64 }],
+        }, .Test)?
+        assert verify_jwt(ed_cfg_pub, ed_tok)?.sub == "carol"
+
+        // Deleted 64-hex decoding and wrong length must fail.
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-ed",
+            accepted_audiences: ["api"],
+            verify_keys: [.Ed25519Seed { kid: "ed1", seed_b64url: ed_hex_sec }],
+        }, .Test)).is_err()
+        assert (try JwtConfig.init(JwtConfig {
+            issuer: "vein-ed",
+            accepted_audiences: ["api"],
+            verify_keys: [.Ed25519Public { kid: "ed1", public_key_b64url: "AAAA" }],
+        }, .Test)).is_err()
+
         // Token exceeding max_token_bytes is rejected before parsing.
-        let small_cfg = JwtConfig { issuer: "vein-auth", audience: "vein-api", max_token_bytes: 256u64, verify_keys: cfg.verify_keys.clone() }
+        let small_cfg = JwtConfig { issuer: "vein-auth", accepted_audiences: ["vein-api"], max_token_bytes: 256u64, verify_keys: cfg.verify_keys.clone() }
         let huge_tok: std.bytes.Bytes = std.bytes.Bytes.new()
         for _ in 0..300 { huge_tok.push_byte('a') }
         assert (try verify_jwt(small_cfg, huge_tok.to_str()?)).is_err()
@@ -166,18 +205,38 @@ test "JwtAuth verifies HS256/EdDSA, kid rotation, expected_typ, clock skew, alg:
         std.sys.Clock.Test.advance(std.time.millis(700_000i64))
         assert (try verify_jwt(cfg, token)).is_err()
 
-        // Reset clock inside validity window and test JwtAuth chaining (malformed Bearer fails closed).
+        // Reset clock inside validity window and test JwtAuth chaining.
         std.sys.Clock.Test.reset()
         std.sys.Clock.Test.advance(std.time.millis(1_700_000_100_000i64))
-        let store_st = std.sync.Shared.new_mutex<MemSessionState>(MemSessionState {})
-        defer std.sync.Shared.release_mutex(move store_st)
+        let res_st = std.sync.Shared.new_mutex<MemResolverState>(MemResolverState {})
+        defer std.sync.Shared.release_mutex(move res_st)
         let scfg = SessionConfig.init(SessionConfig {
             cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Development },
-            csrf: vein.http.CsrfPolicy { profile: .Development },
         }, .Development)?
 
-        provide { SessionStore.Memory(store_st), vein.http.Authenticator.None, SessionAuth(scfg), JwtAuth(cfg) } {
+        provide { SessionResolver.Memory(res_st), vein.http.Authenticator.None, SessionAuth(scfg), JwtAuth(cfg) } {
             let hint_both = vein.http.AuthHint { allowed_schemes: ["bearer", "cookie"], is_inline: false }
+
+            // Duplicate Authorization header rejected 401.
+            let r_dup = auth_make_req(http.TestReq.get("/me").header("Authorization", "Bearer $token").header("Authorization", "Bearer $token"))?
+            match vein.http.Authenticator.authenticate(r_dup, hint_both) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 401u16
+                    assert reason == .InvalidCredentials
+                },
+                _ => assert false,
+            }
+
+            // Basic scheme rejected 401 (fails closed).
+            let r_basic = auth_make_req(http.TestReq.get("/me").header("Authorization", "Basic dXNlcjpwYXNz"))?
+            match vein.http.Authenticator.authenticate(r_basic, hint_both) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 401u16
+                    assert reason == .InvalidCredentials
+                },
+                _ => assert false,
+            }
+
             let r_bad = auth_make_req(http.TestReq.get("/me").header("Authorization", "Bearer bad.tok.en"))?
             match vein.http.Authenticator.authenticate(r_bad, hint_both) {
                 .Rejected { reason, scheme_name, .. } => {
@@ -186,6 +245,7 @@ test "JwtAuth verifies HS256/EdDSA, kid rotation, expected_typ, clock skew, alg:
                 },
                 _ => assert false,
             }
+
             let r_ok = auth_make_req(http.TestReq.get("/me").header("Authorization", "Bearer $token"))?
             match vein.http.Authenticator.authenticate(r_ok, hint_both) {
                 .Authenticated(p) => {
@@ -199,133 +259,144 @@ test "JwtAuth verifies HS256/EdDSA, kid rotation, expected_typ, clock skew, alg:
     }
 }
 
-test "CookiePolicy, Go 1.25 CSRF matrix, and SessionAuth lifecycle/inline/503/touch invariants" {
-    // CookiePolicy validation & Production __Host- isolation.
-    let bad_prefix = vein.http.CookiePolicy { base_name: "__Host-sid", profile: .Production }
-    assert (try bad_prefix.validate()).is_err()
-    let bad_path = vein.http.CookiePolicy { base_name: "sid", profile: .Production, path: "/api" }
-    assert (try bad_path.validate()).is_err()
-    let bad_chars = vein.http.CookiePolicy { base_name: "bad;name", profile: .Development }
-    assert (try bad_chars.validate()).is_err()
-    let prod_cookie = vein.http.CookiePolicy { base_name: "sid", profile: .Production }
-    assert prod_cookie.effective_name() == "__Host-sid"
-    let r_unpref = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=unprefixed"))?
-    assert prod_cookie.extract_cookie(r_unpref).is_none()
+test "SessionToken linear mint/release/into_raw and SessionResolver error mapping (200/401/503/500)" {
+    let res_st = std.sync.Shared.new_mutex<MemResolverState>(MemResolverState {})
+    defer std.sync.Shared.release_mutex(move res_st)
 
-    // SameSite=None enforces Secure even in Development.
-    let none_cookie = vein.http.CookiePolicy { base_name: "sid", profile: .Development, same_site: .None }
-    assert none_cookie.format_set_cookie("abc")?.contains("Secure")
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, SessionResolver.Memory(res_st) } {
+        // release() wipes without exposing token.
+        let tok_discard = mint_session_token()?
+        assert tok_discard.token_hash_hex.len() == 64u64
+        assert tok_discard.session_ref.len() == 16u64
+        assert tok_discard.session_ref != tok_discard.token_hash_hex[0u64..16u64]
+        tok_discard.release()
 
-    // Go 1.25 CSRF matrix.
-    let csrf = vein.http.CsrfPolicy.from_cors_origins(["https://app.example.com", "*"], .Production)
-    assert csrf.trusted_origins.len() == 1u64
-    let r_cross = auth_make_req(http.TestReq.post("/logout").header("Sec-Fetch-Site", "cross-site"))?
-    assert vein.http.check_cookie_csrf(r_cross, csrf, .Auto) == .Some(.CsrfRejected)
-    let r_null = auth_make_req(http.TestReq.post("/logout").header("Origin", "null"))?
-    assert vein.http.check_cookie_csrf(r_null, csrf, .Auto) == .Some(.CsrfRejected)
-    let r_unk_sfs = auth_make_req(http.TestReq.post("/logout").header("Sec-Fetch-Site", "weird"))?
-    assert vein.http.check_cookie_csrf(r_unk_sfs, csrf, .Auto) == .Some(.CsrfRejected)
-    let r_dup = auth_make_req(http.TestReq.post("/logout").header("Origin", "https://app.example.com").header("Origin", "https://evil.example"))?
-    assert vein.http.check_cookie_csrf(r_dup, csrf, .Auto) == .Some(.CsrfRejected)
-    // Behind external TLS: Origin https://api.example matches Host api.example (scheme ignored).
-    let r_same_host = auth_make_req(http.TestReq.post("/logout").header("Origin", "https://api.example").header("Host", "api.example"))?
-    assert vein.http.check_cookie_csrf(r_same_host, csrf, .Auto).is_none()
-    // Absent both headers allows non-browser curl/CLI.
-    let r_cli = auth_make_req(http.TestReq.post("/logout"))?
-    assert vein.http.check_cookie_csrf(r_cli, csrf, .Auto).is_none()
-    // Safe method QUERY passes even cross-site.
-    let r_q = auth_make_req(http.TestReq.new(.Query, "/search").header("Sec-Fetch-Site", "cross-site"))?
-    assert vein.http.check_cookie_csrf(r_q, csrf, .Auto).is_none()
+        // into_raw() returns raw token matching hash_session_token.
+        let tok = mint_session_token()?
+        let expected_hash = tok.token_hash_hex.clone()
+        let expected_ref = tok.session_ref.clone()
+        let raw_tok = tok.into_raw()
+        assert hash_session_token(raw_tok) == expected_hash
 
-    // SessionAuth end-to-end invariants.
-    let store_st = std.sync.Shared.new_mutex<MemSessionState>(MemSessionState {})
-    defer std.sync.Shared.release_mutex(move store_st)
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, SessionStore.Memory(store_st) } {
-        std.sys.Clock.Test.reset()
-        std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+        std.sync.Shared.with_mutex(res_st) { mut st =>
+            st.expected_hash = expected_hash
+            st.principal = .Some(vein.core.Principal {
+                subject: "alice",
+                scopes: ["tasks:read"],
+                scheme: "ignored-by-layer",
+                tenant_id: .Some("org1"),
+                session_ref: .Some(expected_ref.clone()),
+            })
+        }
+
         let scfg = SessionConfig.init(SessionConfig {
+            scheme_name: "session_cookie",
             cookie: vein.http.CookiePolicy { base_name: "sid", profile: .Development },
-            csrf,
-            idle_ttl_secs: 600u64,
-            absolute_ttl_secs: 3_600u64,
-            touch_interval_secs: 120u64,
         }, .Development)?
-        let created = create_session(scfg, "alice", ["tasks:read"], .Some("org1"))?
-        let raw_tok = extract_cookie_value_from_set_cookie(created.set_cookie)
-        assert !raw_tok.is_empty()
-        // At-rest hash must NOT equal raw token.
-        let stored_hash = std.sync.Shared.with_mutex(store_st) { st => st.sessions[0].token_hash_hex.clone() }
-        assert stored_hash != raw_tok
-        assert stored_hash.len() == 64u64
 
         provide { vein.http.Authenticator.None, SessionAuth(scfg) } {
-            // Inline lane fails 500 misconfiguration before touching DB.
-            let hint_inline = vein.http.AuthHint { allowed_schemes: ["cookie"], is_inline: true }
+            // Inline lane fails 500 misconfiguration before touching resolver.
+            let hint_inline = vein.http.AuthHint { allowed_schemes: ["session_cookie"], is_inline: true }
             let r_in = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
             match vein.http.Authenticator.authenticate(r_in, hint_inline) {
                 .Rejected { error, .. } => assert vein.http.error_status(error) == 500u16,
                 _ => assert false,
             }
 
-            // Cross-site POST fails 403 BEFORE touching SessionStore (read_count stays 0).
-            let hint_w = vein.http.AuthHint { allowed_schemes: ["cookie"], is_inline: false }
-            let r_csrf = auth_make_req(http.TestReq.post("/logout").header("Cookie", "sid=$raw_tok").header("Sec-Fetch-Site", "cross-site"))?
-            match vein.http.Authenticator.authenticate(r_csrf, hint_w) {
-                .Rejected { error, reason, .. } => {
-                    assert vein.http.error_status(error) == 403u16
-                    assert reason == .CsrfRejected
-                },
-                _ => assert false,
-            }
-            assert std.sync.Shared.with_mutex(store_st) { st => st.read_count } == 0u64
-
-            // Valid read authenticates and sets non-secret session_ref.
+            let hint_w = vein.http.AuthHint { allowed_schemes: ["session_cookie"], is_inline: false }
             let r_ok = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
             match vein.http.Authenticator.authenticate(r_ok, hint_w) {
                 .Authenticated(p) => {
                     assert p.subject == "alice"
-                    assert p.session_ref == .Some(created.session_ref.clone())
+                    assert p.scheme == "session_cookie"
+                    assert p.session_ref == .Some(expected_ref)
                 },
                 _ => assert false,
             }
 
-            // Touch failure is best-effort (still authenticates, never 503).
-            std.sync.Shared.with_mutex(store_st) { mut st => st.fail_touch = true }
-            std.sys.Clock.Test.advance(std.time.millis(200_000i64))
-            let r_touch = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
-            match vein.http.Authenticator.authenticate(r_touch, hint_w) {
-                .Authenticated(_) => (),
+            // Unknown token -> 401.
+            let r_unk = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=nonexistent"))?
+            match vein.http.Authenticator.authenticate(r_unk, hint_w) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 401u16
+                    assert reason == .InvalidCredentials
+                },
                 _ => assert false,
             }
-            assert std.sync.Shared.with_mutex(store_st) { st => st.touch_count } == 1u64
 
-            // Read failure returns 503 Unavailable (never 401).
-            std.sync.Shared.with_mutex(store_st) { mut st => st.fail_reads = true }
-            let r_db = auth_make_req(http.TestReq.get("/me").header("Cookie", "sid=$raw_tok"))?
-            match vein.http.Authenticator.authenticate(r_db, hint_w) {
+            // .Unavailable -> 503.
+            std.sync.Shared.with_mutex(res_st) { mut st => st.mode = 1u8 }
+            match vein.http.Authenticator.authenticate(r_ok, hint_w) {
                 .Rejected { error, reason, .. } => {
                     assert vein.http.error_status(error) == 503u16
                     assert reason == .BackendUnavailable
                 },
                 _ => assert false,
             }
-        }
 
-        // Atomic rotate replaces old token/session_ref; revoke clears cookie.
-        std.sync.Shared.with_mutex(store_st) { mut st => st.fail_reads = false; st.fail_touch = false }
-        let rotated = rotate_session(scfg, created.session_ref, "alice", ["tasks:read", "admin"], .Some("org1"))?
-        assert rotated.session_ref != created.session_ref
-        let cleared = revoke_session(scfg, rotated.session_ref)?
-        assert cleared.contains("Max-Age=0")
+            // .Timeout -> 503.
+            std.sync.Shared.with_mutex(res_st) { mut st => st.mode = 2u8 }
+            match vein.http.Authenticator.authenticate(r_ok, hint_w) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 503u16
+                    assert reason == .BackendUnavailable
+                },
+                _ => assert false,
+            }
+
+            // .Unauthenticated -> 401.
+            std.sync.Shared.with_mutex(res_st) { mut st => st.mode = 3u8 }
+            match vein.http.Authenticator.authenticate(r_ok, hint_w) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 401u16
+                    assert reason == .InvalidCredentials
+                },
+                _ => assert false,
+            }
+
+            // Other vein.core.Error -> 500 internal("session_resolver_error").
+            std.sync.Shared.with_mutex(res_st) { mut st => st.mode = 4u8 }
+            match vein.http.Authenticator.authenticate(r_ok, hint_w) {
+                .Rejected { error, reason, .. } => {
+                    assert vein.http.error_status(error) == 500u16
+                    assert reason == .BackendUnavailable
+                },
+                _ => assert false,
+            }
+        }
     }
 }
 
-test "PasswordHasher enforces OWASP floor, clamps effective_max, hashes/verifies PHC, and sheds bursts with 503" {
-    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
-    defer h.close()
-    provide { std.sys.Clock.Test, std.sys.Random.Live, vein.test.Harness.Runtime(h) } {
+test "PasswordHasher defaults at workers=4, cross-field caps, dummy_phc, ctx.trace parenting, and bulkhead 503" {
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts_st = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 42u64))
+    defer std.sync.Shared.release_mutex(move ts_st)
+    let ids_st = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(42u64))
+    defer std.sync.Shared.release_mutex(move ids_st)
+
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, vein.trace.Tracer.Memory(c_layer, ts_st, ids_st) } {
+        // Default Production PasswordHasherConfig passes at VEIN_WORKERS = 4.
+        let prod_h = PasswordHasher.new(PasswordHasherConfig {}, .Production, 4u64)?
+        assert prod_h.effective_max == 2u64
+        prod_h.release()
+
         // Production rejects weak test config.
         match try PasswordHasher.new(PasswordHasherConfig.for_tests(), .Production, 4u64) {
+            .Ok(bad) => { bad.release(); assert false },
+            .Err(_) => (),
+        }
+
+        // Cross-field rejections (memory_kib > max_verify_memory_kib, etc.).
+        let bad_mem = PasswordHasherConfig { memory_kib: 19_456u32, max_verify_memory_kib: 8_192u32, max_memory_kib: 65_536u64 }
+        match try PasswordHasher.new(bad_mem, .Development, 4u64) {
+            .Ok(bad) => { bad.release(); assert false },
+            .Err(_) => (),
+        }
+        let bad_iter = PasswordHasherConfig { memory_kib: 64u32, iterations: 5u32, max_verify_memory_kib: 128u32, max_verify_iterations: 2u32, max_memory_kib: 1_024u64 }
+        match try PasswordHasher.new(bad_iter, .Test, 4u64) {
             .Ok(bad) => { bad.release(); assert false },
             .Err(_) => (),
         }
@@ -335,56 +406,92 @@ test "PasswordHasher enforces OWASP floor, clamps effective_max, hashes/verifies
         assert single.effective_max == 1u64
         single.release()
 
-        let hasher = PasswordHasher.new(PasswordHasherConfig.for_tests(), .Development, 4u64)?
+        let hasher = PasswordHasher.new(PasswordHasherConfig.for_tests(), .Test, 4u64)?
         defer hasher.release()
         let phc = hash_password(hasher, "correct horse battery staple")?
         assert phc.starts_with("$$argon2id$$v=19$$")
-        assert verify_password(hasher, "correct horse battery staple", phc)?
-        assert !verify_password(hasher, "wrong password", phc)?
 
-        // Max password byte cap rejects oversized input.
+        // Build context with parent trace_id and verify span parenting.
+        let trace_id = otel.TraceId.from_hex(test_trace_id_hex())?
+        let span_id = otel.SpanId.from_hex("1122334455667788")?
+        let parent_otel = otel.SpanContext.new(trace_id, span_id, otel.TraceFlags.sampled(), false)
+        let ctx = vein.core.Context {
+            request_id: "req-1",
+            protocol: .Http,
+            trace: vein.trace.to_log_span_context(parent_otel),
+        }
+
+        collector.clear()
+        assert verify_optional(hasher, ctx, "correct horse battery staple", .Some(phc.clone()))?
+        let spans_ok = collector.drain()
+        assert spans_ok.len() == 1u64
+        assert spans_ok[0].name == "vein.auth.argon2_verify"
+        assert spans_ok[0].parent_span_id == span_id
+
+        assert !verify_optional(hasher, ctx, "wrong password", .Some(phc.clone()))?
+
+        // .None executes dummy_phc and returns false while emitting parented span.
+        collector.clear()
+        assert !verify_optional(hasher, ctx, "anything", .None)?
+        let spans_dummy = collector.drain()
+        assert spans_dummy.len() == 1u64
+        assert spans_dummy[0].parent_span_id == span_id
+
+        // Max password byte cap rejects > 1024 bytes without hashing (0 spans emitted).
+        collector.clear()
+        assert !verify_optional(hasher, ctx, std.text.repeat("a", 1_100u64), .Some(phc.clone()))?
+        assert collector.drain().len() == 0u64
         assert (try hash_password(hasher, std.text.repeat("a", 1_100u64))).is_err()
 
         // Simulated saturation sheds immediately with 503 + retry_after_secs.
         std.sync.Shared.with_mutex(hasher.active) { mut c => c = hasher.effective_max }
-        match try verify_password(hasher, "pw", phc) {
+        match try verify_optional(hasher, ctx, "pw", .Some(phc)) {
             .Err(.Unavailable { retry_after_secs, .. }) => assert retry_after_secs == .Some(1u64),
             _ => assert false,
         }
         std.sync.Shared.with_mutex(hasher.active) { mut c => c = 0u64 }
-        // Concurrent memory cap rejects PHC claiming m > max_memory_kib / effective_max.
+
+        // Corrupt and over-budget PHCs return false without hashing.
+        assert !verify_optional(hasher, ctx, "pw", .Some("not-a-phc"))?
         let high_mem_phc = encode_phc(1024u32, 1u32, 1u32, [1u8; 16], [2u8; 32])
-        assert !(verify_password(hasher, "pw", high_mem_phc)?)
+        assert !verify_optional(hasher, ctx, "pw", .Some(high_mem_phc))?
     }
 }
 
-test "CSRF and Bearer parsing handle non-UTF-8 obs-text and multi-byte UTF-8 without bypass or trap" {
-    let policy = vein.http.CsrfPolicy { profile: .Production }
-    // Unrelated non-UTF-8 header must NOT suppress Sec-Fetch-Site: cross-site rejection.
-    let raw_unrelated = std.bytes.Bytes.new()
-    raw_unrelated.push_str("POST /logout HTTP/1.1\r\nHost: api.example\r\nX-Raw: ")
-    raw_unrelated.push_byte(0xffu8)
-    raw_unrelated.push_str("\r\nSec-Fetch-Site: cross-site\r\n\r\n")
-    let req_unrelated = auth_make_req_bytes(raw_unrelated.view_of())?
-    assert vein.http.check_cookie_csrf(req_unrelated, policy, .Auto) == .Some(.CsrfRejected)
+test "CSRF pre-.Public login form guard and non-UTF-8 Bearer handling" {
+    let reg = vein.core.Registry.new("login-csrf", "0.2.0")
+    reg.add_type(vein.core.TypeDef.output("Ok", []))
+    reg.add_op(vein.core.OpDef {
+        name: "login_form",
+        kind: .Mutation,
+        output_type: "Ok",
+        http: .Some(vein.core.HttpBinding {
+            method: "POST",
+            path: "/login/form",
+            lane: .Worker,
+            accepted_media_types: ["application/x-www-form-urlencoded"],
+            success_status: 303u16,
+        }),
+        security: .Public,
+    })
+    let routes = vein.http.routes_from_registry(reg, [
+        vein.http.RouteEntry { op_name: "login_form", id: 10u32, csrf_mode: .RequireBrowserOrigin },
+    ])?
+    let csrf = vein.http.CsrfPolicy { profile: .Test }
+    let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of(), [], .Some(csrf.clone()))?
+    assert policy.routes.len() == 1u64
+    assert policy.routes[0].csrf_mode == .RequireBrowserOrigin
 
-    // Non-UTF-8 bytes inside Origin itself must fail closed (403).
-    let raw_bad_origin = std.bytes.Bytes.new()
-    raw_bad_origin.push_str("POST /logout HTTP/1.1\r\nHost: api.example\r\nOrigin: https://api.example/")
-    raw_bad_origin.push_byte(0xfeu8)
-    raw_bad_origin.push_str("\r\n\r\n")
-    let req_bad_origin = auth_make_req_bytes(raw_bad_origin.view_of())?
-    assert vein.http.check_cookie_csrf(req_bad_origin, policy, .Auto) == .Some(.CsrfRejected)
+    // Cross-site POST /login/form with NO cookies still fails closed inside CsrfPolicy.
+    let r_cross = auth_make_req(http.TestReq.post("/login/form").header("Sec-Fetch-Site", "cross-site"))?
+    assert vein.http.check_cookie_csrf(r_cross, csrf, .RequireBrowserOrigin) == .Some(.CsrfRejected)
 
-    // Multi-byte UTF-8 crossing byte 7/8 must never trigger utf8_boundary trap.
-    let req_mb_origin = auth_make_req(http.TestReq.post("/logout").header("Host", "api.example").header("Origin", "aééééé"))?
-    assert vein.http.check_cookie_csrf(req_mb_origin, policy, .Auto) == .Some(.CsrfRejected)
-
+    // Multi-byte UTF-8 Authorization fails closed cleanly.
     let s = make_test_secret("11111111111111111111111111111111")?
     let cfg = JwtConfig {
         issuer: "vein-api",
-        audience: "vein-api",
-        verify_keys: [JwtKey { kid: "k1", alg: .HS256, secret: s }],
+        accepted_audiences: ["vein-api"],
+        verify_keys: [.Hs256 { kid: "k1", secret: s }],
     }
     let hint = vein.http.AuthHint { allowed_schemes: ["bearer"], is_inline: false }
     provide { std.sys.Clock.Fixed, vein.http.Authenticator.None, JwtAuth(cfg) } {
@@ -407,8 +514,8 @@ test "fuzz: jwt peek/verify and CSRF/cookie parsing never trap" (seed: u64, mut 
     }
     let cfg = JwtConfig {
         issuer: "vein-fuzz",
-        audience: "vein-api",
-        verify_keys: [JwtKey { kid: "k1", alg: .HS256, secret: s }],
+        accepted_audiences: ["vein-api"],
+        verify_keys: [.Hs256 { kid: "k1", secret: s }],
     }
     let hint = vein.http.AuthHint { allowed_schemes: ["bearer"], is_inline: false }
     let csrf = vein.http.CsrfPolicy { profile: .Test }
