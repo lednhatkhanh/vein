@@ -9,7 +9,7 @@
 | Field | Value |
 |---|---|
 | **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
-| **Latest Release** | **`v0.1.0`** — published ([GitHub Release](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
+| **Latest Release** | **`v0.2.0`** — pre-alpha release ready to tag ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
 | **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `Backlog — Future Tracks`) |
 | **Active Milestone** | **`v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`** ([`#25`](https://github.com/lednhatkhanh/vein/issues/25)–[`#29`](https://github.com/lednhatkhanh/vein/issues/29) & stabilization [`#38`](https://github.com/lednhatkhanh/vein/issues/38)–[`#41`](https://github.com/lednhatkhanh/vein/issues/41); [`docs/designs/vein-v020-boundary.md`](./docs/designs/vein-v020-boundary.md), [`docs/designs/vein-v020-stabilization.md`](./docs/designs/vein-v020-stabilization.md)) |
 | **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |

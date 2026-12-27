@@ -142,9 +142,9 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$TARGET_BLOOD_CPU" ]]; then
-            BLOOD_CPU="$TARGET_BLOOD_CPU" blood build --opt cmd/vein-cli -o vein
+            BLOOD_CPU="$TARGET_BLOOD_CPU" blood build --release --opt 3 cmd/vein-cli -o vein
           else
-            blood build --opt cmd/vein-cli -o vein
+            blood build --release --opt 3 cmd/vein-cli -o vein
           fi
           VER_OUT="$(./vein --version)"
           echo "$VER_OUT"
