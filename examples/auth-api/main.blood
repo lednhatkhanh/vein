@@ -33,7 +33,7 @@ pub fn main() -> u8 {
             .Ok(k) => k,
             .Err(_) => return 1u8,
         }
-        let qc = match try vein.http.QueryCache.new(sip_key, 256u64, 30_000_000_000u64) {
+        let qc = match try vein.http.QueryCache.new(sip_key, svc.query_cache_config()) {
             .Ok(c) => c,
             .Err(_) => return 1u8,
         }

@@ -8,11 +8,6 @@ pub fn main() -> u8 {
         }
         let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
         defer std.sync.Shared.release_mutex(move notes_state)
-        let query_cache = match try vein.http.QueryCache.new(sip_key, 512u64, 30_000_000_000u64) {
-            .Ok(qc) => qc,
-            .Err(_) => return 1u8,
-        }
-        defer { query_cache.close(); query_cache.release() }
         let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
             name: "notes-api",
             registry: .Some(notes_registry()),
@@ -21,6 +16,11 @@ pub fn main() -> u8 {
             .Exit(code) => return code,
         }
         defer svc.release()
+        let query_cache = match try vein.http.QueryCache.new(sip_key, svc.query_cache_config()) {
+            .Ok(qc) => qc,
+            .Err(_) => return 1u8,
+        }
+        defer { query_cache.close(); query_cache.release() }
         provide {
             vein.http.ServiceRuntime.Runtime(svc),
             http.SseHub.None,

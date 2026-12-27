@@ -26,7 +26,7 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
         let sip_key = std.crypto.SipKey.from_bytes([7u8; 16])
         let db_lock = std.sync.Shared.new_mutex<bool>(false)
         defer std.sync.Shared.release_mutex(move db_lock)
-        let qc = vein.http.QueryCache.new(sip_key, 64u64, 60_000_000_000u64)?
+        let qc = vein.http.QueryCache.new(sip_key, vein.config.QueryCacheConfig { max_entries: 64u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
         defer release_query_cache(move qc)
         let qc_stats = qc.share()
         defer qc_stats.release()

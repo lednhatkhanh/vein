@@ -169,13 +169,15 @@ test "QUERY response defaults to private cache, Vary: Accept, and POST fallback 
     let r_sens = build_query_response(QueryResult { body: std.bytes.of_str("{}"), sensitive: true }, route, false)
     assert r_sens.headers.contains("Cache-Control: no-store")
     let pub_route = RouteSpec { id: 3u32, method: .Query, path: "/pub", trust_body_keyed_shared_cache: true }
-    let r_pub = build_query_response(QueryResult { body: std.bytes.of_str("{}") }, pub_route, false)
-    assert r_pub.headers.contains("Cache-Control: public, max-age=60")
+    let r_pub = build_query_response(QueryResult { body: std.bytes.of_str("{}") }, pub_route, false, 30u64, "public")
+    assert r_pub.headers.contains("Cache-Control: public, max-age=30")
+    let r_pub_downgrade = build_query_response(QueryResult { body: std.bytes.of_str("{}") }, pub_route, false, 30u64, "tenant:a")
+    assert r_pub_downgrade.headers.contains("Cache-Control: private")
 }
 
 test "QueryCache canonicalizes nested JSON, rejects invalid JSON, isolates keys, and propagates loader errors" {
     let sip_key = std.crypto.SipKey.from_bytes([3u8, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 1, 2])
-    let qc = QueryCache.new(sip_key, 16u64, 60_000_000_000u64)?
+    let qc = QueryCache.new(sip_key, vein.config.QueryCacheConfig { max_entries: 16u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
     defer qc.release()
     defer qc.close()
     let k1_r = try qc.compute_key(1u32, "tenant_a", "application/json", "application/json", std.bytes.of_str("{\"b\":2, \"a\":[true,null,{\"y\":\"hi\\n\",\"x\":1}]}").view_of(), false)
@@ -206,30 +208,23 @@ test "QueryCache canonicalizes nested JSON, rejects invalid JSON, isolates keys,
             assert k1 != ks
             assert kr != kr1
             assert k_raw1 != k_raw2
-            let v1 = try qc.get_or_load(k1, 100u64) { _ck =>
-                .Ok(CachedQueryResponse { status: 200u16, content_type: "application/json", body: std.bytes.of_str("{\"hits\":1}"), etag: "\"h1\"" })
-            }
-            let v2 = try qc.get_or_load(k2, 200u64) { _ck =>
-                .Err(vein.core.internal("should_not_reload"))
-            }
-            assert qc.stats().hits_fresh == 1u64
-            let v_err = try qc.get_or_load(kr, 200u64) { _ck =>
-                .Err(vein.core.not_found("note", "missing"))
-            }
-            match v_err {
-                .Ok(.Err(e)) => assert e.code() == "not_found",
-                .Ok(.Ok(s)) => { std.sync.Shared.release(move s); assert false },
-                .Err(_) => assert false,
-            }
-            match v1 {
-                .Ok(.Ok(s)) => std.sync.Shared.release(move s),
-                .Ok(.Err(_)) => assert false,
-                .Err(_) => assert false,
-            }
-            match v2 {
-                .Ok(.Ok(s)) => std.sync.Shared.release(move s),
-                .Ok(.Err(_)) => assert false,
-                .Err(_) => assert false,
+            let route_q = RouteSpec { id: 1u32, method: .Query, path: "/q" }
+            provide { std.sys.Clock.Test } {
+                let q1 = make_raw_req(http.TestReq.new(.Query, "/q").header("Content-Type", "application/json").body_json("{\"a\":1}"))?
+                let v1 = qc.get_or_compute(route_q.clone(), "tenant_a", q1) { _acc, _b =>
+                    .Ok((200u16, std.bytes.of_str("{\"hits\":1}")))
+                }?
+                assert v1.status == 200u16
+                let q2 = make_raw_req(http.TestReq.new(.Query, "/q").header("Content-Type", "application/json").body_json("{ \"a\" : 1 }"))?
+                let _v2 = qc.get_or_compute(route_q.clone(), "tenant_a", q2) { _acc, _b =>
+                    .Err(vein.core.internal("should_not_reload"))
+                }?
+                assert qc.stats().hits_fresh == 1u64
+                let q_err = make_raw_req(http.TestReq.new(.Query, "/q").header("Content-Type", "application/json").body_json("{\"a\":2}"))?
+                match try qc.get_or_compute(route_q, "tenant_a", q_err, { _acc, _b => .Err(vein.core.not_found("note", "missing")) }) {
+                    .Err(e) => assert e.code() == "not_found",
+                    .Ok(_) => assert false,
+                }
             }
         },
         _ => assert false,
@@ -1329,24 +1324,24 @@ test "check_request_head enforces Content-Type on POST/PUT/PATCH and QueryCache.
         }
 
         let sip_key = std.crypto.SipKey.from_bytes([5u8; 16])
-        let qc = QueryCache.new(sip_key, 16u64, 60_000_000_000u64)?
+        let qc = QueryCache.new(sip_key, vein.config.QueryCacheConfig { max_entries: 16u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
         defer { qc.close(); qc.release() }
         let q1 = make_raw_req(http.TestReq.new(.Query, "/notes/search").header("Content-Type", "application/json").body_json("{\"b\":2,\"a\":1}"))?
-        let r1 = qc.get_or_compute(route_query.clone(), "t1", q1, false) { _acc, _body =>
+        let r1 = qc.get_or_compute(route_query.clone(), "t1", q1) { _acc, _body =>
             .Ok((200u16, std.bytes.of_str("{\"ok\":true}")))
         }?
         assert r1.status == 200u16
         assert r1.headers.contains("Cache-Control: private")
 
         let q2 = make_raw_req(http.TestReq.new(.Query, "/notes/search").header("Content-Type", "application/json").body_json("{\"a\":1,\"b\":2}"))?
-        let _r2 = qc.get_or_compute(route_query.clone(), "t1", q2, false) { _acc, _body =>
+        let _r2 = qc.get_or_compute(route_query.clone(), "t1", q2) { _acc, _body =>
             .Err(vein.core.internal("cache_miss_unexpected"))
         }?
         assert qc.stats().hits_fresh == 1u64
 
         // Different tenant scope_key must miss cache.
         let q_other = make_raw_req(http.TestReq.new(.Query, "/notes/search").header("Content-Type", "application/json").body_json("{\"a\":1,\"b\":2}"))?
-        let _r_other = qc.get_or_compute(route_query, "t2", q_other, false) { _acc, _body =>
+        let _r_other = qc.get_or_compute(route_query, "t2", q_other) { _acc, _body =>
             .Ok((200u16, std.bytes.of_str("{\"tenant\":\"t2\"}")))
         }?
         assert qc.stats().hits_fresh == 1u64

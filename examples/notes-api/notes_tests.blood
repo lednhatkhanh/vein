@@ -17,7 +17,7 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback
     let sip_key = std.crypto.SipKey.from_bytes([1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     defer std.sync.Shared.release_mutex(move notes_state)
-    let qc = vein.http.QueryCache.new(sip_key, 64u64, 60_000_000_000u64)?
+    let qc = vein.http.QueryCache.new(sip_key, vein.config.QueryCacheConfig { max_entries: 64u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
     defer release_query_cache(move qc)
     let qc_stats = qc.share()
     defer qc_stats.release()
@@ -167,7 +167,7 @@ test "notes-api validates payloads, reports 503 when draining, percent-encodes E
     let sip_key = std.crypto.SipKey.from_bytes([9u8, 8, 7, 6, 5, 4, 3, 2, 1, 10, 11, 12, 13, 14, 15, 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     defer std.sync.Shared.release_mutex(move notes_state)
-    let qc = vein.http.QueryCache.new(sip_key, 64u64, 60_000_000_000u64)?
+    let qc = vein.http.QueryCache.new(sip_key, vein.config.QueryCacheConfig { max_entries: 64u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
     defer release_query_cache(move qc)
     let qc_stats = qc.share()
     defer qc_stats.release()
@@ -234,7 +234,7 @@ test "notes-api rejects unauthenticated note creation with 403 without notes:wri
     let sip_key = std.crypto.SipKey.from_bytes([3u8; 16])
     let notes_state = std.sync.Shared.new_mutex<NotesState>(NotesState {})
     defer std.sync.Shared.release_mutex(move notes_state)
-    let qc = vein.http.QueryCache.new(sip_key, 16u64, 60_000_000_000u64)?
+    let qc = vein.http.QueryCache.new(sip_key, vein.config.QueryCacheConfig { max_entries: 16u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
     defer release_query_cache(move qc)
     let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
     defer h.close()

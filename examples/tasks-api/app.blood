@@ -71,9 +71,9 @@ pub layer TasksDispatcher(
         }
     }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
-        let (eff_id, is_post_fallback) = match vein.http.classify_route_id(route_id) {
-            .Primary(id) => (id, false),
-            .PostFallback(id) => (id, true),
+        let eff_id = match vein.http.classify_route_id(route_id) {
+            .Primary(id) => id,
+            .PostFallback(id) => id,
         }
         let trace_id = match ctx.trace {
             .Some(sc) => sc.trace_id.to_hex(),
@@ -95,6 +95,7 @@ pub layer TasksDispatcher(
                 let created = vein.trace.in_span_result(mut ctx, "tasks.store.create", .Internal) { mut _child =>
                     try TaskStore.create(p.subject, input.title, trace_id)
                 }?
+                query_cache.invalidate_route(ROUTE_SEARCH_TASKS)?
                 http.Response.json<Task>(201u16, created)
             },
             ROUTE_GET_TASK => {
@@ -116,6 +117,7 @@ pub layer TasksDispatcher(
                 let updated = vein.trace.in_span_result(mut ctx, "tasks.store.update", .Internal) { mut _child =>
                     try TaskStore.update(p.subject, id.to_i64(), input.title, input.done, trace_id)
                 }?
+                query_cache.invalidate_route(ROUTE_SEARCH_TASKS)?
                 http.Response.json<Task>(200u16, updated)
             },
             ROUTE_DELETE_TASK => {
@@ -127,6 +129,7 @@ pub layer TasksDispatcher(
                 if !deleted {
                     fail vein.core.not_found("task", std.text.show(id))
                 }
+                query_cache.invalidate_route(ROUTE_SEARCH_TASKS)?
                 http.Response.json<DeleteTaskOutput>(200u16, DeleteTaskOutput { id: id.to_i64(), deleted: true })
             },
             ROUTE_SEARCH_TASKS => {
@@ -138,7 +141,7 @@ pub layer TasksDispatcher(
                     },
                     .None => p.cache_scope_key(),
                 }
-                query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req, is_post_fallback) { _acc, raw_body =>
+                query_cache.get_or_compute(SEARCH_ROUTE, scope_key, req) { _acc, raw_body =>
                     match try parse_search_query(raw_body) {
                         .Err(e) => .Err(e),
                         .Ok(q) => {

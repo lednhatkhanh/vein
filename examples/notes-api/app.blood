@@ -90,9 +90,9 @@ pub layer NotesDispatcher(
             .Some(p) => p.subject.clone(),
             .None => "anonymous",
         }
-        let (eff_id, is_post_fallback) = match vein.http.classify_route_id(route_id) {
-            .Primary(id) => (id, false),
-            .PostFallback(id) => (id, true),
+        let eff_id = match vein.http.classify_route_id(route_id) {
+            .Primary(id) => id,
+            .PostFallback(id) => id,
         }
 
         match eff_id {
@@ -108,10 +108,11 @@ pub layer NotesDispatcher(
                 let created = vein.trace.in_span(mut ctx, "notes.store.create", .Internal) { mut _child =>
                     NotesStore.create(input.title, input.body)
                 }
+                query_cache.invalidate_route(ROUTE_SEARCH_NOTES)?
                 http.Response.json<Note>(201u16, created)
             },
             ROUTE_SEARCH_NOTES => {
-                query_cache.get_or_compute(SEARCH_ROUTE, principal_sub, req, is_post_fallback) { _acc, raw_body =>
+                query_cache.get_or_compute(SEARCH_ROUTE, principal_sub, req) { _acc, raw_body =>
                     match try parse_search_query(raw_body) {
                         .Err(e) => .Err(e),
                         .Ok(q) => {
