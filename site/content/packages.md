@@ -1,31 +1,44 @@
-Complete package inventory and explicit capability ceilings for **Vein `v0.2.0`** (`toolchain: "0.0.23"`).
+Add only the Vein packages your service actually needs. Every package targets **Vein `v0.2.0`** on **Blood `v0.0.23`** with explicit capability ceilings.
 
-## Workspace Packages
+## Package Picker
 
-| Package | Path | `caps` Ceiling | Role |
+| Package | When to Add It | `caps` Ceiling | What You Get |
 |---|---|---|---|
-| `vein.core` | `pkg/vein/core/` | `[]` | `SchemaIR` (`ParamDef`, `HttpBinding`, `PROBE_*_PATH`, `Registry.add_probes()`), `Context`, 13-variant `Error` + `Violations`, `Registry`, `openapi_json` (`3.2.0`) |
-| `vein.config` | `pkg/vein/config/` | `Env, Fs` | `VEIN_ENV` env/TOML precedence, `env_secret`, secret-safe decoders, `RuntimeConfig`, `enable_otlp`, `VEIN_QUERY_CACHE_MAX_BYTES`, `VEIN_OTLP_SHUTDOWN_TIMEOUT_MS` |
-| `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe JSONL (`<= 14 KiB`), `PrettyDev`, `AsyncSink`/`AsyncDrain`, `Redactor`, `AccessRecord` |
-| `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, W3C `traceparent`/`tracestate`/`baggage`, CSPRNG `new_prod_tracer_state()`, `Tracer.Batch`, bounded `flush_traces_bounded` |
-| `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `routes.blood`, `realtime.blood`, `ws_hub.blood`, `ServiceRuntime` (opt-in OTLP), `ServerLifecycle`, `AuthLayer` (pre-`.Public` CSRF), `ProxyAuth`, `CookiePolicy`/`CsrfPolicy`, `path_param<T>`/`decode_query<Q>`/`decode_form<Q>`/`redirect`/`serve_static`, binary `QUERY` + pod-local `QueryCache` / cross-pod `Xxh64` `ETag`, SSE & WS |
-| `vein.auth` | `pkg/vein/auth/` | `Clock, Random, Env, Fs, Process, Stdio, Scheduler` (opt-in quarantined, `ADR-023`, `ADR-024`) | Pre-audit `JwtAuth` (`JwtSigningKey`/`JwtVerifyKey`, `accepted_audiences`), schema-less `SessionAuth`/`SessionResolver`/linear `SessionToken`, concurrency-capped OWASP `PasswordHasher` (`verify_optional` w/ startup `dummy_phc`, `max_verify_*`) |
-| `vein.test` | `pkg/vein/test/` | full (`test_deps` only) | `Harness`, `with_app`, `TestExchange(config, compiled)`, `StaticAuth`, typed JSON helpers, loopback SSE/WS clients |
-| `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | Agent-first CLI (`deps: [vein.core]`, `ADR-002` SQL/Redis dep ban in `doctor --strict`) |
-| `vein-docs` | `site/` | full app ceiling | Static-first pure-Blood docs & benchmarks site (`md`, `html`, `syntax`, `mermaid`, `color`, `ADR-022`) |
+| `vein.core` | Always (pure contract layer) | `[]` | `Registry`, `add_probes`, `ParamDef`, `Context`, 13-variant `Error`, `Violations`, OpenAPI `3.2.0` |
+| `vein.config` | Custom config or `env_secret` (also pulled in by `vein.http`) | `Env, Fs` | `.env`/TOML/env precedence, `env_secret`, `DurationMs`/`ByteSize`/`NonEmptySecret`, `explain_sources` |
+| `vein.log` | Custom logging pipelines | `Stdio, Fs, Env, Clock, Scheduler` | Redacted JSONL (`<= 14 KiB`), dev pretty logs, async writer, `AccessRecord` |
+| `vein.trace` | Direct span / propagation helpers | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | W3C `traceparent`/`tracestate`/`baggage`, `in_span*`, `ClientPropagator`, CSPRNG `new_prod_tracer_state`, opt-in OTLP |
+| `vein.http` | Any HTTP, `QUERY`, SSE, or WebSocket service | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `ServiceRuntime`, `routes_from_registry`, `.Inline`/`.Worker` lanes, `path_param<T>`/`decode_query<Q>`/`decode_form<Q>`/`redirect`/`serve_static`, `QueryCache`, SSE/WS, `AuthLayer`/`ProxyAuth`, `CookiePolicy`/`CsrfPolicy` |
+| `vein.auth` | Opt-in in-app sessions, passwords, or JWTs | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | Pre-audit `SessionAuth` (`SessionResolver`, linear `SessionToken`), `PasswordHasher.verify_optional`, `JwtAuth` (`JwtSigningKey`/`JwtVerifyKey`, multi-audience) |
+| `vein.test` | `test_deps` only | full (tests) | `Harness`, `with_app`, `StaticAuth`, typed JSON helpers, live loopback SSE/WS test helpers |
+| `vein-cli` | Local dev & CI | `Fs, Env, Stdio, Process, Clock` | `vein new`, `map`, `openapi --check`, `doctor --strict`, `guide`, `completion` |
 
-## Reference Applications (`examples/`)
+## Minimal `package.blood` Snippet
 
-| App | Focus |
+```blood
+deps: [
+    Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/core" } }
+    Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    // Opt-in only if you need in-app sessions, password hashing, or JWTs:
+    // Dep { name: "vein.auth", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/auth" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+]
+test_deps: [
+    Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+]
+```
+
+## Complete Example Apps
+
+| Example | What It Shows |
 |---|---|
-| `examples/notes-api` | HTTP + RFC 10008 `QUERY` + pod-local `QueryCache.invalidate_route` + trace chain |
-| `examples/realtime-chat` | SSE (`GET` + `QUERY`) + WebSocket `WsHub` + `SIGTERM` `1001` drain |
-| `examples/tasks-api` | Authenticated `pkg/sql` (`sql.sqlite`) CRUD + `AuthLayer`/`ProxyAuth` + scopes + OpenAPI `{id}` |
-| `examples/auth-api` | Opt-in schema-less `vein.auth` (`ADR-023`, `ADR-024`): JSON & `POST /login/form` (`303`), `RequireBrowserOrigin`, `SessionResolver`, `verify_optional`, JWT `QUERY` + `sql.sqlite` |
+| [`notes-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/notes-api) | HTTP + RFC 10008 `QUERY` + pod-local `QueryCache.invalidate_route` + outbound trace propagation |
+| [`realtime-chat`](https://github.com/lednhatkhanh/vein/tree/main/examples/realtime-chat) | SSE (`GET` + `QUERY`) + WebSocket `WsHub` fan-out + `SIGTERM` `1001` drain |
+| [`tasks-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/tasks-api) | Authenticated `pkg/sql` (`sql.sqlite`) CRUD + `AuthLayer`/`ProxyAuth` scopes + OpenAPI `{id}` params |
+| [`auth-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/auth-api) | Opt-in schema-less `vein.auth`: JSON & `POST /login/form` (`303`), `RequireBrowserOrigin`, `SessionResolver`, `verify_optional`, JWT `QUERY` |
 
-## Future Tracks (`Backlog`)
+## On the Roadmap
 
-- `vein.grpc` (`#2`–`#4`) — Peer gRPC package once consumer demand exists
-- `vein.gql` (`#5`–`#8`) — Peer GraphQL package
-- Upstream `std.meta` `@derive` (`#9`) — Reduce manual `SchemaIR` / `ParamDef` declarations
-- Optional Redis adapters (`#10`) — Opt-in package outside `vein.core` and `vein.http`
+- **`vein.grpc`** — peer gRPC adapter over `pkg/grpc`
+- **`vein.gql`** — code-first GraphQL with batch loaders and subscriptions
+- **Redis** — optional multi-replica backing for shared query handles and distributed rate limiting

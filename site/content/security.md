@@ -1,47 +1,16 @@
-Vein terminates **TLS, HTTP/2, HTTP/3, and edge JWT/OIDC/`forward_auth`** externally at a trusted reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**), forwarding plain HTTP/1.1 over loopback TCP or `BoundServer.bind_unix`.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.23`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-## 1. All-Ingress `AuthLayer`, Pre-`.Public` CSRF & `ProxyAuth` (`main.blood`)
+Vein keeps your production attack surface small by terminating **TLS, HTTP/2, HTTP/3, and edge auth** at a battle-tested reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**), while hardening cookies, CSRF, CORS, redirects, static files, and logs inside your app.
 
-`vein.http.AuthLayer` wraps **all four `Dispatcher` ingress hooks** (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`) over a `shareable service Authenticator` stack (`ProxyAuth`, `SessionAuth`, `JwtAuth`). Opt into `CsrfMode.RequireBrowserOrigin` on `.Public` cookie-setting routes (like `POST /login` and `POST /login/form`) so CSRF runs inside `AuthLayer` even when no cookies are sent:
+Looking for `AuthLayer`, `ProxyAuth`, cookie sessions, passwords, or JWTs? Head to [Auth, Sessions & JWTs](/docs/auth).
 
-```blood
-let auth_cfg = vein.http.ProxyAuthConfig.init(vein.http.ProxyAuthConfig {
-    tenant_header: "x-auth-tenant",
-    proxy_secret,
-}, svc.bind_exposure())?
-let policy = vein.http.AuthPolicy.from_registry(
-    tasks_registry(),
-    tasks_routes()?.view_of(),
-    [],
-    .Some(vein.http.CsrfPolicy.from_cors_origins(svc.config.options.cors_origins.view_of(), svc.profile)),
-)?
-provide {
-    vein.http.ServiceRuntime.Runtime(svc),
-    http.SseHub.None,
-    TaskStore.Sqlite(db_path, db_lock),
-    vein.http.Authenticator.None,
-    vein.http.ProxyAuth(auth_cfg),
-    TasksDispatcher(qc),
-    vein.http.AuthLayer(policy),
-} {
-    svc.serve()
-}
-```
+## 1. Reverse Proxy Blueprint (Caddy)
 
-## 2. Guard Routes with `require_scope` / `require_principal` / `require_tenant`
-
-```blood
-let p = vein.http.require_scope(ctx, "tasks:write")?
-let input = vein.http.decode_json<CreateTaskInput>(req)?
-let created = TaskStore.create(p.subject, input.title, trace_id)?
-http.Response.json<Task>(201u16, created)
-```
-
-## 3. Reverse Proxy Blueprint (`templates/production-proxy/Caddyfile`)
+When you scaffold with `vein new my-api --preset production-proxy`, Vein generates a ready-to-edit `deploy/Caddyfile` that strips untrusted identity headers, enables SSE streaming (`flush_interval -1`), forwards trace headers, and probes `/readyz`:
 
 ```caddyfile
 api.example.com {
-    # Strip client-supplied identity headers before forward_auth.
+    # Always strip client-supplied identity headers before forward_auth.
     request_header -X-Auth-Subject
     request_header -X-Auth-Scopes
     request_header -X-Auth-Tenant
@@ -63,20 +32,39 @@ api.example.com {
 }
 ```
 
-## 4. Automated Security & Sanitizer Checks
+## 2. Hardened Kubernetes Defaults
+
+The `production-proxy` preset also includes a hardened Deployment template covering:
+- **Non-root `securityContext`** with dropped capabilities and read-only root filesystem where possible
+- **Explicit CPU & memory `resources`** matching your `VEIN_WORKERS` pool
+- **`startupProbe` + `readinessProbe` (`/readyz`) + `livenessProbe` (`/healthz`)**
+- **`terminationGracePeriodSeconds: 30`** so Vein's 5-stage shutdown finishes draining HTTP, SSE, WebSockets (`1001`), and telemetry before `SIGKILL`
+
+## 3. Built-In Web Defenses
+
+| Threat | Vein Defense |
+|---|---|
+| Cross-site request forgery (CSRF) | `AuthLayer` enforces `CsrfMode` (`.Auto`, `.RequireBrowserOrigin`, `.Exempt`) before `.Public` short-circuiting |
+| Insecure session cookies | `CookiePolicy` enforces `__Host-` prefix + `HttpOnly; Secure; SameSite=Lax; Path=/` in `Production` |
+| Open redirects | `vein.http.redirect` allows only single-leading-slash relative paths without control bytes |
+| Dotfile leaks | `vein.http.serve_static` runs 2-pass decode checks and returns `404` for `.env` / `%2eenv` / `%252eenv` |
+| MIME sniffing | Unconditional `X-Content-Type-Options: nosniff` on every response (including SSE `200` and WS `101`) |
+| Cross-site WebSocket hijacking | `WsOptions.allowed_origins` must list exact origins (never `"*"`) |
+| Log injection & secret leaks | `vein.log.Redactor` strips terminal escape sequences and redacts secret keys; bodies are never logged |
+
+## 4. Why Unaudited TLS & Crypto Packages Are Blocked
+
+While Blood's built-in TLS and low-level crypto packages await formal external audit, Vein refuses them in production apps:
+- **Blocked everywhere:** `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, and `run_tls*`.
+- **Safe everywhere:** `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, and `std.crypto.Wipe`.
+- **Opt-in & quarantined:** `vein.auth` (cookies, passwords, JWTs) is opt-in and emits an advisory warning while awaiting formal external audit — see [Auth, Sessions & JWTs](/docs/auth).
+
+## 5. Run `vein doctor --strict` in CI
+
+Catch security misconfigurations — wildcard CORS, seeded test tracers in production, missing secrets, or banned packages — before deploying:
 
 ```sh
 vein doctor --strict --json
-./scripts/security-check.sh   # ASan, UBSan, and VM fuzz on pkg/vein/http, pkg/vein/log, and pkg/vein/auth
 ```
 
-## Banned Unaudited Crypto, `ADR-002` & Quarantined `vein.auth` (`ADR-023`, `ADR-024`)
-
-- **Prohibited everywhere:** `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, and `run_tls*`.
-- **Zero SQL/Redis deps in framework packages (`ADR-002`):** `vein doctor --strict` exits `2` if banned SQL/Redis deps appear in `pkg/vein/*/package.blood` or `cmd/vein-cli/package.blood`.
-- **Quarantined opt-in `pkg/vein/auth/` (`ADR-023`, `ADR-024`):** `pkg/jwt` and cryptographic `std.crypto.*` are quarantined strictly inside `pkg/vein/auth/`:
-  - `JwtSigningKey` / `JwtVerifyKey` (strict 32-byte base64url-no-pad Ed25519 keys, multi-audience `accepted_audiences`/`default_audience`, duplicate `Authorization` `401`)
-  - Schema-less 1-method `SessionResolver` + linear `SessionToken` (`std.crypto.Secret<Vec<u8>>`, `mint_session_token`, `hash_session_token`)
-  - Concurrency-capped OWASP `PasswordHasher` with `verify_optional` (startup `dummy_phc`, `max_verify_*` caps, `ctx.trace` parenting)
-  - Emits advisory `pre_audit_vein_auth` warning in `vein doctor --strict` and a `Production` startup `Warn` log (see `examples/auth-api`).
-- **Allowed exceptions everywhere:** `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`.
+`vein doctor --strict` exits `0` when clean and `2` when a strict security rule fails.

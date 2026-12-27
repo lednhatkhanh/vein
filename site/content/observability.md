@@ -1,24 +1,49 @@
-Vein builds CRI-safe structured logging (`vein.log`) and W3C/OTLP tracing (`vein.trace`) directly into `ServiceRuntime`, with **zero payload logging by default**.
+When something slows down in production, you want one `request_id` and `trace_id` connecting your HTTP logs, database calls, and outbound requests — **without** accidentally logging passwords, cookies, or request bodies. Vein wires redacted structured logging and W3C tracing into `ServiceRuntime`, with **OTLP export strictly opt-in**.
 
-## 1. Child Spans with `in_span` & `in_span_result`
+## 1. Structured Logging (Zero Payload Leaks)
 
-From `examples/tasks-api/app.blood` and `examples/notes-api/app.blood`:
+In development (`VEIN_ENV=development`), Vein emits human-readable pretty logs. In production (`VEIN_ENV=production`), it switches to flat, redacted JSONL (`<= 14 KiB` per line) via an async background writer so logging never stalls request handlers.
+
+- **Control characters stripped** so untrusted headers can't forge log lines.
+- **Secret keys redacted** automatically (`authorization`, `cookie`, tokens, secrets).
+- **Bodies omitted by default** — `QUERY`, SSE, and WebSocket payloads are never logged.
+- **Health probe noise reduced** — `2xx` `/healthz` and `/readyz` checks are demoted out of `INFO` logs.
+
+Add structured fields from any handler with `std.Log`:
 
 ```blood
+std.Log.debug("notes.guard.enter", [
+    std.log.Field.Str("request_id", ctx.request_id),
+    std.log.Field.Str("method", http.method_name(req.method())),
+    std.log.Field.Str("path", path),
+])
+```
+
+Example production access log:
+
+```json
+{"lvl":"INFO","method":"QUERY","route":"/search","status":200,"duration_ms":18.4,"lane":"worker","request_id":"req_01j8f9c2","trace_id":"4bf92f3577b34da6","authorization":"[REDACTED]","query_cache":"hit"}
+```
+
+## 2. Create Child Spans (`in_span` & `in_span_result`)
+
+Wrap database calls or business logic in named spans using `ctx` — Vein links them to the incoming W3C `traceparent` automatically:
+
+```blood
+// For fallible operations returning Result / fails:
 let items = vein.trace.in_span_result(mut ctx, "tasks.store.list", .Internal) { mut _child =>
     try TaskStore.list(p.subject, done_filter, trace_id)
 }?
-```
 
-```blood
+// For infallible operations:
 let created = vein.trace.in_span(mut ctx, "notes.store.create", .Internal) { mut _child =>
     NotesStore.create(input.title, input.body)
 }
 ```
 
-## 2. Outbound Trace & Baggage Propagation (`ClientPropagator`)
+## 3. Propagate Traces to Outbound HTTP Calls (`ClientPropagator`)
 
-From `examples/notes-api/app.blood` — always percent-encode query components with `std.url.push_with_query`:
+Wrap outgoing `http.Client.execute` calls with `ClientPropagator` so downstream services inherit `X-Request-Id`, `traceparent`, `tracestate`, and your allowlisted W3C `baggage` keys. Always percent-encode query parameters with `std.url.push_with_query`:
 
 ```blood
 pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace.Tracer } {
@@ -40,29 +65,38 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
 }
 ```
 
-## 3. Structured Logging (`std.Log` + CRI-Safe `Redactor`)
+## 4. Enable Opt-In OTLP Export
+
+Starting in `v0.2.0`, OTLP export is **explicitly opt-in**:
+
+- **Default (`enable_otlp: false`):** `svc.serve()` compiles without `http.Client.Host`, spawns no background exporter task, and logs a warning if `OTEL_EXPORTER_OTLP_ENDPOINT` happens to be set in the environment.
+- **Opt-in (`enable_otlp: true`):** set `enable_otlp: true` in `ServiceOptions`, provide `http.Client.Host`, and call `svc.serve_with_otlp()`:
 
 ```blood
-std.Log.debug("notes.guard.enter", [
-    std.log.Field.Str("request_id", ctx.request_id),
-    std.log.Field.Str("method", http.method_name(req.method())),
-    std.log.Field.Str("path", path),
-])
+let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+    name: "my-api",
+    registry: .Some(api_registry()),
+    enable_otlp: true,
+}) {
+    .Run(s) => s,
+    .Exit(code) => return code,
+}
+defer svc.release()
+provide {
+    http.Client.Host,
+    vein.http.ServiceRuntime.Runtime(svc),
+    http.SseHub.None,
+    ApiDispatcher,
+} {
+    svc.serve_with_otlp()
+}
 ```
 
-Sample redacted flat JSONL `AccessRecord` (`<= 14 KiB`, ECMA-48 CSI/OSC/C1/`U+2028` stripped, RFC 7493 reserved-key guarded):
+Configure the collector URL and shutdown flush budget via environment variables:
 
-```json
-{"lvl":"INFO","method":"QUERY","route":"/search","status":200,"duration_ms":18.4,"lane":"worker","request_id":"req_01j8f9c2","trace_id":"4bf92f3577b34da6","authorization":"[REDACTED]","query_cache":"hit"}
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+export VEIN_OTLP_SHUTDOWN_TIMEOUT_MS=3000
 ```
 
-## 4. Production CSPRNG Tracer & Opt-In OTLP (`Tracer.Batch`)
-
-```blood
-// Always use CSPRNG IDs in production (Tracer.seeded is test-only; flagged by vein doctor --strict).
-let tracer_state = vein.trace.new_prod_tracer_state(export_cfg)?
-```
-
-OTLP export is **explicitly opt-in** (`ADR-024`):
-- Default `svc.serve()` compiles without `http.Client.Host`, allocates no `SharedBatchProcessor`, spawns no OTLP background task, and warns if ambient `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
-- Set `enable_otlp: true` in `ServiceOptions` and call `svc.serve_with_otlp()` to export spans. On shutdown, Stage 5a runs bounded `flush_traces_bounded` (`VEIN_OTLP_SHUTDOWN_TIMEOUT_MS`) while `AsyncDrain` is still live, then Stage 5b flushes and joins `AsyncDrain`.
+> **Production tracer tip:** Always use CSPRNG trace IDs in production (`ServiceRuntime` does this by default). If you construct a tracer manually, call `vein.trace.new_prod_tracer_state(export_cfg)?` — deterministic seeded tracers are for tests only and are flagged by `vein doctor --strict`.

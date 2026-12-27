@@ -10,6 +10,7 @@
 
   <p>
     <img alt="Release v0.2.0-dev" src="https://img.shields.io/badge/release-v0.2.0--dev-C81932?style=flat-square&labelColor=111111" />
+    <img alt="Status pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-C81932?style=flat-square&labelColor=111111" />
     <img alt="Blood v0.0.23" src="https://img.shields.io/badge/blood-0.0.23-EDEBE7?style=flat-square&labelColor=111111" />
     <img alt="Tests passing" src="https://img.shields.io/badge/tests-passing-2B6A40?style=flat-square&labelColor=111111" />
     <img alt="Lint 0 findings" src="https://img.shields.io/badge/lint%20%26%20dead-0-2B6A40?style=flat-square&labelColor=111111" />
@@ -29,6 +30,9 @@
 </div>
 
 ---
+
+> [!WARNING]
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.23`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
 ## Why Vein
 
@@ -142,7 +146,7 @@ Unaudited Blood TLS/crypto packages (`pkg/tls*`, `pkg/bls`, `pkg/kzg`, `pkg/merk
 | `vein.log` | `pkg/vein/log/` | `Stdio, Fs, Env, Clock, Scheduler` | CRI-safe JSONL (`<= 14 KiB`), `PrettyDev`, priority-drop `AsyncSink`/`AsyncDrain`, ECMA-48 `Redactor`, `AccessRecord` |
 | `vein.trace` | `pkg/vein/trace/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `RequestIdPolicy`, W3C `traceparent`/`tracestate`/`baggage`, CSPRNG `new_prod_tracer_state()`, `Tracer.Batch`, bounded `flush_traces_bounded` |
 | `vein.http` | `pkg/vein/http/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `routes.blood`, `realtime.blood`, `ws_hub.blood`, `ServiceRuntime`, `ServerLifecycle`, `AuthLayer` (pre-`.Public` CSRF), `ProxyAuth`, `CookiePolicy`/`CsrfPolicy`, standard-web extractors, binary `QUERY` + pod-local `QueryCache` / cross-pod `Xxh64` `ETag`, SSE & WS |
-| `vein.auth` | `pkg/vein/auth/` | `Clock, Random, Env, Fs, Process, Stdio, Scheduler` (opt-in quarantined, `ADR-023`, `ADR-024`) | Pre-audit `JwtAuth` (`JwtSigningKey`/`JwtVerifyKey`, `accepted_audiences`), schema-less `SessionAuth`/`SessionResolver`/linear `SessionToken`, concurrency-capped OWASP `PasswordHasher` (`verify_optional` w/ startup `dummy_phc`, `max_verify_*`) |
+| `vein.auth` | `pkg/vein/auth/` | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` (opt-in quarantined, `ADR-023`, `ADR-024`) | Pre-audit `JwtAuth` (`JwtSigningKey`/`JwtVerifyKey`, `accepted_audiences`), schema-less `SessionAuth`/`SessionResolver`/linear `SessionToken`, concurrency-capped OWASP `PasswordHasher` (`verify_optional` w/ startup `dummy_phc`, `max_verify_*`) |
 | `vein.test` | `pkg/vein/test/` | full (`test_deps` only) | `Harness`, `with_app` (both lanes), `StaticAuth`, `{post,put,patch,query}_json_of<T>`, `expect_json<T>`, `with_live_tcp`/`unix`, SSE/WS clients |
 | `vein-cli` | `cmd/vein-cli/` | `Fs, Env, Stdio, Process, Clock` | Agent-first CLI (`deps: [vein.core]`) |
 | `vein-docs` | `site/` | full app ceiling | Static-first pure-Blood documentation & benchmarks site (`ADR-022`, `md`/`html`/`syntax`/`mermaid`/`color` outside `pkg/vein/*`) |
@@ -167,7 +171,7 @@ Exit codes: `0` ok / zero drift · `1` runtime error · `2` usage / drift / `--s
 </details>
 
 <details>
-<summary><strong>Post-<code>v0.1.0</code> roadmap (<code>v0.2+</code> extensions)</strong></summary>
+<summary><strong>Post-<code>v0.2.0</code> roadmap (future extensions)</strong></summary>
 
 Tracked canonically in [ROADMAP.md](./ROADMAP.md):
 - **Phase 4 · `M4.1` `vein.grpc`:** Proto3 generation & dual HTTP/gRPC trace propagation over `pkg/grpc`.

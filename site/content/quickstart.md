@@ -1,16 +1,22 @@
-Build a complete Vein `v0.2.0` HTTP + RFC 10008 `QUERY` service on **Blood `v0.0.23`** in four small files.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.23`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-## 1. Scaffold with `vein-cli`
+Go from an empty directory to a running, tested **Vein `v0.2.0`** API with OpenAPI `3.2.0`, strict JSON validation, and graceful shutdown in about five minutes.
+
+## 1. Scaffold a New Service
+
+Use `vein new` to generate a runnable project with a reverse-proxy config, `.env.example`, OpenAPI schema, and tests:
 
 ```sh
-blood build --dev cmd/vein-cli -o /tmp/vein
-/tmp/vein new my-api --preset production-proxy --dry-run --json
-/tmp/vein new my-api --preset production-proxy
+vein new my-api --preset production-proxy --dry-run --json
+vein new my-api --preset production-proxy
+cd my-api
 ```
 
-## 2. Declare Explicit `caps` (`package.blood`)
+> **Tip:** Prefer a bare starter? Pass `--preset minimal`.
 
-Every Vein app pins its capability ceiling explicitly and depends on `vein.*` via `.Git`:
+## 2. Declare Your Capabilities (`package.blood`)
+
+Every Vein app spells out which OS capabilities it is allowed to use and pins the Vein tag explicitly:
 
 ```blood
 Package {
@@ -29,14 +35,16 @@ Package {
 }
 ```
 
-## 3. Define Schema Once (`schema.blood`)
+## 3. Define Your Contract Once (`schema.blood`)
+
+Your `Registry` drives both startup route validation and OpenAPI `3.2.0` generation:
 
 ```blood
 namespace my_api
 
 pub fn api_registry() -> vein.core.Registry {
     let reg = vein.core.Registry.new("my-api", "0.2.0")
-    reg.add_probes()
+    reg.add_probes() // registers /healthz and /readyz
     reg.add_type(vein.core.TypeDef.input("CreateNoteInput", [
         vein.core.FieldDef.str("title"),
     ]))
@@ -56,7 +64,9 @@ pub fn api_registry() -> vein.core.Registry {
 }
 ```
 
-## 4. Implement the Dual-Lane `Dispatcher` (`app.blood`)
+## 4. Handle Requests (`app.blood`)
+
+Bind routes 1-to-1 against `api_registry()`, keep health probes on the fast `.Inline` lane, and run JSON decoding and validation on `.Worker`:
 
 ```blood
 namespace my_api
@@ -100,7 +110,7 @@ pub layer ApiDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle 
 
 ## 5. Wire `ServiceRuntime` (`main.blood`)
 
-Notice no `http.Client.Host` is required unless you opt into `enable_otlp: true` + `svc.serve_with_otlp()`:
+`ServiceRuntime` loads `.env` / environment config, configures redacted logging, handles `--export-openapi`, and wires 5-stage graceful shutdown. Notice you do **not** need `http.Client.Host` unless you opt into OTLP tracing:
 
 ```blood
 namespace my_api
@@ -126,11 +136,28 @@ pub fn main() -> u8 {
 }
 ```
 
-## 6. Check, Export OpenAPI & Run
+## 6. Test, Run & Verify
 
 ```sh
-./scripts/check.sh
-blood build --dev . -o /tmp/my-api
-/tmp/my-api --export-openapi > openapi.json
-/tmp/my-api
+blood check && blood lint && blood test
+vein openapi --check --json
+vein doctor --strict --json
+blood run
 ```
+
+In a second terminal, try your new endpoint:
+
+```sh
+curl -i http://127.0.0.1:8080/healthz
+curl -i -X POST http://127.0.0.1:8080/notes \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Hello Vein"}'
+```
+
+## Next Steps
+
+- [What's New & Upgrading](/docs/upgrading) — coming from `v0.1.x`?
+- [Forms, Params & Static Files](/docs/web) — everyday HTTP helpers
+- [RFC 10008 HTTP `QUERY`](/docs/http-query) — safe, cacheable body-bearing queries
+- [Auth, Sessions & JWTs](/docs/auth) — protect HTTP, SSE, and WebSockets in one place
+- [Databases (`pkg/sql`)](/docs/data-sql) — wire SQLite or PostgreSQL safely

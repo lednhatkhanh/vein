@@ -1,19 +1,24 @@
-`vein.http` separates low-latency reactor work (`Inline`) from blocking/CPU work (`Worker`) with bounded `OffloadGate` backpressure (`503 + Retry-After`) and built-in 5-stage graceful shutdown (`ADR-006`, `ADR-017`, `ADR-024`).
+When slow database queries share the same event loop as `/healthz`, a traffic spike can make Kubernetes think your healthy server is dead. Vein fixes this by making every route choose its **execution lane** upfront — and draining connections cleanly when you deploy.
 
-## Request Lane Dispatch
+## Choose Your Lane: `.Inline` vs `.Worker`
+
+| Lane | Runs On | Best For | When Saturated |
+|---|---|---|---|
+| **`.Inline`** | HTTP reactor directly | `/healthz`, `/readyz`, fast pings, SSE, WebSockets | Never blocks behind slow DB calls |
+| **`.Worker`** | Bounded `WorkerPool` (`VEIN_WORKERS`) | Database queries, JSON/form decoding, CPU work, outbound HTTP | Sheds excess traffic with `503 + Retry-After` |
 
 ```mermaid
 flowchart LR
-    req["HTTP Request"] --> head["check_head"]
-    head --> inline[".Inline (Exchange / probes / SSE / WS)"]
+    req["HTTP Request"] --> head["Validate Head"]
+    head --> inline[".Inline (probes, SSE, WS)"]
     head --> gate["OffloadGate"]
     gate -->|permit| worker[".Worker (WorkerPool)"]
-    gate -->|saturated| shed["503 + Retry-After"]
+    gate -->|full| shed["503 + Retry-After"]
 ```
 
-## Declaring Routes & Probes
+## Bind Routes 1-to-1 with `routes_from_registry`
 
-Declare probes once in `schema.blood` via `reg.add_probes()`, and bind routes 1-to-1 in `app.blood` with `routes_from_registry`:
+Register probes once in `schema.blood` via `reg.add_probes()`, then pair every operation name to a numeric route ID in `app.blood`:
 
 ```blood
 pub const ROUTE_LIST_TASKS: u32 = 10u32
@@ -29,9 +34,11 @@ pub fn tasks_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
 }
 ```
 
-## Dispatching with Standard-Web Extractors & Probes
+`routes_from_registry` catches typos, missing routes, duplicate IDs, and path parameter mismatches **at startup** before binding a port.
 
-Use `path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `decode_json<T>`, `redirect(status, location)`, and `serve_static` (with dotfile `404` guard):
+## Dispatch Requests Cleanly
+
+Keep probes in `dispatch_inline` and application routes in `dispatch_worker`:
 
 ```blood
 pub layer TasksDispatcher(
@@ -54,8 +61,8 @@ pub layer TasksDispatcher(
         match eff_id {
             ROUTE_LIST_TASKS => {
                 let p = vein.http.require_scope(ctx, "tasks:read")?
-                let done_filter = vein.http.decode_query<ListTasksQuery>(req)?.done
-                let items = TaskStore.list(p.subject, done_filter, ctx.request_id)?
+                let filter = vein.http.decode_query<ListTasksQuery>(req)?
+                let items = TaskStore.list(p.subject, filter.done, ctx.request_id)?
                 http.Response.json<TaskListOutput>(200u16, TaskListOutput { tasks: items })
             },
             ROUTE_GET_TASK => {
@@ -77,22 +84,24 @@ pub layer TasksDispatcher(
 }
 ```
 
-## Readiness Probe & 5-Stage Shutdown
+For path params, query strings, HTML forms, redirects, and static files, see [Forms, Params & Static Files](/docs/web).
+
+## Zero-Downtime 5-Stage Graceful Shutdown
+
+When Kubernetes or your process manager sends `SIGTERM` or `SIGINT`, `ServiceRuntime` runs five ordered stages automatically:
 
 ```mermaid
 flowchart LR
     s1["1. /readyz -> 503"] --> s2["2. pre_stop_ms"]
     s2 --> s3["3. HTTP/SSE drain"]
     s3 --> s4["4. WS 1001 close"]
-    s4 --> s5["5a. OTLP -> 5b. logs"]
+    s4 --> s5["5. Flush traces & logs"]
 ```
 
-`ServiceRuntime` installs `shareable service ServerLifecycle` with signal masking before spawning worker pools:
+1. `/readyz` flips immediately to **`503 draining`** so load balancers stop sending new traffic.
+2. Optional `pre_stop_ms` waits briefly for load-balancer propagation.
+3. In-flight HTTP requests and SSE streams finish draining up to `drain_ms`.
+4. Open WebSocket clients receive RFC 6455 **`1001 Going Away`** close frames so they can reconnect cleanly.
+5. Any Unix domain socket file is removed, OTLP traces flush within `VEIN_OTLP_SHUTDOWN_TIMEOUT_MS` (if enabled), and async logs finish flushing before exit.
 
-1. `/readyz` flips immediately to **`503 draining`**.
-2. Optional `pre_stop_ms` waits for load-balancer propagation.
-3. `BoundServer` drains in-flight HTTP and SSE requests up to `drain_ms`.
-4. WebSockets receive RFC 6455 **`1001 Going Away`** close frames.
-5. Unix `.sock` is removed cleanly; Stage 5a runs bounded `flush_traces_bounded` (when `enable_otlp: true`, logging warnings while `AsyncDrain` is live), then Stage 5b stops and joins `AsyncDrain`.
-
-`svc.serve()` does **not** require `http.Client.Host`. Use `enable_otlp: true` + `svc.serve_with_otlp()` only when exporting OTLP spans.
+> **Opt-in OTLP:** Default `svc.serve()` needs **no** `http.Client.Host` and spawns no background OTLP task. Only when you set `enable_otlp: true` in `ServiceOptions` do you call `svc.serve_with_otlp()`. See [Logging & OTLP Tracing](/docs/observability).
