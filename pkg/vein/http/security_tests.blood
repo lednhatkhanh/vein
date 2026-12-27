@@ -710,3 +710,207 @@ test "fuzz: RFC 9651 Accept-Query, Content-Type, Accept, and Cache-Control helpe
     }
     let _ = has_cache_directive(.Some(s1), s2)
 }
+
+@derive(http.Query)
+priv struct SecFuzzQuery {
+    pub q: Option<str> = .None
+    pub n: Option<u64> = .None
+}
+
+test "security: redirect rejects non-ASCII and C1 controls, and ServiceRuntime.init validates/trims CLI --unix" {
+    let bad_locs: [str] = [
+        "/ok\x00",
+        "/ok\r\nX-Inject: 1",
+        "/ok space",
+        "/ok\x7f",
+        "/ok\u{0080}",
+        "/ok\u{009f}",
+        "/ok/café",
+        "//evil.example",
+        "/\\evil.example",
+        "https://evil.example",
+    ]
+    for i in 0..bad_locs.len() {
+        match try redirect(303u16, bad_locs[i]) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code() == "invalid_redirect",
+        }
+    }
+    let ok_res = redirect(303u16, "/next?tab=1&x=a%20b")?
+    assert ok_res.status == 303u16
+    assert ok_res.header("location") == .Some("/next?tab=1&x=a%20b")
+
+    // ServiceRuntime.init rejects >103-byte CLI --unix and trims valid CLI --unix.
+    let over_104 = std.text.repeat("s", 104u64)
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Live } {
+        match ServiceRuntime.init(ServiceOptions {
+            name: "unix-cli-bad",
+            args: .Some(["--unix", over_104]),
+            config_options: vein.config.LoadOptions { base_dir: "/missing", load_toml: false, load_dotenv: false },
+        }) {
+            .Exit(rc) => assert rc == 1u8,
+            .Run(r) => { r.release(); assert false },
+        }
+
+        match ServiceRuntime.init(ServiceOptions {
+            name: "unix-cli-trim",
+            args: .Some(["--unix", "  /tmp/vein-ok.sock  "]),
+            config_options: vein.config.LoadOptions { base_dir: "/missing", load_toml: false, load_dotenv: false },
+        }) {
+            .Run(r) => {
+                assert r.unix_socket == .Some("/tmp/vein-ok.sock")
+                r.release()
+            },
+            .Exit(_) => assert false,
+        }
+    }
+}
+
+test "property: QueryCache key invariants, CookiePolicy/CsrfPolicy, and redirect visible-ASCII" {
+    let sip_key = std.crypto.SipKey.from_bytes([7u8; 16])
+    let qc = QueryCache.new(sip_key, vein.config.QueryCacheConfig {
+        max_entries: 16u64,
+        max_bytes: vein.config.ByteSize { bytes: 2_048u64 },
+        ttl: vein.config.DurationMs { ms: 60_000u64 },
+    })?
+    defer { qc.close(); qc.release() }
+
+    verify.property(verify.TrialOptions { seed: 23u64, trials: 80u64 }) { mut t =>
+        let a = std.text.show(t.pick(100u64))
+        let b = std.text.show(t.pick(100u64))
+        let j1 = std.bytes.of_str("{\"a\":$a,\"b\":$b}")
+        let j2 = std.bytes.of_str("{\"b\":$b,\"a\":$a}")
+        let k1 = try qc.compute_key(1u32, "tenant-a", "application/json", "application/json", j1.view_of(), false)
+        let k2 = try qc.compute_key(1u32, "tenant-a", "application/json", "application/json", j2.view_of(), false)
+        let kt = try qc.compute_key(1u32, "tenant-b", "application/json", "application/json", j1.view_of(), false)
+        let key_ok = match (k1, k2, kt) {
+            (.Ok(v1), .Ok(v2), .Ok(vt)) => v1.digest == v2.digest && v1.digest != vt.digest,
+            _ => false,
+        }
+
+        // CookiePolicy: Production forces __Host- + Secure; SameSite=None forces Secure in all profiles.
+        let prod_mode = t.pick(2u64) == 1u64
+        let none_ss = t.pick(2u64) == 1u64
+        let profile = if prod_mode { vein.config.Profile.Production } else { vein.config.Profile.Development }
+        let ss = if none_ss { http.SameSite.None } else { http.SameSite.Lax }
+        let cp = CookiePolicy { base_name: "sid", profile, same_site: ss }
+        let name_ok = if prod_mode { cp.effective_name() == "__Host-sid" } else { cp.effective_name() == "sid" }
+        let sc_ok = match try cp.format_set_cookie("tok123") {
+            .Ok(sc) => (!prod_mode && !none_ss) || sc.contains("Secure"),
+            .Err(_) => false,
+        }
+
+        // CsrfPolicy: cross-site rejected on RequireBrowserOrigin; same-origin accepted.
+        let csrf = CsrfPolicy { profile }
+        let csrf_bad: Option<http.Request> = try sec_make_req(http.TestReq.post("/login/form").header("Sec-Fetch-Site", "cross-site"))
+        let csrf_good: Option<http.Request> = try sec_make_req(http.TestReq.post("/login/form").header("Sec-Fetch-Site", "same-origin"))
+        let csrf_ok = match (csrf_bad, csrf_good) {
+            (.Some(rb), .Some(rg)) => check_cookie_csrf(rb, csrf, .RequireBrowserOrigin).is_some()
+                && check_cookie_csrf(rg, csrf, .RequireBrowserOrigin).is_none(),
+            _ => false,
+        }
+
+        // Redirect visible ASCII preserved verbatim.
+        let ch_off = (t.pick(26u64)).to_u8()
+        let ch = std.bytes.Bytes.new()
+        ch.push_byte('/' )
+        ch.push_byte('a' + ch_off)
+        ch.push_byte('0' + (t.pick(10u64)).to_u8())
+        let loc = match try ch.to_str() {
+            .Ok(s) => s,
+            .Err(_) => "/a0",
+        }
+        let redir_ok = match try redirect(303u16, loc) {
+            .Ok(res) => res.header("location") == .Some(loc),
+            .Err(_) => false,
+        }
+        key_ok && name_ok && sc_ok && csrf_ok && redir_ok
+    }
+}
+
+@tag("fuzz")
+test "fuzz: extractors, static dotfile guard, redirect, and route compilation never trap" (seed: u64, mut t: std.Tape) {
+    let s1 = t.utf8(160u64)
+    let s2 = t.ascii(160u64)
+    let raw_bytes = t.bytes(160u64)
+
+    // 1. decode_query, decode_form, path_param (driven by fuzzed inputs), redirect.
+    let safe_q = std.bytes.Bytes.new()
+    for i in 0..s2.len() {
+        let b = s2.byte(i)
+        if b > 0x20u8 && b < 0x7fu8 {
+            safe_q.push_byte(b)
+        }
+    }
+    let q_str = match try safe_q.to_str() {
+        .Ok(qs) => qs,
+        .Err(_) => "",
+    }
+    let target_uri = "/x?q=$q_str"
+    let q_req_opt: Option<http.Request> = try sec_make_req(http.TestReq.get(target_uri))
+    match q_req_opt {
+        .Some(r) => {
+            let _ = try decode_query<SecFuzzQuery>(r)
+            let _ = try decode_form<SecFuzzQuery>(r)
+            let mr = r
+            let span_len = if q_str.len() < 16u64 { q_str.len().to_u32() } else { 16u32 }
+            mr.params[0] = std.bytes.Span { off: 0u32, len: span_len }
+            mr.param_count = 1u8
+            let _ = try path_param<str>(mr, 0u64, "id")
+        },
+        .None => (),
+    }
+    let form_req_opt: Option<http.Request> = try sec_make_req(
+        http.TestReq.post("/f")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body_bytes(raw_bytes.view_of())
+    )
+    match form_req_opt {
+        .Some(r) => { let _ = try decode_form<SecFuzzQuery>(r) },
+        .None => (),
+    }
+    match try redirect(303u16, s1) {
+        .Ok(res) => {
+            assert res.header("location") == .Some(s1.clone())
+            for i in 0..s1.len() {
+                let b = s1.byte(i)
+                assert b >= 0x21u8 && b < 0x7fu8
+            }
+        },
+        .Err(e) => assert e.code() == "invalid_redirect",
+    }
+
+    // 2. has_dotfile_segment & serve_static strictly over MemFs.
+    let _ = has_dotfile_segment(s1)
+    let _ = has_dotfile_segment(s2)
+    provide { std.sys.MemFs() } {
+        let _ = try std.sys.Fs.make_dir_all("/pub")
+        let _ = try std.sys.write_text("/pub/ok.txt", "hello")
+        let _ = try std.sys.write_text("/pub/.env", "SECRET=1")
+        let req_static_opt: Option<http.Request> = try sec_make_req(http.TestReq.get("/static/test"))
+        match req_static_opt {
+            .Some(r) => {
+                match try serve_static(r, "/pub", s1) {
+                    .Ok(res) => assert !has_dotfile_segment(s1) || res.status != 200u16,
+                    .Err(_) => (),
+                }
+                match try serve_static(r, "/pub", ".env") {
+                    .Ok(res) => assert res.status != 200u16,
+                    .Err(e) => assert error_status(e) == 404u16,
+                }
+            },
+            .None => (),
+        }
+    }
+
+    // 3. parse_http_method & CompiledRoutes.compile.
+    let _ = try parse_http_method(s2)
+    let pat = if s2.starts_with("/") { s2.clone() } else { "/$s2" }
+    let _ = try CompiledRoutes.compile(
+        [RouteSpec { id: 1u32, method: .Get, path: pat, lane: .Worker }],
+        [],
+        "Content-Type",
+        false,
+        1_048_576u64,
+    )
+}

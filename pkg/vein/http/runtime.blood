@@ -282,7 +282,12 @@ pub fn ServiceRuntime.init(
         .None => (),
     }
 
-    let runtime_cfg = match try vein.config.load_runtime_config(options.config_options) {
+    let cfg_opts = options.config_options.clone()
+    match find_cli_flag_value(args.view_of(), "--unix") {
+        .Some(p) => cfg_opts.overrides.push(("server.unix_socket", p)),
+        .None => (),
+    }
+    let runtime_cfg = match try vein.config.load_runtime_config(cfg_opts) {
         .Ok(c) => c,
         .Err(e) => {
             std.sys.Stdio.eprintln("${options.name}: invalid config: ${std.text.show(e)}")
@@ -310,9 +315,9 @@ pub fn ServiceRuntime.init(
     serve_cfg.options.problem_type_base_uri = options.problem_type_base_uri.clone()
     serve_cfg.options.www_authenticate = options.www_authenticate.clone()
 
-    let unix_opt: Option<str> = match find_cli_flag_value(args.view_of(), "--unix") {
-        .Some(p) => .Some(p),
-        .None => runtime_cfg.server.unix_socket.clone(),
+    let unix_opt: Option<str> = match runtime_cfg.server.unix_socket {
+        .Some(p) if !p.trim().is_empty() => .Some(p.trim()),
+        _ => .None,
     }
     let otlp_env_present = has_otlp_endpoint_env()
     let otlp_config: Option<otel.OtlpHttpConfig> = if options.enable_otlp && otlp_env_present {
@@ -536,8 +541,8 @@ priv fn serve_plain_core(
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let (drain_ch, has_drain) = take_drain_channel(rt)
     let sock_path = match rt.unix_socket {
-        .Some(s) => s.clone(),
-        .None => "",
+        .Some(s) if !s.trim().is_empty() => s.trim(),
+        _ => "",
     }
     let srv_cfg = rt.config.clone()
     let lc_srv = rt.lifecycle.share()
@@ -593,8 +598,8 @@ priv fn serve_otlp_core(
     std.sync.Channel.close(otlp_cfg_ch)
 
     let sock_path = match rt.unix_socket {
-        .Some(s) => s.clone(),
-        .None => "",
+        .Some(s) if !s.trim().is_empty() => s.trim(),
+        _ => "",
     }
     let srv_cfg = rt.config.clone()
     let lc_srv = rt.lifecycle.share()

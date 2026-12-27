@@ -441,3 +441,34 @@ test "parent_based ratio 0 drops roots but keeps remote sampled parents" {
         std.sync.Shared.release_mutex(move prod_ts)
     }
 }
+
+@tag("fuzz")
+test "fuzz: trace request_id, W3C header parsing, and URL credential sanitization never trap or leak" (seed: u64, mut t: std.Tape) {
+    let s1 = t.utf8(128u64)
+    let s2 = t.ascii(128u64)
+    let _ = validate_request_id(s1)
+    let _ = validate_request_id(s2)
+
+    let incoming = http.ClientHeaders.new()
+    let _ = try incoming.set("traceparent", s1)
+    let _ = try incoming.set("tracestate", s2)
+    let _ = try incoming.set("baggage", s1)
+    let ctx = vein.core.Context.new("req_fuzz", .Http)
+    let _ = apply_incoming_headers(mut ctx, incoming, PropagationConfig { baggage_allowlist: ["tenant", "region"] })
+
+    let _ = sanitize_url_credentials(s1)
+    let safe_user = std.bytes.Bytes.new()
+    for i in 0..s2.len() {
+        let b = s2.byte(i)
+        if b > 0x20u8 && b < 0x7fu8 && b != '@' && b != '/' && b != '?' && b != '#' && b != ':' && b != '\\' {
+            safe_user.push_byte(b)
+        }
+    }
+    let user_str = match try safe_user.to_str() {
+        .Ok(u) if !u.is_empty() => u,
+        _ => "alice",
+    }
+    let synthesized = "https://${user_str}:S3CR3T_CANARY@host.example/path?k=v"
+    let cleaned = sanitize_url_credentials(synthesized)
+    assert !cleaned.contains("S3CR3T_CANARY")
+}

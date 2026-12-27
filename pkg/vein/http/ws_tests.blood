@@ -532,3 +532,188 @@ test "WebSocket handshake, Origin allowlist, pipelined echo, fragmentation, room
     }
     assert saw_1001_shutdown
 }
+
+test "WsHub multi-task concurrent join/broadcast/evict/leave_all stress (zero sleep)" {
+    let sip_key = std.crypto.SipKey.from_bytes([21u8; 16])
+    let hub = WsHub.new(sip_key, 16u64, 64u64)
+    defer hub.close()
+
+    provide { std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        let waker = poller.waker(std.sys.Token { raw: 99u64 })?
+        defer waker.release()
+
+        let start_ch = std.sync.Channel.new<u8>(4u64)
+        defer std.sync.Channel.close_drain(move start_ch) { move _ => () }
+
+        let h0 = hub.share()
+        defer h0.close()
+        let h1 = hub.share()
+        defer h1.close()
+        let h2 = hub.share()
+        defer h2.close()
+        let h3 = hub.share()
+        defer h3.close()
+
+        let w0 = waker.share()
+        defer w0.release()
+        let w1 = waker.share()
+        defer w1.release()
+        let w2 = waker.share()
+        defer w2.release()
+        let w3 = waker.share()
+        defer w3.release()
+
+        scope {
+            let t0 = fork {
+                let _ = try start_ch.recv()
+                let ch = std.sync.Channel.new<WsOutbound>(2u64)
+                defer std.sync.Channel.close_drain(move ch) { move _ => () }
+                let ev = std.sync.Shared.new_atomic<bool>(false)
+                defer std.sync.Shared.release_atomic(move ev)
+                let s = WsSender { conn_id: http.ConnId { slot: 10u32, gen: 1u32 }, sink: ch.sink(), waker: w0.share(), evicted: ev.share() }
+                defer s.release()
+                for _ in 0..8 {
+                    let _ = try h0.join("alpha", s.share())
+                    let _ = h0.broadcast_text("alpha", "msg")
+                    let _ = h0.broadcast_binary("alpha", [1u8, 2u8])
+                    h0.leave_all(s.conn_id())
+                }
+            }
+            let t1 = fork {
+                let _ = try start_ch.recv()
+                let ch = std.sync.Channel.new<WsOutbound>(2u64)
+                defer std.sync.Channel.close_drain(move ch) { move _ => () }
+                let ev = std.sync.Shared.new_atomic<bool>(false)
+                defer std.sync.Shared.release_atomic(move ev)
+                let s = WsSender { conn_id: http.ConnId { slot: 11u32, gen: 1u32 }, sink: ch.sink(), waker: w1.share(), evicted: ev.share() }
+                defer s.release()
+                for _ in 0..8 {
+                    let _ = try h1.join("alpha", s.share())
+                    let _ = h1.broadcast_text("alpha", "hi")
+                    let _ = h1.broadcast_text("alpha", "overflow1")
+                    let _ = h1.broadcast_text("alpha", "overflow2")
+                    h1.leave_all(s.conn_id())
+                }
+            }
+            let t2 = fork {
+                let _ = try start_ch.recv()
+                let ch = std.sync.Channel.new<WsOutbound>(4u64)
+                defer std.sync.Channel.close_drain(move ch) { move _ => () }
+                let ev = std.sync.Shared.new_atomic<bool>(false)
+                defer std.sync.Shared.release_atomic(move ev)
+                let s = WsSender { conn_id: http.ConnId { slot: 12u32, gen: 1u32 }, sink: ch.sink(), waker: w2.share(), evicted: ev.share() }
+                defer s.release()
+                for _ in 0..8 {
+                    let _ = try h2.join("beta", s.share())
+                    let _ = h2.broadcast_binary("beta", [9u8])
+                    h2.leave_all(s.conn_id())
+                }
+            }
+            let t3 = fork {
+                let _ = try start_ch.recv()
+                let ch = std.sync.Channel.new<WsOutbound>(1u64)
+                defer std.sync.Channel.close_drain(move ch) { move _ => () }
+                let ev = std.sync.Shared.new_atomic<bool>(false)
+                defer std.sync.Shared.release_atomic(move ev)
+                let s = WsSender { conn_id: http.ConnId { slot: 13u32, gen: 1u32 }, sink: ch.sink(), waker: w3.share(), evicted: ev.share() }
+                defer s.release()
+                for _ in 0..8 {
+                    let _ = try h3.join("beta", s.share())
+                    let _ = h3.broadcast_text("alpha", "cross")
+                    let _ = h3.broadcast_text("beta", "slow1")
+                    let _ = h3.broadcast_text("beta", "slow2")
+                    h3.leave_all(s.conn_id())
+                }
+            }
+            for _ in 0..4 {
+                let _ = start_ch.try_send(1u8)
+            }
+            std.tasks.Task.join_ok(move t0)
+            std.tasks.Task.join_ok(move t1)
+            std.tasks.Task.join_ok(move t2)
+            std.tasks.Task.join_ok(move t3)
+        }
+        assert hub.member_count("alpha") == 0u64
+        assert hub.member_count("beta") == 0u64
+    }
+}
+
+test "WebSocket connect/disconnect burst exercises reap_finished_ws cleanly" {
+    let hub = WsHub.new(std.crypto.SipKey.from_bytes([22u8; 16]))
+    defer hub.close()
+    let hub_srv = hub.share()
+    defer hub_srv.close()
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 22u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(22u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let port_ch = std.sync.Channel.new<u16>(1u64)
+    defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let lc_srv = lc.share()
+    defer lc_srv.release()
+    let cfg = ServeConfig {
+        port: 0u16,
+        workers: 2u64,
+        max_in_flight: 16u64,
+        drain_ms: 500u64,
+        max_ws_connections: 8u64,
+    }
+    provide {
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.SseHub.None,
+        WsTestDispatcher(hub_srv),
+    } {
+        scope {
+            let srv = fork {
+                serve_tcp_with_lifecycle(cfg, lc_srv, { h => let _ = port_ch.try_send(h.port()) }, { => () })
+            }
+            match try port_ch.recv() {
+                .Err(_) => {
+                    lc.request_shutdown()
+                    let _ = std.tasks.Task.join_ok(move srv)
+                    assert false
+                },
+                .Ok(p) => {
+                    let mask: [u8; 4] = [0x12u8, 0x34u8, 0x56u8, 0x78u8]
+                    let close_frame = http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, [0x03u8, 0xe8u8], .Some(mask))
+                    let ok = try {
+                        for _ in 0..10 {
+                            let (fd, tail, head) = ws_upgrade_raw(p, "/ws/chat", "https://app.example", [])?
+                            defer std.sys.Net.close_quiet(move fd)
+                            assert head.starts_with("HTTP/1.1 101")
+                            std.sys.Net.send(fd, close_frame.view_of())?
+                            let _ = recv_one_ws_frame(fd, mut tail)?
+                        }
+                        true
+                    } catch {
+                        std.sys.IoError { .. } => false,
+                    }
+                    lc.request_shutdown()
+                    let rc = std.tasks.Task.join_ok(move srv)
+                    assert ok
+                    assert rc == 0u8
+                },
+            }
+        }
+        assert hub.member_count("room1") == 0u64
+    }
+}

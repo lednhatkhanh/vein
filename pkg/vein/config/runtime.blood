@@ -215,6 +215,23 @@ pub fn validate_runtime_config(runtime_config: RuntimeConfig) fails { config.Err
     if runtime_config.server.workers == 0u64 {
         push_validation_issue(mut err, "server.workers", "must be >= 1")
     }
+    match runtime_config.server.unix_socket {
+        .Some(raw_sock) if !raw_sock.trim().is_empty() => {
+            let has_nul = for i in 0..raw_sock.len() {
+                if raw_sock.byte(i) == 0u8 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if has_nul {
+                push_validation_issue(mut err, "server.unix_socket", "must not contain NUL bytes")
+            } else if raw_sock.len() > 103u64 {
+                push_validation_issue(mut err, "server.unix_socket", "must be <= 103 UTF-8 bytes (macOS sun_path limit)")
+            }
+        },
+        _ => (),
+    }
     if runtime_config.server.max_in_flight == 0u64 {
         push_validation_issue(mut err, "server.max_in_flight", "must be >= 1")
     }
