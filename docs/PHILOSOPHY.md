@@ -2,7 +2,7 @@
 
 > **Required reading before proposing or making any architectural, API, or behavioral change in Vein.**
 >
-> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker & active toolchain pin), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
+> Companion docs: [README.md](../README.md) (overview & quick start), [DECISIONS.md](./DECISIONS.md) (settled ADRs), [PLAN.md](../PLAN.md) (architecture reference), [ROADMAP.md](../ROADMAP.md) (official tracker & active toolchain pin), [upstream-blood.md](./upstream-blood.md) (upstream Blood blockers & stopgaps), [AGENTS.md](../AGENTS.md) (agent work-loop & rules).
 
 ---
 

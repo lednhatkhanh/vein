@@ -201,4 +201,4 @@ Tracked canonically in [ROADMAP.md](./ROADMAP.md):
 | [ROADMAP.md](./ROADMAP.md) — Official tracker | [AGENTS.md](./AGENTS.md) — Rules & work-loop | [docs/DECISIONS.md](./docs/DECISIONS.md) — `ADR-001`–`ADR-025` |
 | [PLAN.md](./PLAN.md) — Architecture & risks | [skills/vein/SKILL.md](./skills/vein/SKILL.md) — Cheat sheet | [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 principles & checklist |
 | [docs/benchmarks.md](./docs/benchmarks.md) — 2×3 benchmarks | [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Contributor runbook | [docs/spike-notes.md](./docs/spike-notes.md) — Blood `v0.0.23`–`v0.0.26` mechanics |
-| [SECURITY.md](./SECURITY.md) · [CHANGELOG.md](./CHANGELOG.md) | `blood map --sig 'vein.*'` | [LICENSE](./LICENSE) (MIT) |
+| [SECURITY.md](./SECURITY.md) · [CHANGELOG.md](./CHANGELOG.md) | `blood map --sig 'vein.*'` | [docs/upstream-blood.md](./docs/upstream-blood.md) — Upstream Blood blockers & stopgaps · [LICENSE](./LICENSE) (MIT) |
