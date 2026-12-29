@@ -30,7 +30,7 @@ pub fn docs_routes() -> Vec<vein.http.RouteSpec> {
     routes.push(vein.http.RouteSpec { id: ROUTE_DOC_PAGE, method: .Get, path: "/docs/{slug}", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/html", "text/markdown"], op_name: "docs_page" })
     routes.push(vein.http.RouteSpec { id: ROUTE_LLMS_TXT, method: .Get, path: "/llms.txt", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/plain"], op_name: "docs_llms_txt" })
     routes.push(vein.http.RouteSpec { id: ROUTE_LLMS_FULL_TXT, method: .Get, path: "/llms-full.txt", lane: .Inline, body_plan: .Discard, produced_media_types: ["text/plain"], op_name: "docs_llms_full_txt" })
-    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_FILE, method: .Get, path: "/static/{file}", lane: .Worker, body_plan: .Discard, produced_media_types: ["text/css", "application/javascript"], op_name: "docs_static_file" })
+    routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_FILE, method: .Get, path: "/static/{file}", lane: .Worker, body_plan: .Discard, produced_media_types: ["text/css", "application/javascript", "video/mp4"], op_name: "docs_static_file" })
     routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_LOGO, method: .Get, path: "/static/logo/{file}", lane: .Worker, body_plan: .Discard, produced_media_types: ["image/svg+xml"], op_name: "docs_static_logo" })
     routes.push(vein.http.RouteSpec { id: ROUTE_STATIC_ILLUST, method: .Get, path: "/static/illustrations/{file}", lane: .Worker, body_plan: .Discard, produced_media_types: ["image/png"], op_name: "docs_static_illust" })
     routes

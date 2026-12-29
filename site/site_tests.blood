@@ -18,6 +18,7 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
         std.sys.write_text(std.path.join(static_dir, "site.css"), ":root { --ground: #0a0a0a; }\n")?
         std.sys.write_text(std.path.join(static_dir, "site.js"), "console.log('vein');\n")?
         std.sys.write_text(std.path.join(static_dir, "dither-anim.js"), "console.log('dither');\n")?
+        std.sys.write_text(std.path.join(static_dir, "vein.mp4"), "ftypisom")?
         std.sys.write_text(std.path.join(logo_dir, "vein-favicon.svg"), "<svg></svg>\n")?
 
         let snapshot = build_site_snapshot(content_dir)
@@ -41,7 +42,13 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
                 assert !home_text.contains("hx-boost")
                 assert !home_text.contains("data-toc-heading")
                 assert home_text.contains("VEIN")
-                assert home_text.contains("92,585 RPS")
+                assert home_text.contains("103,229 RPS")
+                assert home_text.contains("id=\"vein-release-reel\"")
+                assert home_text.contains("src=\"/static/vein.mp4\"")
+                assert home_text.contains("data-reel-seek=\"2.5\"")
+                assert home_text.contains("Capability Ceilings")
+                assert home_text.contains("5-Stage Shutdown")
+                assert home_text.contains("Security Boundary")
                 assert home_text.contains("ServiceRuntime")
                 assert home_text.contains("id=\"vein-stamp-ink\"")
                 assert home_text.contains("tk-k")
@@ -60,19 +67,19 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
                 let bench = app.get("/benchmarks")
                 vein.test.expect_status(bench, 200u16)?
                 let bench_text = bench.body_text()?
-                assert bench_text.contains("92,585")
-                assert bench_text.contains("57,796")
-                assert bench_text.contains("57,394")
-                assert bench_text.contains("58,414")
-                assert bench_text.contains("6.6 MiB")
-                assert bench_text.contains("23.0 MiB")
-                assert bench_text.contains("9.3 MiB")
-                assert bench_text.contains("style=\"width:94.2%;\"")
-                assert bench_text.contains("style=\"width:69.9%;\"")
-                assert bench_text.contains("style=\"width:79.2%;\"")
-                assert bench_text.contains("style=\"width:89.2%;\"")
-                assert bench_text.contains("style=\"width:28.7%;\"")
-                assert bench_text.contains("style=\"width:40.3%;\"")
+                assert bench_text.contains("103,229")
+                assert bench_text.contains("60,230")
+                assert bench_text.contains("59,125")
+                assert bench_text.contains("57,409")
+                assert bench_text.contains("6.2 MiB")
+                assert bench_text.contains("24.4 MiB")
+                assert bench_text.contains("9.6 MiB")
+                assert bench_text.contains("style=\"width:88.5%;\"")
+                assert bench_text.contains("style=\"width:63.7%;\"")
+                assert bench_text.contains("style=\"width:76.7%;\"")
+                assert bench_text.contains("style=\"width:80.5%;\"")
+                assert bench_text.contains("style=\"width:25.5%;\"")
+                assert bench_text.contains("style=\"width:39.3%;\"")
                 assert !bench_text.contains("OpenAPI 3.1")
                 assert !bench_text.contains("QueryPolicy")
                 assert !bench_text.contains("--spec 3.2")
@@ -141,6 +148,10 @@ test "vein-docs serves homepage, docs, benchmarks, markdown negotiation, llms bu
                 let dither_js = app.get("/static/dither-anim.js")
                 vein.test.expect_status(dither_js, 200u16)?
 
+                let video_res = app.get("/static/vein.mp4")
+                vein.test.expect_status(video_res, 200u16)?
+                assert (video_res.header("content-type") ?? "").contains("video/mp4")
+
                 let fav = app.get("/static/logo/vein-favicon.svg")
                 vein.test.expect_status(fav, 200u16)?
             }?
@@ -157,13 +168,14 @@ test "vein-docs export_static writes multi-page HTML, Markdown, llms bundles, an
         std.sys.write_text("/static/site.css", ":root { --ground: #000; }\n")?
         std.sys.write_text("/static/site.js", "console.log('ok');\n")?
         std.sys.write_text("/static/dither-anim.js", "console.log('dither');\n")?
+        std.sys.write_text("/static/vein.mp4", "ftypisom")?
         let pages = load_pages("/content")
         let count = export_static("/dist", pages.view_of(), "/static")?
         assert count >= 30u64
         assert std.sys.Fs.read_text("/dist/index.html")?.contains("<!DOCTYPE html>")
         assert !std.sys.Fs.read_text("/dist/index.html")?.contains("hx-boost")
         assert std.sys.Fs.read_text("/dist/index.md")?.contains("# Vein Static")
-        assert std.sys.Fs.read_text("/dist/benchmarks/index.html")?.contains("92,585")
+        assert std.sys.Fs.read_text("/dist/benchmarks/index.html")?.contains("103,229")
         assert std.sys.Fs.read_text("/dist/docs/http-query/index.html")?.contains("RFC 10008 HTTP QUERY")
         assert std.sys.Fs.read_text("/dist/docs/http-query/index.html")?.contains("<h2 id=\"query\">Query</h2>")
         assert std.sys.Fs.read_text("/dist/docs/http-query.md")?.contains("routes_from_registry")
@@ -172,6 +184,7 @@ test "vein-docs export_static writes multi-page HTML, Markdown, llms bundles, an
         assert std.sys.Fs.read_text("/dist/static/site.css")?.contains("--ground")
         assert std.sys.Fs.read_text("/dist/static/site.js")?.contains("console.log")
         assert std.sys.Fs.read_text("/dist/static/dither-anim.js")?.contains("dither")
+        assert std.sys.Fs.read_text("/dist/static/vein.mp4")?.contains("ftypisom")
         assert std.sys.Fs.read_text("/dist/404.html")?.contains("404")
         assert std.sys.Fs.read_text("/dist/.nojekyll")? == ""
     }
@@ -200,6 +213,7 @@ test "vein-docs export_static prefixes URLs with --base-path for GitHub Pages" {
         assert home.contains("href=\"/vein/docs/auth\"")
         assert home.contains("href=\"/vein/benchmarks\"")
         assert home.contains("src=\"/vein/static/illustrations/band-1-lanes-dark.png\"")
+        assert home.contains("src=\"/vein/static/vein.mp4\"")
         assert home.contains("\"url\":\"/vein/benchmarks\"")
         assert home.contains("\"url\":\"/vein/docs/http-query#query\"")
         assert home.contains("localStorage.getItem('vein-theme')")

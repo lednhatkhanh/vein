@@ -42,6 +42,7 @@ jobs:
           test -s ./dist/llms.txt
           test -s ./dist/llms-full.txt
           test -s ./dist/404.html
+          test -s ./dist/static/vein.mp4
           test -f ./dist/.nojekyll
 
       - name: Upload Pages artifact
