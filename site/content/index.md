@@ -22,13 +22,13 @@ Vein gives you **RFC 10008 HTTP `QUERY`** with multi-pod caching, everyday **for
 - [Logging & OTLP Tracing](/docs/observability) · [Databases (`pkg/sql`)](/docs/data-sql) · [Testing & `vein-cli`](/docs/cli-testing)
 - [All Guides](/guides) · [Packages](/packages) · [Benchmarks](/benchmarks) · [Raw Markdown](/index.md) · [`/llms.txt`](/llms.txt) · [`/llms-full.txt`](/llms-full.txt)
 
-## Performance Snapshot (`v0.2.0` baseline)
+## Performance Snapshot (`v0.3.0` · Blood `0.0.26`)
 
 Apple M5 Pro (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `VEIN_LOG=error`, zero safety shortcuts disabled):
 
-- **`GET /ping` (Inline):** `92,585` RPS (`0.133 ms` p50, `0.572 ms` p99) vs Go `net/http` `64,689` / Rust Axum `87,243`
-- **`POST /items/{id}`:** `57,796` RPS (`0.711 ms` p99) vs Go `54,877` / Axum `73,009`
-- **`QUERY /search` hit / miss:** `57,394` / `58,414` RPS vs Go `52,988` / `47,255` / Axum `64,311` / `71,774`
-- **RSS:** `6.6 MiB` (vs Go `23.0 MiB`, Axum `9.3 MiB`)
+- **`GET /ping` (Inline):** `103,229` RPS (`0.117 ms` p50, `0.499 ms` p99) vs Go `net/http` `65,802` / Rust Axum `91,309`
+- **`POST /items/{id}`:** `60,230` RPS (`0.651 ms` p99) vs Go `56,378` / Axum `78,530`
+- **`QUERY /search` hit / miss:** `59,125` / `57,409` RPS vs Go `56,639` / `50,696` / Axum `73,433` / `72,198`
+- **RSS:** `6.2 MiB` (vs Go `24.4 MiB`, Axum `9.6 MiB`)
 
 See the full 12-row matrix and methodology at [Benchmarks](/benchmarks).

@@ -96,15 +96,15 @@ blood build --dev cmd/vein-cli -o /tmp/vein
 
 ## Performance
 
-Measured on **Apple M5 Pro** (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `VEIN_LOG=error`) with **zero Vein safety shortcuts disabled** (`ServiceRuntime`, `CompiledRoutes`, `Redactor`, `Tracer.Batch`, duplicate-key `canonicalize_json`, and keyed SipHash `QueryCache`).
+Measured on **Apple M5 Pro** (`arm64`, 18 cores, 48 GiB, `c=16`, loopback HTTP/1.1 keep-alive, `VEIN_LOG=error`) with **zero Vein safety shortcuts disabled** (`ServiceRuntime`, `CompiledRoutes`, `Redactor`, `Tracer`, duplicate-key `canonicalize_json`, and keyed SipHash `QueryCache`).
 
 | Workload | Vein (`--release --opt 3`) | Go `net/http` (`1.27.5`) | Rust Axum (`0.8.9`) |
 |---|---:|---:|---:|
-| `GET /ping` (Inline RPS) | **92,585** (`0.133 ms` p50) | 64,689 (`0.204 ms` p50) | 87,243 (`0.147 ms` p50) |
-| `POST /items/{id}` (RPS) | 57,796 (`0.711 ms` p99) | 54,877 (`0.844 ms` p99) | **73,009** (`0.671 ms` p99) |
-| `QUERY /search` hit (RPS) | 57,394 (`0.726 ms` p99) | 52,988 (`0.854 ms` p99) | **64,311** (`0.804 ms` p99) |
-| `QUERY /search` miss (RPS) | 58,414 (`0.693 ms` p99) | 47,255 (`0.897 ms` p99) | **71,774** (`0.692 ms` p99) |
-| Resident Memory RSS | **6.6 MiB** | 23.0 MiB | 9.3 MiB |
+| `GET /ping` (Inline RPS) | **103,229** (`0.117 ms` p50) | 65,802 (`0.199 ms` p50) | 91,309 (`0.141 ms` p50) |
+| `POST /items/{id}` (RPS) | 60,230 (`0.651 ms` p99) | 56,378 (`0.802 ms` p99) | **78,530** (`0.626 ms` p99) |
+| `QUERY /search` hit (RPS) | 59,125 (`0.661 ms` p99) | 56,639 (`0.784 ms` p99) | **73,433** (`0.643 ms` p99) |
+| `QUERY /search` miss (RPS) | 57,409 (`0.674 ms` p99) | 50,696 (`0.848 ms` p99) | **72,198** (`0.671 ms` p99) |
+| Resident Memory RSS | **6.2 MiB** | 24.4 MiB | 9.6 MiB |
 
 > Full 12-row matrix, methodology, fairness caveats, `@budget(max_heap_allocs: 0)` microbenchmarks, and reproduction script (`./benchmarks/run.sh`): **[docs/benchmarks.md](./docs/benchmarks.md)**.
 

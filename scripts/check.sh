@@ -50,6 +50,7 @@ test -f "$TMPDIR_BUILD/site-dist/.nojekyll"
 test -s "$TMPDIR_BUILD/site-dist/static/site.css"
 test -s "$TMPDIR_BUILD/site-dist/static/site.js"
 test -s "$TMPDIR_BUILD/site-dist/static/dither-anim.js"
+test -s "$TMPDIR_BUILD/site-dist/static/vein.mp4"
 test -s "$TMPDIR_BUILD/site-dist/static/logo/vein-favicon.svg"
 for slug in architecture http-lanes http-query realtime; do
     grep -q '<figure class="mermaid-diagram">' "$TMPDIR_BUILD/site-dist/docs/$slug/index.html"
