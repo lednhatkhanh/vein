@@ -99,15 +99,6 @@
       }
     },
     {
-      "name": "EmptyOutput",
-      "doc": "Empty redirect response body",
-      "kind": {
-        "OutputObject": {
-          "fields": []
-        }
-      }
-    },
-    {
       "name": "UserOutput",
       "doc": "",
       "kind": {
@@ -441,7 +432,7 @@
       "doc": "Browser HTML form login returning 303 redirect with opaque session cookie",
       "deprecated": null,
       "input_type": "CredentialsForm",
-      "output_type": "EmptyOutput",
+      "output_type": null,
       "idempotent": false,
       "http": {
         "method": "POST",

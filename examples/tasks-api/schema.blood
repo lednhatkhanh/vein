@@ -41,7 +41,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         name: "list_tasks",
         kind: .Query,
         doc: "List tasks belonging to the authenticated principal",
-        output_type: "TaskListOutput",
+        output_type: .Some("TaskListOutput"),
         idempotent: true,
         http: .Some(vein.core.HttpBinding {
             method: "GET",
@@ -58,7 +58,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Create a new task for the authenticated principal",
         input_type: .Some("CreateTaskInput"),
-        output_type: "Task",
+        output_type: .Some("Task"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/tasks", lane: .Worker, success_status: 201u16 }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:write"] }] },
     })
@@ -66,7 +66,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         name: "get_task",
         kind: .Query,
         doc: "Fetch a single task by ID",
-        output_type: "Task",
+        output_type: .Some("Task"),
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/tasks/{id}", lane: .Worker }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:read"] }] },
@@ -76,7 +76,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Update a task title or completion status",
         input_type: .Some("UpdateTaskInput"),
-        output_type: "Task",
+        output_type: .Some("Task"),
         http: .Some(vein.core.HttpBinding { method: "PATCH", path: "/tasks/{id}", lane: .Worker }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:write"] }] },
     })
@@ -84,7 +84,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         name: "delete_task",
         kind: .Mutation,
         doc: "Delete a task owned by the authenticated principal",
-        output_type: "DeleteTaskOutput",
+        output_type: .Some("DeleteTaskOutput"),
         http: .Some(vein.core.HttpBinding { method: "DELETE", path: "/tasks/{id}", lane: .Worker }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy", scopes: ["tasks:write"] }] },
     })
@@ -93,7 +93,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         kind: .Query,
         doc: "Search tasks belonging to the authenticated principal via RFC 10008 QUERY",
         input_type: .Some("SearchTasksInput"),
-        output_type: "TaskListOutput",
+        output_type: .Some("TaskListOutput"),
         idempotent: true,
         http: .Some(vein.core.HttpBinding {
             method: "QUERY",

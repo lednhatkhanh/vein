@@ -297,13 +297,22 @@ pub fn routes_from_registry(
             .Buffer { max_bytes: hb.max_body }
         }
 
+        let eff_max_body: Option<u64> = if entry.ws.is_some() || zero_body {
+            match hb.max_body {
+                .Some(n) => .Some(n),
+                .None => .Some(0u64),
+            }
+        } else {
+            hb.max_body
+        }
+
         out.push(RouteSpec {
             id: entry.id,
             method,
             path: hb.path.clone(),
             lane: hb.lane,
             body_plan,
-            max_body: hb.max_body,
+            max_body: eff_max_body,
             is_form,
             accepted_media_types: accepted,
             produced_media_types: produced,
@@ -345,6 +354,79 @@ pub struct CompiledRoutes {
     pub routes: Vec<RouteSpec>
     pub paths: Vec<PathDiscovery>
     pub cors_config: http.CorsConfig
+    pub default_max_body: u64 = 1_048_576u64
+}
+
+priv fn check_supported_body_plan(index: u64, path: str, plan: http.BodyPlan) fails { http.RouteConflict } {
+    match plan {
+        .Spool | .Pipe => {
+            fail .InvalidPattern {
+                index,
+                path: path.clone(),
+                reason: "BodyPlan.Spool and BodyPlan.Pipe are not supported",
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn resolve_route_max_body(
+    index: u64,
+    r: RouteSpec,
+    default_max: u64,
+) -> (u64, http.BodyPlan) fails { http.RouteConflict } {
+    check_supported_body_plan(index, r.path, r.body_plan)?
+    if r.ws.is_some() || r.body_plan == .Discard {
+        match r.max_body {
+            .Some(n) if n > 0u64 => {
+                fail .InvalidPattern {
+                    index,
+                    path: r.path.clone(),
+                    reason: "zero-body or WebSocket route cannot set non-zero max_body ($n)",
+                }
+            },
+            _ => (),
+        }
+        match r.body_plan {
+            .Buffer { max_bytes: .Some(n) } | .Worker { max_bytes: .Some(n) } if n > 0u64 => {
+                fail .InvalidPattern {
+                    index,
+                    path: r.path.clone(),
+                    reason: "zero-body or WebSocket route cannot set non-zero body_plan max_bytes ($n)",
+                }
+            },
+            _ => return (0u64, .Discard),
+        }
+    }
+    let (is_worker, plan_max) = match r.body_plan {
+        .Buffer { max_bytes } => (false, max_bytes),
+        .Worker { max_bytes } => (true, max_bytes),
+        .Discard | .Spool | .Pipe => return (0u64, .Discard),
+    }
+    match (r.max_body, plan_max) {
+        (.Some(a), .Some(b)) if a != b => {
+            fail .InvalidPattern {
+                index,
+                path: r.path.clone(),
+                reason: "route max_body ($a) conflicts with body_plan max_bytes ($b)",
+            }
+        },
+        _ => (),
+    }
+    let eff_max = r.max_body ?? plan_max ?? default_max
+    if eff_max > default_max {
+        fail .InvalidPattern {
+            index,
+            path: r.path.clone(),
+            reason: "route max_body ($eff_max) exceeds server default_max_body ($default_max)",
+        }
+    }
+    let synced_plan: http.BodyPlan = if is_worker {
+        .Worker { max_bytes: .Some(eff_max) }
+    } else {
+        .Buffer { max_bytes: .Some(eff_max) }
+    }
+    (eff_max, synced_plan)
 }
 
 priv fn push_unique_str(mut list: Vec<str>, val: str) {
@@ -419,16 +501,6 @@ pub fn CompiledRoutes.compile(
                 reason: "route cannot combine sensitive with trust_body_keyed_shared_cache",
             }
         }
-        match r.body_plan {
-            .Spool | .Pipe => {
-                fail .InvalidPattern {
-                    index: i,
-                    path: r.path.clone(),
-                    reason: "BodyPlan.Spool and BodyPlan.Pipe are not implemented in v0.2.0",
-                }
-            },
-            _ => (),
-        }
         match r.ws {
             .Some(ws_opts) => {
                 if r.method != .Get || r.lane != .Inline {
@@ -452,17 +524,7 @@ pub fn CompiledRoutes.compile(
             .None => (),
         }
 
-        let eff_max = r.max_body ?? default_max_body
-        let eff_plan: http.BodyPlan = if r.ws.is_some() {
-            .Discard
-        } else {
-            match r.body_plan {
-                .Discard => .Discard,
-                .Buffer { max_bytes } => .Buffer { max_bytes: .Some(max_bytes ?? eff_max) },
-                .Worker { max_bytes } => .Worker { max_bytes: .Some(max_bytes ?? eff_max) },
-                .Spool | .Pipe => .Discard,
-            }
-        }
+        let (eff_max, eff_plan) = resolve_route_max_body(i, r, default_max_body)?
         let mr = r.clone()
         mr.max_body = .Some(eff_max)
         mr.body_plan = eff_plan
@@ -526,7 +588,7 @@ pub fn CompiledRoutes.compile(
     }
 
     let cors_config = cors_config_for_routes(origins, allow_headers, materialized.view_of(), allow_credentials)
-    CompiledRoutes { routes: materialized, paths, cors_config }
+    CompiledRoutes { routes: materialized, paths, cors_config, default_max_body }
 }
 
 pub fn CompiledRoutes.find_path_by_options_id(compiled: CompiledRoutes, route_id: u32) -> Option<PathDiscovery> {
@@ -557,20 +619,18 @@ pub fn CompiledRoutes.find_path(compiled: CompiledRoutes, path: str) -> Option<P
 pub fn register_compiled_routes(mut b: http.RouterBuilder, compiled: CompiledRoutes) fails { http.RouteConflict } {
     for i in 0..compiled.routes.len() {
         let r = compiled.routes[i]
+        check_supported_body_plan(i, r.path, r.body_plan)?
+        // For default-capped body routes, pass `max_bytes: .None` to `pkg/http` so
+        // `Exchange.check_head` (`check_request_head`) runs before Layer 1's bare 413 refusal
+        // and emits RFC 9457 `payload_too_large` + telemetry, while `http.Config.max_body`
+        // enforces the identical ceiling on chunked bodies.
         let eff_plan: http.BodyPlan = if r.ws.is_some() {
             .Discard
         } else {
             match r.body_plan {
-                .Discard => .Discard,
-                .Buffer { max_bytes } => .Buffer { max_bytes },
-                .Worker { max_bytes } => .Worker { max_bytes },
-                .Spool | .Pipe => {
-                    fail .InvalidPattern {
-                        index: i,
-                        path: r.path.clone(),
-                        reason: "BodyPlan.Spool and BodyPlan.Pipe are not implemented in v0.2.0",
-                    }
-                },
+                .Buffer { max_bytes: .Some(m) } if m == compiled.default_max_body => .Buffer { max_bytes: .None },
+                .Worker { max_bytes: .Some(m) } if m == compiled.default_max_body => .Worker { max_bytes: .None },
+                other => other,
             }
         }
         b.add_with_plan(r.method, r.path, r.id, eff_plan)?

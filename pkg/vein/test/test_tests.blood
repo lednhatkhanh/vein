@@ -453,10 +453,10 @@ test "StaticAuth exercises real AuthLayer and OpDef.security rules" {
     let reg = vein.core.Registry.new("st", "0.1.0")
     reg.add_type(vein.core.TypeDef.output("Out", [vein.core.FieldDef.str("ok")]))
     reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "bearer", kind: .HttpBearer {} })
-    reg.add_op(vein.core.OpDef { name: "health", kind: .Query, output_type: "Out", http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }), security: .Public })
-    reg.add_op(vein.core.OpDef { name: "ready", kind: .Query, output_type: "Out", http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }), security: .Public })
+    reg.add_op(vein.core.OpDef { name: "health", kind: .Query, output_type: .Some("Out"), http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }), security: .Public })
+    reg.add_op(vein.core.OpDef { name: "ready", kind: .Query, output_type: .Some("Out"), http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }), security: .Public })
     reg.add_op(vein.core.OpDef {
-        name: "secret", kind: .Query, output_type: "Out",
+        name: "secret", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/secret", lane: .Inline }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["read"] }] },
     })
@@ -489,6 +489,58 @@ test "StaticAuth exercises real AuthLayer and OpDef.security rules" {
     provide { std.sys.Clock.Test, Harness.Runtime(h), StaticAuth(vein.core.Principal { subject: "alice", scopes: [] }, "bearer"), SecuredSampleDispatcher, vein.http.AuthLayer(policy) } {
         with_app(h) { app =>
             expect_problem(app.get("/secret"), 403u16, "forbidden")?
+        }?
+    }
+}
+
+priv layer BodyLimitTestDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {
+    fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
+        [
+            vein.http.RouteSpec {
+                id: 1u32,
+                method: .Post,
+                path: "/upload",
+                lane: .Worker,
+                body_plan: .Worker {},
+                accepted_media_types: ["text/plain"],
+            },
+        ]
+    }
+    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+    fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
+        if route_id == 1u32 {
+            return http.Response.ok(std.text.show(req.body_bytes().len()))
+        }
+        fail vein.core.not_found("route", std.text.show(route_id))
+    }
+}
+
+test "HarnessConfig.max_body_bytes threads through CompiledRoutes and http.TestServer (>1 MiB allowed, low cap 413)" {
+    // 1. Custom 2 MiB cap lets a >1 MiB payload succeed through Harness + http.TestServer.
+    let big_len = 1_100_000u64
+    let big_body = std.text.repeat("a", big_len)
+    let h_big = Harness.new(HarnessConfig { max_body_bytes: 2_097_152u64 })
+    defer h_big.close()
+    provide { std.sys.Clock.Test, Harness.Runtime(h_big), BodyLimitTestDispatcher } {
+        with_app(h_big) { app =>
+            let res = app.call(http.TestReq.post("/upload").header("Content-Type", "text/plain").body_text(big_body))
+            expect_status(res, 200u16)?
+            assert res.body_text()? == std.text.show(big_len)
+        }?
+    }
+
+    // 2. Low cap (64 bytes) rejects oversized payload with RFC 9457 413 + X-Request-Id + span + access log.
+    let h_small = Harness.new(HarnessConfig { max_body_bytes: 64u64 })
+    defer h_small.close()
+    provide { std.sys.Clock.Test, Harness.Runtime(h_small), BodyLimitTestDispatcher } {
+        with_app(h_small) { app =>
+            let res = app.call(http.TestReq.post("/upload").header("Content-Type", "text/plain").body_text(std.text.repeat("b", 128u64)))
+            expect_problem(res, 413u16, "payload_too_large")?
+            assert res.header("x-request-id").is_some()
+            assert h_small.spans().len() == 1u64
+            assert h_small.logs().len() == 1u64
         }?
     }
 }

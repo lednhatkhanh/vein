@@ -184,58 +184,91 @@ priv fn method_not_allowed_response(
 }
 
 /// Shared `check_head` validation rejecting `405 Method Not Allowed` early when a request
-/// carries a body or `Expect: 100-continue`, enforcing `Content-Type` on `.Query`,
+/// carries a body or `Expect: 100-continue`, enforcing pre-buffering `413 Content Too Large`
+/// against compiled route/OPTIONS/default caps, enforcing `Content-Type` on `.Query`,
 /// `compat_post_fallback` `.Post`, and body-write routes, honoring `RequestIdPolicy`, and
-/// emitting a correlated root span + `AccessRecord` on early `400`/`405`/`415` rejections.
+/// emitting a correlated root span + `AccessRecord` (`bytes_in: 0`) on early `400`/`405`/`413`/`415` rejections.
 pub fn check_request_head(
     meta: http.RequestMeta,
     req: http.Request,
     config: ServerOptions,
     compiled: CompiledRoutes,
 ) -> http.ExchangeHeadVerdict needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
+    let head = req.head()
+    let method_name = http.method_name(req.method())
     if meta.match_status == 405u16 || req.match_status == 405u16 {
-        let head = req.head()
         if head.chunked || head.content_length > 0u64 || head.expect_continue {
             let start_ns = std.sys.Clock.now()
             let rid = resolve_rid(req, config.propagation.request_id_policy)
             let ctx = vein.core.Context.new(rid, .Http)
             ctx.cancelled = meta.cancelled
             let parent = apply_req_trace_headers(mut ctx, req, config.propagation)
-            let method_name = http.method_name(req.method())
             let root_span = vein.trace.start_server_span(mut ctx, method_name, parent)
             root_span.set_str("http.request.method", method_name)
 
             let raw_res = method_not_allowed_response(req, ctx, config)
-            let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
-            let status = res.status
-            let bytes_out = res.body.len()
-            let end_ns = std.sys.Clock.now()
-            let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
-            record_root_span_outcome(mut root_span, status, "method_not_allowed")
-            vein.trace.Tracer.finish_span(move root_span)
-            vein.log.emit_access(ctx, vein.log.AccessRecord {
-                protocol: .Http,
-                method: method_name,
-                route: "",
-                status,
-                duration_ms,
-                lane: "inline",
+            return reply_early_head(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta {
+                method_name,
+                route_path: "",
+                lane_name: "inline",
                 error_code: "method_not_allowed",
                 bytes_in: 0u64,
-                bytes_out,
                 is_probe: false,
+                start_ns,
             })
-            return .Reply(move res)
         }
         return .Proceed
     }
+
+    // Pre-buffering 413 Content Too Large (checked before should_validate and .Discard short-circuits).
+    let route_opt = find_route(compiled.routes.view_of(), meta.route_id)
+    let (limit, route_path, span_name, is_probe) = match route_opt {
+        .Some(r) => (r.max_body ?? compiled.default_max_body, r.path.clone(), "$method_name ${r.path}", r.is_probe),
+        .None => match compiled.find_path_by_options_id(meta.route_id) {
+            .Some(pd) => (0u64, pd.path.clone(), "OPTIONS ${pd.path}", pd.is_probe),
+            .None => (compiled.default_max_body, "", method_name.clone(), false),
+        },
+    }
+    if !head.chunked && head.content_length > limit {
+        let start_ns = std.sys.Clock.now()
+        let rid = resolve_rid(req, config.propagation.request_id_policy)
+        let ctx = vein.core.Context.new(rid, .Http)
+        ctx.cancelled = meta.cancelled
+        let parent = apply_req_trace_headers(mut ctx, req, config.propagation)
+        let root_span = vein.trace.start_server_span(mut ctx, span_name, parent)
+        root_span.set_str("http.request.method", method_name)
+        if !route_path.is_empty() {
+            root_span.set_str("http.route", route_path)
+        }
+        let max_i64_u64 = std.i64.MAX.to_u64()
+        root_span.set_int("vein.http.max_body_bytes", std.num.min<u64>(limit, max_i64_u64).to_i64())
+        root_span.set_int("http.request.body.size", std.num.min<u64>(head.content_length, max_i64_u64).to_i64())
+
+        let raw_res = status_problem_response(
+            413u16,
+            "payload_too_large",
+            "request body exceeds maximum allowed size",
+            ctx,
+            config.problem_type_base_uri,
+        )
+        return reply_early_head(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta {
+            method_name,
+            route_path,
+            lane_name: "inline",
+            error_code: "payload_too_large",
+            bytes_in: 0u64,
+            is_probe,
+            start_ns,
+        })
+    }
+
     let is_fallback_post = meta.route_id >= FALLBACK_POST_OFFSET && meta.route_id < OPTIONS_OFFSET
     let is_body_write = req.method() == .Post || req.method() == .Put || req.method() == .Patch
     let should_validate = req.method() == .Query || is_fallback_post || is_body_write
     if !should_validate {
         return .Proceed
     }
-    match find_route(compiled.routes.view_of(), meta.route_id) {
+    match route_opt {
         .Some(r) => {
             if is_fallback_post && !r.compat_post_fallback {
                 return .Proceed
@@ -243,7 +276,6 @@ pub fn check_request_head(
             if is_body_write && !is_fallback_post && (r.body_plan == .Discard || r.accepted_media_types.len() == 0u64) {
                 return .Proceed
             }
-            let head = req.head()
             let ct_res = try checked_content_type(req)
             let is_query_or_fallback = req.method() == .Query || is_fallback_post
             let ct_check: Result<str, vein.core.Error> = match ct_res {
@@ -263,33 +295,21 @@ pub fn check_request_head(
                     let ctx = vein.core.Context.new(rid, .Http)
                     ctx.cancelled = meta.cancelled
                     let parent = apply_req_trace_headers(mut ctx, req, config.propagation)
-                    let method_name = http.method_name(req.method())
                     let root_span = vein.trace.start_server_span(mut ctx, "$method_name ${r.path}", parent)
                     root_span.set_str("http.request.method", method_name)
                     root_span.set_str("http.route", r.path)
 
                     let error_code = e.code()
                     let raw_res = error_to_response(e, config.problem_policy, ctx, config.problem_type_base_uri, config.www_authenticate, is_query_or_fallback)
-                    let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
-                    let status = res.status
-                    let bytes_out = res.body.len()
-                    let end_ns = std.sys.Clock.now()
-                    let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
-                    record_root_span_outcome(mut root_span, status, error_code)
-                    vein.trace.Tracer.finish_span(move root_span)
-                    vein.log.emit_access(ctx, vein.log.AccessRecord {
-                        protocol: .Http,
-                        method: method_name,
-                        route: r.path.clone(),
-                        status,
-                        duration_ms,
-                        lane: "inline",
+                    reply_early_head(move raw_res, ctx, req, config, compiled, move root_span, EarlyOutcomeMeta {
+                        method_name,
+                        route_path: r.path.clone(),
+                        lane_name: "inline",
                         error_code,
                         bytes_in: 0u64,
-                        bytes_out,
                         is_probe: r.is_probe,
+                        start_ns,
                     })
-                    .Reply(move res)
                 },
             }
         },
@@ -367,7 +387,7 @@ priv struct EarlyOutcomeMeta {
     start_ns: u64
 }
 
-priv fn finish_early_outcome(
+priv fn finish_early_response(
     move raw_res: http.Response,
     ctx: vein.core.Context,
     req: http.Request,
@@ -375,7 +395,7 @@ priv fn finish_early_outcome(
     compiled: CompiledRoutes,
     move root_span: otel.Span,
     info: EarlyOutcomeMeta,
-) -> http.Outcome needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
+) -> http.Response needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
     let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
     let status = res.status
     let bytes_out = res.body.len()
@@ -395,7 +415,31 @@ priv fn finish_early_outcome(
         bytes_out,
         info.is_probe,
     )
-    .Reply(move res)
+    res
+}
+
+priv fn reply_early_head(
+    move raw_res: http.Response,
+    ctx: vein.core.Context,
+    req: http.Request,
+    config: ServerOptions,
+    compiled: CompiledRoutes,
+    move root_span: otel.Span,
+    info: EarlyOutcomeMeta,
+) -> http.ExchangeHeadVerdict needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
+    .Reply(finish_early_response(move raw_res, ctx, req, config, compiled, move root_span, info))
+}
+
+priv fn finish_early_outcome(
+    move raw_res: http.Response,
+    ctx: vein.core.Context,
+    req: http.Request,
+    config: ServerOptions,
+    compiled: CompiledRoutes,
+    move root_span: otel.Span,
+    info: EarlyOutcomeMeta,
+) -> http.Outcome needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
+    .Reply(finish_early_response(move raw_res, ctx, req, config, compiled, move root_span, info))
 }
 
 /// Shared execution envelope used by `AdapterExchangeCompiled`, `AdapterWorkerCompiled`, and `vein.test.TestExchange`.

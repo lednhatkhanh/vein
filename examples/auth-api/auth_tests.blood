@@ -25,6 +25,7 @@ test "auth-api end-to-end: register, JSON + form login (303), CSRF 403, SessionR
     assert oa.contains("\"name\": \"__Host-sid\"")
     assert oa.contains("\"bearerFormat\": \"JWT\"")
     assert oa.contains("\"application/x-www-form-urlencoded\"")
+    assert !oa.contains("EmptyOutput")
 
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "va")?
