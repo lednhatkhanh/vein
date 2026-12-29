@@ -13,11 +13,9 @@ pub fn notes_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
 }
 
 priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
-    let input = try { std.json.decode_bytes<SearchNotesInput>(body_bytes)? } catch {
-        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_search_query", "expected JSON object with string field 'q'"),
-    }
+    let input = vein.http.decode_json_bytes<SearchNotesInput>(body_bytes)?
     let v = vein.core.Violations.new()
-    v.require_max_len("$.q", input.q, 256u64)
+    v.require_max_len("q", input.q, 256u64)
     v.finish("query_too_long", "field 'q' must be <= 256 bytes")?
     input.q
 }
@@ -25,7 +23,7 @@ priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
 priv fn parse_create_note(req: http.Request) -> CreateNoteInput fails { vein.core.Error } {
     let input = vein.http.decode_json<CreateNoteInput>(req)?
     let v = vein.core.Violations.new()
-    v.require_non_empty("$.title", input.title)
+    v.require_non_empty("title", input.title)
     v.finish("empty_title", "title must not be empty")?
     input
 }

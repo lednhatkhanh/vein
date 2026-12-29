@@ -120,6 +120,9 @@ test "Redactor scrubs secrets, strips ANSI/control chars, and omits QUERY bodies
     assert vein.core.sanitize_str("ok\x1b[31") == "ok"
     assert vein.core.sanitize_str("ok\x1b") == "ok"
     assert vein.core.sanitize_str("hello\x1b[é€") == "helloé€"
+    assert vein.core.sanitize_str("\x1bé") == "é"
+    assert vein.core.sanitize_str("x\x1b\x1b[31mred") == "xred"
+    assert vein.core.sanitize_str("a\u{061c}\u{202e}b\u{2066}c") == "abc"
     assert vein.core.sanitize_str("a\u{0085}b\u{2028}c\u{2029}d") == "a b c d"
     assert is_sensitive_key("Authorization", [])
     assert is_sensitive_key("proxy-authorization", [])

@@ -937,3 +937,251 @@ test "security: sanitize_url_credentials strips userinfo and preserves query @ s
     assert sanitize_url_credentials("https://svc.local/ok?a=@b") == "https://svc.local/ok?a=@b"
     assert sanitize_url_credentials("http://p:a@s@svc.local/x") == "http://svc.local/x"
 }
+
+priv fn sec_make_raw_bytes(raw: [u8]) -> http.Request fails { http.Rejected } {
+    let head_end = find_head_end(raw)
+    let head = http.parse_head(raw, head_end)?
+    let body_len = if raw.len() > head_end { raw.len() - head_end } else { 0u64 }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw)
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: head_end.to_u32(), len: body_len.to_u32() } }, move rx)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SecFuzzJsonInput {
+    pub name: str
+    pub count: u64 = 0u64
+}
+
+test "security: cached QUERY *+json canonicalization and duplicate_json_key no-echo" {
+    let sip_key = std.crypto.SipKey.from_bytes([11u8; 16])
+    let qc = QueryCache.new(sip_key, vein.config.QueryCacheConfig {
+        max_entries: 16u64,
+        max_bytes: vein.config.ByteSize { bytes: 2_048u64 },
+        ttl: vein.config.DurationMs { ms: 60_000u64 },
+    })?
+    defer { qc.close(); qc.release() }
+
+    // +json suffix (application/vnd.vein.search+json) canonicalizes identically across key order & whitespace.
+    let k1 = qc.compute_key(1u32, "t1", "application/vnd.vein.search+json", "application/json", std.bytes.of_str("{\"b\":2,\"a\":1}").view_of(), false)?
+    let k2 = qc.compute_key(1u32, "t1", "application/vnd.vein.search+json", "application/json", std.bytes.of_str("{ \"a\" : 1 , \"b\" : 2 }").view_of(), false)?
+    assert k1.digest == k2.digest
+    // End-to-end get_or_compute normalizes Content-Type case/params and hits cache across +json variations.
+    let plus_route = RouteSpec {
+        id: 77u32,
+        method: .Query,
+        path: "/vnd-search",
+        lane: .Worker,
+        accepted_media_types: ["application/vnd.vein.search+json"],
+        produced_media_types: ["application/json"],
+    }
+    let req_p1 = sec_make_req(http.TestReq.new(.Query, "/vnd-search").header("Content-Type", "application/vnd.vein.search+json; charset=utf-8").body_text("{\"b\":2,\"a\":1}"))?
+    let req_p2 = sec_make_req(http.TestReq.new(.Query, "/vnd-search").header("Content-Type", "APPLICATION/VND.VEIN.SEARCH+JSON").body_text("{ \"a\" : 1 , \"b\" : 2 }"))?
+    provide { std.sys.Clock.Test } {
+        let hits0 = qc.stats().hits_fresh
+        let _ = qc.get_or_compute(plus_route.clone(), "t1", req_p1) { _acc, _b => .Ok((200u16, std.bytes.of_str("{\"ok\":true}"))) }?
+        let _ = qc.get_or_compute(plus_route, "t1", req_p2) { _acc, _b => .Ok((200u16, std.bytes.of_str("{\"ok\":false}"))) }?
+        assert qc.stats().hits_fresh == hits0 + 1u64
+    }
+
+    // duplicate_json_key from canonicalize_json must NOT echo the duplicate key name.
+    match try canonicalize_json(std.bytes.of_str("{\"secret_key_name\":1,\"secret_key_name\":2}").view_of()) {
+        .Err(e) => {
+            assert e.code() == "duplicate_json_key"
+            assert !e.message().contains("secret_key_name")
+        },
+        .Ok(_) => assert false,
+    }
+
+    // Whitespace-only body emits 400 empty_body; RFC 8259 root scalars canonicalize cleanly.
+    match try canonicalize_json(std.bytes.of_str("  \t\r\n ").view_of()) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "empty_body"
+        },
+        .Ok(_) => assert false,
+    }
+    assert canonicalize_json(std.bytes.of_str(" null ").view_of())? == std.bytes.of_str("null")
+    assert canonicalize_json(std.bytes.of_str(" true ").view_of())? == std.bytes.of_str("true")
+    assert canonicalize_json(std.bytes.of_str(" 42 ").view_of())? == std.bytes.of_str("42")
+    assert canonicalize_json(std.bytes.of_str(" \"ok\" ").view_of())? == std.bytes.of_str("\"ok\"")
+}
+
+test "security: sanitize_field_path handles ANSI/bidi/UTF-8 boundaries, >256B O(1) reject, and ProblemPolicy.Redact" {
+    assert sanitize_field_path("\x1bé") == .Some("é")
+    assert sanitize_field_path("a\x1b\x1b[31mred") == .Some("ared")
+    assert sanitize_field_path("x\x1b[31m\r\n\u{0085}\u{2028}\u{2029}\x7fy") == .Some("x      y")
+    assert sanitize_field_path("f\u{061c}\u{200e}\u{200f}\u{202a}\u{202e}\u{2066}\u{2069}g") == .Some("fg")
+    // Purely control/bidi/whitespace becomes .None.
+    assert sanitize_field_path(" \u{202e}\x1b[31m\t ").is_none()
+
+    // > 64 bytes UTF-8 truncates cleanly on a valid UTF-8 char boundary (<= 64 bytes).
+    let wide = std.text.repeat("é", 40u64) // 80 bytes
+    match sanitize_field_path(wide) {
+        .Some(trunc) => {
+            assert trunc.len() <= 64u64
+            assert trunc.len() == 64u64
+            assert (try std.text.from_utf8_slice(std.bytes.of_str(trunc).view_of())).is_ok()
+        },
+        .None => assert false,
+    }
+
+    // > 256 bytes rejected in O(1) returning .None (even if clean ASCII).
+    assert sanitize_field_path(std.text.repeat("a", 257u64)).is_none()
+
+    // Unknown adversarial JSON key > 256 bytes falls back to 400 invalid_json (never echoed under Redact).
+    let long_key = std.text.repeat("k", 260u64)
+    let raw_long = "{\"$long_key\":1}"
+    match try decode_json_bytes<SecFuzzJsonInput>(std.bytes.of_str(raw_long).view_of()) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            let ctx = vein.core.Context.new("req_red", .Http)
+            let body = sec_body_text(error_to_response(e, .Redact, ctx))
+            assert !body.contains(long_key)
+        },
+        .Ok(_) => assert false,
+    }
+}
+
+test "security: ProxyAuth rejects duplicate, non-UTF-8, mixed-case spoofed, and orphan scopes/tenant headers" {
+    let secret = config.Value.from_config<vein.config.NonEmptySecret>("edge-matrix-secret", "proxy_secret", .Default { key: "proxy_secret" })?
+    let auth_cfg = ProxyAuthConfig {
+        subject_header: "X-Auth-Subject",
+        scopes_header: "X-Auth-Scopes",
+        tenant_header: "X-Auth-Tenant",
+        proxy_secret_header: "X-Vein-Proxy-Secret",
+        proxy_secret: .Some(secret),
+    }
+    let hint = AuthHint { allowed_schemes: ["proxy"], is_inline: false }
+
+    provide { Authenticator.None, ProxyAuth(auth_cfg) } {
+        // Valid mixed-case headers authenticate cleanly.
+        let r_ok = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nx-vein-proxy-secret: edge-matrix-secret\r\nx-auth-subject: alice\r\nx-auth-scopes: read write\r\nx-auth-tenant: acme\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_ok, hint) {
+            .Authenticated(p) => {
+                assert p.subject == "alice"
+                assert p.tenant_id == .Some("acme")
+                assert p.scopes.len() == 2u64
+            },
+            _ => assert false,
+        }
+
+        // Duplicate or non-UTF-8 secret header -> Rejected(.UntrustedProxy).
+        let r_dup_sec = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Auth-Subject: alice\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_dup_sec, hint) {
+            .Rejected { reason, .. } => assert reason == .UntrustedProxy,
+            _ => assert false,
+        }
+
+        let raw_bad_sec: std.bytes.Bytes = std.bytes.Bytes.new()
+        raw_bad_sec.push_str("GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-")
+        raw_bad_sec.push_byte(0xffu8)
+        raw_bad_sec.push_str("\r\nX-Auth-Subject: alice\r\n\r\n")
+        match Authenticator.authenticate(sec_make_raw_bytes(raw_bad_sec.view_of())?, hint) {
+            .Rejected { reason, .. } => assert reason == .UntrustedProxy,
+            _ => assert false,
+        }
+
+        // Missing proxy secret + duplicate identity header -> Rejected(.UntrustedProxy).
+        let r_nosec_dup = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Auth-Subject: alice\r\nX-Auth-Subject: bob\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_nosec_dup, hint) {
+            .Rejected { reason, .. } => assert reason == .UntrustedProxy,
+            _ => assert false,
+        }
+
+        // Duplicate subject/scopes/tenant header after valid secret -> Rejected(.InvalidCredentials).
+        let r_dup_sub = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Auth-Subject: alice\r\nX-Auth-Subject: bob\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_dup_sub, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+
+        let r_dup_sc = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Auth-Subject: alice\r\nX-Auth-Scopes: read\r\nX-Auth-Scopes: admin\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_dup_sc, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+
+        let r_dup_ten = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Auth-Subject: alice\r\nX-Auth-Tenant: a\r\nX-Auth-Tenant: b\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_dup_ten, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+
+        // Non-UTF-8 subject -> Rejected(.InvalidCredentials).
+        let raw_bad_sub: std.bytes.Bytes = std.bytes.Bytes.new()
+        raw_bad_sub.push_str("GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Auth-Subject: ")
+        raw_bad_sub.push_byte(0xffu8)
+        raw_bad_sub.push_str("\r\n\r\n")
+        match Authenticator.authenticate(sec_make_raw_bytes(raw_bad_sub.view_of())?, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+
+        // Non-empty scopes or tenant without subject -> Rejected(.InvalidCredentials), not Abstain.
+        let r_orphan_sc = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Auth-Scopes: admin\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_orphan_sc, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+
+        let r_orphan_ten = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\nX-Auth-Tenant: acme\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_orphan_ten, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+
+        // Completely absent identity headers -> Abstain.
+        let r_abs = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Vein-Proxy-Secret: edge-matrix-secret\r\n\r\n"
+        ).view_of())?
+        assert Authenticator.authenticate(r_abs, hint) is .Abstain
+    }
+
+    // proxy_secret: .None with malformed identity header -> Rejected(.InvalidCredentials).
+    provide { Authenticator.None, ProxyAuth(ProxyAuthConfig { proxy_secret: .None }) } {
+        let r_dup_nosec_cfg = sec_make_raw_bytes(std.bytes.of_str(
+            "GET /priv HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Auth-Subject: alice\r\nX-Auth-Subject: bob\r\n\r\n"
+        ).view_of())?
+        match Authenticator.authenticate(r_dup_nosec_cfg, hint) {
+            .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+            _ => assert false,
+        }
+    }
+}
+
+@tag("fuzz")
+test "fuzz: decode_json_bytes and sanitize_field_path never trap and preserve invariants" (seed: u64, mut t: std.Tape) {
+    let raw = t.bytes(160u64)
+    let path_in = t.utf8(300u64)
+    let decode_ok = match try decode_json_bytes<SecFuzzJsonInput>(raw.view_of()) {
+        .Ok(_) => true,
+        .Err(e) => {
+            let st = error_status(e)
+            st == 400u16 || st == 422u16
+        },
+    }
+    assert decode_ok
+    let path_ok = match sanitize_field_path(path_in) {
+        .Some(clean) => !clean.is_empty() && clean.len() <= 64u64 && !clean.contains("\x1b") && !clean.contains("\r") && !clean.contains("\n"),
+        .None => true,
+    }
+    assert path_ok
+}

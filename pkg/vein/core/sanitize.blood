@@ -1,8 +1,10 @@
 namespace vein.core
 
-/// Strips ANSI escape sequences (CSI/OSC), C0/C1/DEL control chars, and Unicode line/paragraph
-/// separators (`U+2028`/`U+2029`). Aborts malformed CSI sequences immediately without swallowing
-/// subsequent valid UTF-8 text.
+/// Strips ANSI/ECMA-48 escape sequences (CSI/OSC/2-byte ESC) and Unicode bidirectional
+/// formatting controls without replacement bytes, and replaces C0/C1/DEL control chars and
+/// Unicode line/paragraph separators (`U+2028`/`U+2029`) with ASCII space.
+/// Aborts malformed CSI sequences and bare `ESC` immediately without swallowing subsequent
+/// valid UTF-8 bytes or permitting `\x1b\x1b[...` escape smuggling.
 pub fn sanitize_str(s: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let raw = std.bytes.of_str(s)
@@ -34,16 +36,36 @@ pub fn sanitize_str(s: str) -> str {
                     continue(j + 1u64)
                 }
                 continue(end)
-            } else {
+            } else if next < n && bs[next] >= 0x30u8 && bs[next] <= 0x7eu8 {
+                // ECMA-48 2-byte final escape sequence (0x30..=0x7e).
                 continue(next + 1u64)
+            } else {
+                // Bare ESC followed by < 0x30 (including ESC/C0/intermediates), >= 0x7f (DEL/UTF-8),
+                // or EOF: drop only the ESC byte so UTF-8 text is preserved and ESC-ESC smuggling fails.
+                continue(next)
             }
         } else if b == 0xc2u8 && idx + 1u64 < n && bs[idx + 1u64] >= 0x80u8 && bs[idx + 1u64] <= 0x9fu8 {
             // UTF-8 encoded Unicode C1 control characters (U+0080..=U+009F).
             out.push_byte(' ')
             continue(idx + 2u64)
-        } else if b == 0xe2u8 && idx + 2u64 < n && bs[idx + 1u64] == 0x80u8 && (bs[idx + 2u64] == 0xa8u8 || bs[idx + 2u64] == 0xa9u8) {
-            // UTF-8 encoded U+2028 (LS) and U+2029 (PS).
-            out.push_byte(' ')
+        } else if b == 0xd8u8 && idx + 1u64 < n && bs[idx + 1u64] == 0x9cu8 {
+            // UTF-8 encoded U+061C (ARABIC LETTER MARK) — delete without replacement.
+            continue(idx + 2u64)
+        } else if b == 0xe2u8 && idx + 2u64 < n && bs[idx + 1u64] == 0x80u8 {
+            let b2 = bs[idx + 2u64]
+            if b2 == 0xa8u8 || b2 == 0xa9u8 {
+                // UTF-8 encoded U+2028 (LS) and U+2029 (PS).
+                out.push_byte(' ')
+                continue(idx + 3u64)
+            } else if b2 == 0x8eu8 || b2 == 0x8fu8 || (b2 >= 0xaau8 && b2 <= 0xaeu8) {
+                // UTF-8 encoded bidi controls: U+200E..=U+200F, U+202A..=U+202E — delete without replacement.
+                continue(idx + 3u64)
+            } else {
+                out.push_byte(b)
+                continue(idx + 1u64)
+            }
+        } else if b == 0xe2u8 && idx + 2u64 < n && bs[idx + 1u64] == 0x81u8 && bs[idx + 2u64] >= 0xa6u8 && bs[idx + 2u64] <= 0xa9u8 {
+            // UTF-8 encoded bidi isolates: U+2066..=U+2069 — delete without replacement.
             continue(idx + 3u64)
         } else if b < 0x20u8 || b == 0x7fu8 {
             // Replace C0/DEL control chars with space for single-line safety.

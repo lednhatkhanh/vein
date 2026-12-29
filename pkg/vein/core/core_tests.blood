@@ -2,7 +2,7 @@ namespace vein.core
 
 test "all 13 Error variants construct, code, and message" {
     let errs: Vec<Error> = [
-        invalid_input("bad_json", "malformed", [FieldViolation { path: "$.title", code: "required", message: "missing" }]),
+        invalid_input("bad_json", "malformed", [FieldViolation { path: "title", code: "required", message: "missing" }]),
         unsupported_media_type("bad ct", ["application/json"]),
         unprocessable("invalid_note", "too short", []),
         not_acceptable("no match"),
@@ -27,7 +27,7 @@ test "all 13 Error variants construct, code, and message" {
 test "Error JSON round-trip property" {
     verify.property(verify.TrialOptions { seed: 42u64, trials: 100u64 }) { mut t =>
         let choice = t.pick(13u64)
-        let fv: Vec<FieldViolation> = [FieldViolation { path: "$.q", code: "required", message: "missing" }]
+        let fv: Vec<FieldViolation> = [FieldViolation { path: "q", code: "required", message: "missing" }]
         let err: Error = match choice {
             0u64 => invalid_input("bad_input", "malformed", fv),
             1u64 => unsupported_media_type("bad ct", ["application/json", "application/graphql"]),
@@ -490,23 +490,23 @@ test "Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation"
 
 test "Violations accumulates field errors into a single 422 Unprocessable" {
     let ok_v = Violations.new()
-    ok_v.require_non_empty("$.title", "hello")
-    ok_v.require_max_len("$.title", "hello", 10u64)
+    ok_v.require_non_empty("title", "hello")
+    ok_v.require_max_len("title", "hello", 10u64)
     assert ok_v.is_empty()
     ok_v.finish()?
 
     let bad_v = Violations.new()
-    bad_v.require_non_empty("$.title", "   ")
-    bad_v.require_max_len("$.body", "abcdef", 3u64)
+    bad_v.require_non_empty("title", "   ")
+    bad_v.require_max_len("body", "abcdef", 3u64)
     assert !bad_v.is_empty()
     match try bad_v.finish("invalid_note", "note fields invalid") {
         .Err(.Unprocessable { code, message, fields }) => {
             assert code == "invalid_note"
             assert message == "note fields invalid"
             assert fields.len() == 2u64
-            assert fields[0].path == "$.title"
+            assert fields[0].path == "title"
             assert fields[0].code == "required"
-            assert fields[1].path == "$.body"
+            assert fields[1].path == "body"
             assert fields[1].code == "max_length"
         },
         _ => assert false,
@@ -702,10 +702,20 @@ test "add_probes is idempotent, supports redirect statuses, typed path_params, a
     assert_validate_code(bad, "undeclared_path_param")
 }
 
-test "vein.core.sanitize_str strips ANSI/OSC and replaces C0/C1/LS/PS controls" {
+test "vein.core.sanitize_str strips ANSI/OSC/bidi, preserves UTF-8 after ESC, and replaces C0/C1/LS/PS controls" {
     assert sanitize_str("hello world") == "hello world"
     assert sanitize_str("a\x1b[31mred\x1b[0mb") == "aredb"
     assert sanitize_str("x\x1b]0;title\x07y") == "xy"
     assert sanitize_str("x\x1b]0;title\x1b\\y") == "xy"
     assert sanitize_str("line1\r\nline2\u{2028}p\u{2029}c\u{0085}d\x7fe") == "line1  line2 p c d e"
+    // Bare ESC before non-ASCII UTF-8 must not slice mid-codepoint, and double-ESC must not smuggle CSI/OSC.
+    assert sanitize_str("\x1bé") == "é"
+    assert sanitize_str("ok\x1b\x1b[31mred") == "okred"
+    assert sanitize_str("ok\x1b\x1b]0;evil\x07end") == "okend"
+    assert sanitize_str("a\x1b\x7fb") == "a b"
+    assert sanitize_str("a\x1b(B") == "a(B"
+    // Unicode bidi controls stripped without replacement.
+    assert sanitize_str("a\u{061c}b\u{200e}c\u{200f}d") == "abcd"
+    assert sanitize_str("x\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}y") == "xy"
+    assert sanitize_str("p\u{2066}\u{2067}\u{2068}\u{2069}q") == "pq"
 }

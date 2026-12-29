@@ -18,25 +18,58 @@ priv fn contains_media_type(allowed: [str], target: str) -> bool {
     false
 }
 
-/// Strict no-sniff Content-Type validation: missing -> 400, unsupported -> 415.
+/// Fail-closed `Content-Type` header lookup: rejects duplicate or non-UTF-8 headers with `400`.
+priv fn checked_content_type(req: http.Request) -> Option<str> fails { vein.core.Error } {
+    match single_header_checked(req, "content-type") {
+        .Absent => .None,
+        .Single(v) => .Some(v),
+        .Duplicate => fail vein.core.invalid_input("duplicate_content_type", "duplicate Content-Type header is not allowed"),
+        .InvalidUtf8 => fail vein.core.invalid_input("invalid_content_type", "malformed Content-Type header"),
+    }
+}
+
+/// Combines multiple `Accept` headers with `","` per RFC 9110 §5.3; skips empty lines and rejects non-UTF-8 `Accept` with `400`.
+priv fn checked_accept(req: http.Request) -> Option<str> fails { vein.core.Error } {
+    let values = match collect_header_values(req, "accept") {
+        .Ok(vs) => vs,
+        .Err(()) => fail vein.core.invalid_input("invalid_accept", "malformed Accept header"),
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let count: u64 = 0u64
+    for i in 0..values.len() {
+        let trimmed = values[i].trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        if count > 0u64 {
+            out.push_byte(',')
+        }
+        out.push_str(trimmed)
+        count += 1u64
+    }
+    if count == 0u64 { .None } else { .Some(out.to_str() ?? "") }
+}
+
+/// Strict no-sniff Content-Type validation: missing -> 400, malformed -> 400, unsupported -> 415.
+/// Never echoes raw header values into error responses.
 pub fn validate_content_type(header: Option<str>, accepted: [str]) -> str fails { vein.core.Error } {
     let raw = match header {
         .Some(v) => v.trim(),
-        .None => fail vein.core.invalid_input("missing_content_type", "Content-Type header is required for this request"),
+        .None => fail vein.core.invalid_input("missing_content_type", "Content-Type header is required"),
     }
     if raw.is_empty() {
-        fail vein.core.invalid_input("missing_content_type", "Content-Type header must not be empty")
+        fail vein.core.invalid_input("missing_content_type", "Content-Type header is required")
     }
     let mt = parse_media_type(raw)
     if !mt.contains("/") {
-        fail vein.core.invalid_input("invalid_content_type", "malformed Content-Type header '$raw'")
+        fail vein.core.invalid_input("invalid_content_type", "malformed Content-Type header")
     }
     if !contains_media_type(accepted, mt) {
         let copy: Vec<str> = []
         for i in 0..accepted.len() {
             copy.push(accepted[i].clone())
         }
-        fail vein.core.unsupported_media_type("media type '$mt' is not supported", copy)
+        fail vein.core.unsupported_media_type("unsupported Content-Type media type", copy)
     }
     mt
 }
@@ -86,10 +119,10 @@ priv fn is_zero_q(item: str) -> bool {
     false
 }
 
-/// Explicit `Accept` header negotiation; unsatisfiable -> 406 Not Acceptable.
+/// Explicit `Accept` header negotiation; unsatisfiable -> 406 Not Acceptable (static message, no header echo).
 pub fn negotiate_accept(header: Option<str>, produced: [str]) -> str fails { vein.core.Error } {
     if produced.len() == 0u64 {
-        fail vein.core.not_acceptable("no response media types configured")
+        fail vein.core.not_acceptable("Accept header cannot be satisfied")
     }
     let raw = match header {
         .Some(v) => v.trim(),
@@ -113,5 +146,5 @@ pub fn negotiate_accept(header: Option<str>, produced: [str]) -> str fails { vei
             }
         }
     }
-    fail vein.core.not_acceptable("Accept header '$raw' cannot be satisfied")
+    fail vein.core.not_acceptable("Accept header cannot be satisfied")
 }

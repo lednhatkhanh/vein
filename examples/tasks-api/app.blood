@@ -20,8 +20,8 @@ pub fn tasks_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
 
 priv fn validate_title(title: str) fails { vein.core.Error } {
     let v = vein.core.Violations.new()
-    v.require_non_empty("$.title", title)
-    v.require_max_len("$.title", title, 200u64)
+    v.require_non_empty("title", title)
+    v.require_max_len("title", title, 200u64)
     v.finish("invalid_title", "task title must be 1..=200 bytes")?
 }
 
@@ -35,11 +35,9 @@ priv fn list_done_filter(req: http.Request) -> Option<bool> fails { vein.core.Er
 }
 
 priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
-    let input = try { std.json.decode_bytes<SearchTasksInput>(body_bytes)? } catch {
-        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_search_query", "expected JSON object with string field 'q'"),
-    }
+    let input = vein.http.decode_json_bytes<SearchTasksInput>(body_bytes)?
     let v = vein.core.Violations.new()
-    v.require_max_len("$.q", input.q, 200u64)
+    v.require_max_len("q", input.q, 200u64)
     v.finish("query_too_long", "field 'q' must be <= 200 bytes")?
     input.q
 }

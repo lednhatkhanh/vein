@@ -71,10 +71,10 @@ priv layer BenchDispatcher(
                 let id = vein.http.path_param<u64>(req, 0u64, "id")?
                 let input = vein.http.decode_json<ItemInput>(req)?
                 let v = vein.core.Violations.new()
-                v.require_non_empty("$.name", input.name)
-                v.require_max_len("$.name", input.name, 128u64)
+                v.require_non_empty("name", input.name)
+                v.require_max_len("name", input.name, 128u64)
                 if input.count < 0i64 {
-                    v.push("$.count", "min_value", "must be >= 0")
+                    v.push("count", "min_value", "must be >= 0")
                 }
                 v.finish("invalid_item", "item validation failed")?
                 http.Response.json<ItemOutput>(200u16, ItemOutput { id, name: input.name, count: input.count })
@@ -82,8 +82,9 @@ priv layer BenchDispatcher(
             ROUTE_SEARCH => {
                 let tenant = req.header("x-tenant") ?? "default"
                 query_cache.get_or_compute(SEARCH_ROUTE, tenant, req) { _acc, raw_body =>
-                    let decoded = try { std.json.decode_bytes<SearchInput>(raw_body)? } catch {
-                        std.json.Bad { .. } => return .Err(vein.core.unprocessable("invalid_search", "expected JSON object with 'q'")),
+                    let decoded = match try vein.http.decode_json_bytes<SearchInput>(raw_body) {
+                        .Ok(d) => d,
+                        .Err(e) => return .Err(e),
                     }
                     let json = std.json.encode<SearchOutput>(SearchOutput {
                         query: decoded.q,

@@ -583,20 +583,29 @@ pub layer JwtAuth(config: JwtConfig): vein.http.Authenticator needs { vein.http.
                 scheme_name: config.scheme_name.clone(),
             }
         }
-        if req.header("authorization").is_none() {
+        let raw_auth = auth_values[0]
+        if !vein.http.has_ascii_prefix_ci(raw_auth, "bearer ") {
             return .Rejected {
                 error: vein.core.unauthenticated("invalid authorization header", "Bearer error=\"invalid_token\""),
                 reason: .InvalidCredentials,
                 scheme_name: config.scheme_name.clone(),
             }
         }
-        let token = match req.bearer() {
-            .Some(t) => t,
-            .None => return .Rejected {
+        let token = raw_auth[7u64..raw_auth.len()].trim()
+        let has_ws = for i in 0..token.len() {
+            let b = token.byte(i)
+            if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+                break true
+            }
+        } else {
+            false
+        }
+        if token.is_empty() || has_ws {
+            return .Rejected {
                 error: vein.core.unauthenticated("invalid authorization header", "Bearer error=\"invalid_token\""),
                 reason: .InvalidCredentials,
                 scheme_name: config.scheme_name.clone(),
-            },
+            }
         }
         match verify_jwt_inner(config, token) {
             .Ok(claims) => .Authenticated(vein.core.Principal {

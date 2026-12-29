@@ -1,0 +1,141 @@
+namespace vein.http
+
+// STOP-GAP(blood): delete when http.Request exposes raw multi-value header lookup.
+
+priv enum HeaderCheck {
+    Absent
+    Single(str)
+    Duplicate
+    InvalidUtf8
+}
+
+priv fn trim_ascii_ws(raw: [u8]) -> [u8] {
+    let lo: u64 = 0u64
+    let hi: u64 = raw.len()
+    while lo < hi && (raw[lo] == ' ' || raw[lo] == '\t' || raw[lo] == '\r') {
+        lo += 1u64
+    }
+    while hi > lo && (raw[hi - 1u64] == ' ' || raw[hi - 1u64] == '\t' || raw[hi - 1u64] == '\r') {
+        hi -= 1u64
+    }
+    raw[lo..hi]
+}
+
+priv fn slice_eq_ascii_ci(a: [u8], target: str) -> bool {
+    if a.len() != target.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if std.text.ascii_lower(a[i]) != std.text.ascii_lower(target.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+// STOP-GAP(blood): delete when http.Request exposes raw multi-value header lookup.
+/// Scans raw header bytes line-by-line so non-UTF-8 `obs-text` in unrelated headers
+/// never suppresses matching `Origin` / `Sec-Fetch-Site` / `Cookie` / `Authorization` headers.
+/// Returns `.Err(())` if a matching header's value fails UTF-8 decoding (fail-closed rejection).
+pub fn collect_header_values(req: http.Request, target: str) -> Result<Vec<str>, ()> {
+    let out: Vec<str> = []
+    let raw_buf = req.rx.view_of()
+    let sp = req.head.headers
+    let start = sp.off.to_u64()
+    let end = start + sp.len.to_u64()
+    if end > raw_buf.len() || start >= end {
+        return .Ok(out)
+    }
+    let pos: u64 = start
+    while pos < end {
+        let line_end: u64 = pos
+        while line_end < end && raw_buf[line_end] != '\n' {
+            line_end += 1u64
+        }
+        let line = trim_ascii_ws(raw_buf[pos..line_end])
+        pos = if line_end < end { line_end + 1u64 } else { end }
+        if line.len() == 0u64 {
+            continue
+        }
+        let colon: Option<u64> = for k in 0..line.len() {
+            if line[k] == ':' {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        match colon {
+            .Some(c) => {
+                let name = trim_ascii_ws(line[0u64..c])
+                if slice_eq_ascii_ci(name, target) {
+                    let val_bytes = trim_ascii_ws(line[(c + 1u64)..line.len()])
+                    match try std.text.from_utf8_slice(val_bytes) {
+                        .Ok(v) => out.push(v),
+                        .Err(_) => return .Err(()),
+                    }
+                }
+            },
+            .None => (),
+        }
+    }
+    .Ok(out)
+}
+
+/// Fail-closed single-header lookup distinguishing `.Absent`, `.Single(str)`, `.Duplicate`, and `.InvalidUtf8`.
+priv fn single_header_checked(req: http.Request, name: str) -> HeaderCheck {
+    match collect_header_values(req, name) {
+        .Err(()) => .InvalidUtf8,
+        .Ok(vs) => {
+            if vs.len() == 0u64 {
+                .Absent
+            } else if vs.len() == 1u64 {
+                .Single(vs[0].clone())
+            } else {
+                .Duplicate
+            }
+        },
+    }
+}
+
+/// Streams all raw `baggage` header byte slices directly into `otel.Baggage.Parser`
+/// without allocating a comma-joined intermediate string.
+priv fn parse_baggage_headers(req: http.Request) -> otel.Baggage {
+    let parser = otel.Baggage.Parser.new()
+    let raw_buf = req.rx.view_of()
+    let sp = req.head.headers
+    let start = sp.off.to_u64()
+    let end = start + sp.len.to_u64()
+    if end > raw_buf.len() || start >= end {
+        return parser.finish()
+    }
+    let pos: u64 = start
+    while pos < end {
+        let line_end: u64 = pos
+        while line_end < end && raw_buf[line_end] != '\n' {
+            line_end += 1u64
+        }
+        let line = trim_ascii_ws(raw_buf[pos..line_end])
+        pos = if line_end < end { line_end + 1u64 } else { end }
+        if line.len() == 0u64 {
+            continue
+        }
+        let colon: Option<u64> = for k in 0..line.len() {
+            if line[k] == ':' {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        match colon {
+            .Some(c) => {
+                let name = trim_ascii_ws(line[0u64..c])
+                if slice_eq_ascii_ci(name, "baggage") {
+                    let val_bytes = trim_ascii_ws(line[(c + 1u64)..line.len()])
+                    parser.feed(val_bytes)
+                }
+            },
+            .None => (),
+        }
+    }
+    parser.finish()
+}

@@ -66,11 +66,40 @@ pub fn merge_vary_header(move res: http.Response, token: str) -> http.Response {
 }
 
 priv fn apply_req_trace_headers(mut ctx: vein.core.Context, req: http.Request, config: vein.trace.PropagationConfig) -> Option<otel.TraceContext> {
-    let bag: Option<otel.Baggage> = match req.header("baggage") {
-        .Some(raw) => .Some(otel.parse_baggage(raw)),
-        .None => .None,
+    match single_header_checked(req, "traceparent") {
+        .Single(tp) => {
+            let ts: Option<str> = match collect_header_values(req, "tracestate") {
+                .Ok(vs) if vs.len() > 0u64 => {
+                    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                    for i in 0..vs.len() {
+                        if i > 0u64 {
+                            buf.push_byte(',')
+                        }
+                        buf.push_str(vs[i])
+                    }
+                    .Some(buf.to_str() ?? "")
+                },
+                // W3C Trace Context §3.3: invalid/absent tracestate is ignored without discarding valid traceparent.
+                _ => .None,
+            }
+            let bag: Option<otel.Baggage> = if config.baggage_allowlist.len() > 0u64 {
+                .Some(parse_baggage_headers(req))
+            } else {
+                .None
+            }
+            vein.trace.apply_incoming_headers(mut ctx, .Some(tp), ts, bag, config)
+        },
+        .Absent => {
+            let bag: Option<otel.Baggage> = if config.baggage_allowlist.len() > 0u64 {
+                .Some(parse_baggage_headers(req))
+            } else {
+                .None
+            }
+            vein.trace.apply_incoming_headers(mut ctx, .None, .None, bag, config)
+        },
+        // Fail closed silently per W3C Trace Context: ignore traceparent, tracestate, AND baggage.
+        .Duplicate | .InvalidUtf8 => .None,
     }
-    vein.trace.apply_incoming_headers(mut ctx, req.header("traceparent"), req.header("tracestate"), bag, config)
 }
 
 priv fn record_root_span_outcome(mut span: otel.Span, status: u16, error_code: str) {
@@ -215,12 +244,18 @@ pub fn check_request_head(
                 return .Proceed
             }
             let head = req.head()
-            let ct_opt = req.header("content-type")
-            if r.is_form && !is_fallback_post && !head.chunked && head.content_length == 0u64 && ct_opt.is_none() {
-                return .Proceed
-            }
+            let ct_res = try checked_content_type(req)
             let is_query_or_fallback = req.method() == .Query || is_fallback_post
-            match try validate_content_type(ct_opt, r.accepted_media_types.view_of()) {
+            let ct_check: Result<str, vein.core.Error> = match ct_res {
+                .Err(e) => .Err(e),
+                .Ok(ct_opt) => {
+                    if r.is_form && !is_fallback_post && !head.chunked && head.content_length == 0u64 && ct_opt.is_none() {
+                        return .Proceed
+                    }
+                    try validate_content_type(ct_opt, r.accepted_media_types.view_of())
+                },
+            }
+            match ct_check {
                 .Ok(_) => .Proceed,
                 .Err(e) => {
                     let start_ns = std.sys.Clock.now()
@@ -274,9 +309,9 @@ priv fn apply_cors_to_head(req: http.Request, move head: http.ResponseHead, conf
     if config.cors_origins.len() == 0u64 {
         return head
     }
-    let req_orig = match req.header("origin") {
-        .Some(o) => o,
-        .None => return head,
+    let req_orig = match single_header_checked(req, "origin") {
+        .Single(o) => o,
+        .Absent | .Duplicate | .InvalidUtf8 => return head,
     }
     if !origin_matches_allowlist(req_orig, config.cors_origins.view_of()) {
         return head
@@ -451,7 +486,11 @@ pub fn execute_request_compiled(
                 match r.sse {
                     .Some(sse_opts) => {
                         if req.method() == .Query || (is_fallback_post && r.compat_post_fallback) {
-                            match try validate_content_type(req.header("content-type"), r.accepted_media_types.view_of()) {
+                            let ct_chk: Result<str, vein.core.Error> = match try checked_content_type(req) {
+                                .Ok(ct_opt) => try validate_content_type(ct_opt, r.accepted_media_types.view_of()),
+                                .Err(e) => .Err(e),
+                            }
+                            match ct_chk {
                                 .Ok(_) => (),
                                 .Err(e) => {
                                     let code = e.code()
@@ -460,7 +499,11 @@ pub fn execute_request_compiled(
                                 },
                             }
                         }
-                        match try negotiate_accept(req.header("accept"), ["text/event-stream"]) {
+                        let acc_chk: Result<str, vein.core.Error> = match try checked_accept(req) {
+                            .Ok(acc_opt) => try negotiate_accept(acc_opt, ["text/event-stream"]),
+                            .Err(e) => .Err(e),
+                        }
+                        match acc_chk {
                             .Ok(_) => (),
                             .Err(e) => {
                                 let code = e.code()

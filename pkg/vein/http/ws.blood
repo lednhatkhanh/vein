@@ -200,31 +200,27 @@ pub enum WsHandshakeResult {
     Rejected(vein.core.Error)
 }
 
-priv fn header_has_token(header: Option<str>, token: str) -> bool {
-    let raw = match header {
-        .Some(v) => v,
-        .None => return false,
-    }
-    let parts = raw.split(",")
-    for i in 0..parts.len() {
-        if std.text.eq_ignore_ascii_case(parts[i].trim(), token) {
-            return true
+priv fn header_values_have_token(values: [str], token: str) -> bool {
+    for vi in 0..values.len() {
+        let parts = values[vi].split(",")
+        for i in 0..parts.len() {
+            if std.text.eq_ignore_ascii_case(parts[i].trim(), token) {
+                return true
+            }
         }
     }
     false
 }
 
-priv fn parse_subprotocols(header: Option<str>) -> Vec<str> {
+priv fn parse_subprotocols_values(values: [str]) -> Vec<str> {
     let out: Vec<str> = []
-    let raw = match header {
-        .Some(v) => v,
-        .None => return out,
-    }
-    let parts = raw.split(",")
-    for i in 0..parts.len() {
-        let p = parts[i].trim()
-        if !p.is_empty() {
-            out.push(p.clone())
+    for vi in 0..values.len() {
+        let parts = values[vi].split(",")
+        for i in 0..parts.len() {
+            let p = parts[i].trim()
+            if !p.is_empty() {
+                out.push(p.clone())
+            }
         }
     }
     out
@@ -239,19 +235,28 @@ pub fn validate_ws_upgrade(req: http.Request, conn_id: http.ConnId, options: WsO
     if req.method() != .Get {
         return .Rejected(vein.core.invalid_input("invalid_ws_method", "WebSocket upgrade must use GET"))
     }
-    if !header_has_token(req.header("upgrade"), "websocket") {
+    let upgrade_vals = match collect_header_values(req, "upgrade") {
+        .Ok(vs) => vs,
+        .Err(()) => return .Rejected(vein.core.invalid_input("invalid_ws_upgrade", "invalid Upgrade header")),
+    }
+    if !header_values_have_token(upgrade_vals.view_of(), "websocket") {
         return .Rejected(vein.core.invalid_input("invalid_ws_upgrade", "missing or invalid Upgrade: websocket header"))
     }
-    if !header_has_token(req.header("connection"), "upgrade") {
+    let conn_vals = match collect_header_values(req, "connection") {
+        .Ok(vs) => vs,
+        .Err(()) => return .Rejected(vein.core.invalid_input("invalid_ws_upgrade", "invalid Connection header")),
+    }
+    if !header_values_have_token(conn_vals.view_of(), "upgrade") {
         return .Rejected(vein.core.invalid_input("invalid_ws_upgrade", "missing or invalid Connection: Upgrade header"))
     }
-    match req.header("sec-websocket-version") {
-        .Some(v) if v.trim() == "13" => (),
+    match single_header_checked(req, "sec-websocket-version") {
+        .Single(v) if v.trim() == "13" => (),
         _ => return .UpgradeRequired,
     }
-    let key = match req.header("sec-websocket-key") {
-        .Some(k) => k,
-        .None => return .Rejected(vein.core.invalid_input("invalid_ws_key", "missing Sec-WebSocket-Key header")),
+    let key = match single_header_checked(req, "sec-websocket-key") {
+        .Single(k) => k,
+        .Absent => return .Rejected(vein.core.invalid_input("invalid_ws_key", "missing Sec-WebSocket-Key header")),
+        .Duplicate | .InvalidUtf8 => return .Rejected(vein.core.invalid_input("invalid_ws_key", "invalid Sec-WebSocket-Key header")),
     }
     let accept_key = http.websocket_accept_key(key)
     if accept_key.is_empty() {
@@ -262,21 +267,27 @@ pub fn validate_ws_upgrade(req: http.Request, conn_id: http.ConnId, options: WsO
     if options.allowed_origins.len() == 0u64 {
         return .Rejected(vein.core.forbidden("ws_origin_not_configured"))
     }
-    let origin = req.header("origin")
-    match origin {
-        .None => {
+    let origin: Option<str> = match single_header_checked(req, "origin") {
+        .Absent => {
             if !options.allow_missing_origin {
                 return .Rejected(vein.core.forbidden("ws_origin_required"))
             }
+            .None
         },
-        .Some(orig) => {
+        .Single(orig) => {
             if !origin_allowed(orig, options.allowed_origins.view_of()) {
                 return .Rejected(vein.core.forbidden("ws_origin_forbidden"))
             }
+            .Some(orig)
         },
+        .Duplicate | .InvalidUtf8 => return .Rejected(vein.core.forbidden("ws_origin_forbidden")),
     }
 
-    let offered = parse_subprotocols(req.header("sec-websocket-protocol"))
+    let proto_vals = match collect_header_values(req, "sec-websocket-protocol") {
+        .Ok(vs) => vs,
+        .Err(()) => return .Rejected(vein.core.invalid_input("invalid_ws_protocol", "invalid Sec-WebSocket-Protocol header")),
+    }
+    let offered = parse_subprotocols_values(proto_vals.view_of())
     let selected: Option<str> = .None
     if options.subprotocols.len() > 0u64 {
         for i in 0..offered.len() {
