@@ -2,7 +2,7 @@
 
 > **Toolchain:** `blood 0.0.26` (`#26b18274`, store vintage `#33f2e756`).
 >
-> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-025`), [docs/spike-notes.md](./docs/spike-notes.md) (Blood `0.0.23`–`0.0.26` empirical probes), [AGENTS.md](./AGENTS.md) (agent work-loop).
+> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-025`), [docs/spike-notes.md](./docs/spike-notes.md) (Blood `0.0.23`–`0.0.26` empirical probes), [docs/upstream-blood.md](./docs/upstream-blood.md) (upstream Blood blockers & stopgaps), [AGENTS.md](./AGENTS.md) (agent work-loop).
 
 Vein is an **agent-first, human-ergonomic** backend framework layered directly over Blood `v0.0.26`'s `std` and first-party `pkg/*` primitives (`ADR-019`, `ADR-024`, `ADR-025`). Framework internals stay strictly explicit (`caps`, lanes, budgets, linear teardown), while consumer APIs expose **one canonical, statically inspectable (`blood map --sig`), low-ceremony path** per task — zero hidden magic, zero speculative dead seams.
 

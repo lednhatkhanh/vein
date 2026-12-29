@@ -25,6 +25,7 @@ Consult these sources before designing or changing APIs, architecture, or behavi
 - [.agents/workflow.md](./.agents/workflow.md), [.agents/skills/vein-workflow/SKILL.md](./.agents/skills/vein-workflow/SKILL.md) & [.agents/agents/vein-reviewer.md](./.agents/agents/vein-reviewer.md) — Repo workflow config, EGM + GitHub PR runbook & fresh-context Goldfish diff reviewer.
 - [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
 - [docs/spike-notes.md](./docs/spike-notes.md) — Empirical Blood `v0.0.23`–`v0.0.26` mechanics & pitfalls.
+- [docs/upstream-blood.md](./docs/upstream-blood.md) — Features waiting on upstream Blood, active `STOP-GAP(blood)` workarounds, and retired shims.
 
 ## Security Boundary
 
