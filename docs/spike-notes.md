@@ -247,3 +247,89 @@
 - `workflow_dispatch` run `52066497448` (`ci/v020-stabilization-slice0`): **6/6 active jobs passed** (`Check & Test` + `Security Deep` on `ubuntu-24.04`, `ubuntu-24.04-arm`, and `macos-15`, including Linux `--tsan` with zero ASLR issues and 15s per-target VM fuzzing). `Security (ASan / UBSan / Fuzz)` was skipped as expected on non-PR runs.
 - `pull_request` run `52066497907` (PR `#42`): **4/4 active jobs passed** (`Check & Test` × 3 + `Security (ASan / UBSan / Fuzz)`), `Security Deep` skipped as expected on PR runs.
 - `setup-blood/action.yml` `blood-pkgs` cache-hit path (skipping `blood pkg fetch`): both runs above were cache misses that populated the cache post-job; verify cache-hit skip on a subsequent CI run (e.g., PR `#43`).
+
+---
+
+## `v0.3.0` Blood `0.0.26` Empirical Spike (`Slice 0`)
+
+> **Design spec:** `docs/designs/vein-v030-roadmap.md` (`Slice 0`, Issue `#53`)
+> **Toolchain:** `blood 0.0.26 (#26b18274, store vintage #33f2e756)` on macOS arm64.
+> **Outcome:** All 8 checks completed against throwaway workspaces `/tmp/vein_s0_probe` and `/tmp/vein_s0_copy` (both deleted after verification). Every gate decision for Slices `1a`–`4` is resolved.
+
+### Check 1 — `otel.http` Caps/Grants, `Config.from_env`, and Error Variants
+- **`otel.http` manifest & transitive graph (`blood pkg add otel.http`):**
+  - Direct `Dep`: `Dep { name: "otel.http", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }`.
+  - Transitive dependencies of `otel.http`: `http`, `log`, `otel`, `schedule` (`[.Clock]`), `tls` (`[.Fs]`), `tls.io` (`[.Fs, .Net]`).
+  - **Root `workspace.blood` impact:** **Zero new transitive grants** (`http`, `log`, and `otel` are direct workspace dependencies, and `schedule`, `tls`, `tls.io` are already granted via `["http", ...]`).
+  - **Standalone `cmd/vein-cli/scaffold.blood` impact:** Add `Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }` alongside existing `schedule`/`tls`/`tls.io` grants.
+- **`otel.http.Config.from_env(.Traces)` 5 safety checks:**
+  - `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc` -> `Err(otel.Error.InvalidConfig { detail: "unsupported OTLP protocol: grpc" })`.
+  - `OTEL_EXPORTER_OTLP_ENDPOINT=grpc://...` / `grpcs://...` -> `Err(otel.http.Error.InvalidEndpoint { endpoint })`.
+  - `OTEL_EXPORTER_OTLP[_TRACES]_ENDPOINT=http://user:pass@...` -> `Err(otel.http.Error.UserinfoNotAllowed)`.
+  - `OTEL_EXPORTER_OTLP[_TRACES]_TIMEOUT=0` / `-5` -> `Err(otel.Error.InvalidConfig { detail: "invalid OTLP timeout: ..." })`.
+  - Empty or whitespace-only `OTEL_EXPORTER_OTLP_ENDPOINT` -> **falls back to default `.Base("http://127.0.0.1:4318")`** with `.Identity` compression (`timeout = 10_000 ms`).
+  - **Action for Slice 1a:** Retain a thin `priv` `// STOP-GAP(blood)` guard in `pkg/vein/http/otlp.blood` only if empty/whitespace endpoint rejection is required, or reject explicitly set empty `OTEL_EXPORTER_OTLP[_TRACES]_ENDPOINT` before delegating to `otel.http.Config.from_env(.Traces)`.
+- **Exact error variant mapping for Slice 1a `run_otlp_export_loop` (`{ otel.Error, otel.http.Error }`):**
+  - `otel.http.Error.Transport { status, retryable, message }` -> `error_kind: "transport"`, `http_status: status`, `retryable`, `error_detail: message`.
+  - `otel.http.Error.InvalidEndpoint { endpoint }` -> `error_kind: "invalid_endpoint"`, `retryable: false`, `error_detail: endpoint`.
+  - `otel.http.Error.UserinfoNotAllowed` -> `error_kind: "userinfo_not_allowed"`, `retryable: false`.
+  - `otel.http.Error.InvalidHeader { name }` -> `error_kind: "invalid_header"`, `retryable: false`, `error_detail: name`.
+  - `otel.http.Error.InvalidDuration { field }` -> `error_kind: "invalid_duration"`, `retryable: false`, `error_detail: field`.
+  - `otel.http.Error.UnsupportedProtocol` -> `error_kind: "unsupported_protocol"`, `retryable: false`.
+  - `otel.http.Error.InvalidQueueCapacity` -> `error_kind: "invalid_queue_capacity"`, `retryable: false`.
+  - `otel.http.Error.InvalidBatchSize` -> `error_kind: "invalid_batch_size"`, `retryable: false`.
+  - `otel.Error.InvalidTraceId { detail }` / `InvalidSpanId { detail }` / `InvalidTraceState { detail }` / `InvalidBaggage { detail }` / `Encode { detail }` / `InvalidConfig { detail }` -> matching `error_kind`, `retryable: false`, `error_detail: detail`.
+  - `otel.Error.Proto { .. }` -> `error_kind: "proto"`, `retryable: false`.
+  - `otel.Error.Shutdown` -> `error_kind: "shutdown"`, `retryable: false`.
+
+### Check 2 — `pkg update`, `blood rewrite` Chaining, `#7118` Audit & `as_str` Lexicon Lint
+- **`BLOOD_TOOLCHAIN=0.0.26 blood pkg update --dry-run`:** 23 lockfile changes (`+ decimal 0.1.0`, `~22` packages to commit `5e39bf1df33b`; `otel` drops `-Fs -Net -Process -Scheduler`).
+- **`blood rewrite` chaining:**
+  - `--to 0.0.24 --from 0.0.23` is rejected (`toolchain 0.0.24 is older than the minimum allowed checkout pin 0.0.26`).
+  - `--to 0.0.26 --from 0.0.23` runs all bundled release migrations in `(0.0.23, 0.0.26]` in one step, but requires `blood pkg update` first *and* requires removed `otel.extract_trace_context` references to be migrated first so workspace load succeeds.
+- **`#7118` `{ CONST }` pattern shorthand workspace audit:** **0 hits** in pattern positions (`match`/`is`/`let`/`catch`); all uppercase names in `{ ... }` across the repo are `if ... { CONST } else { CONST }` expression blocks.
+- **`blood lint` (`{"lexicon": true}`) on `Copy`-enum `as_str() -> str`:** **0 lexicon warnings** on `pub enum ProbeCopyEnum` + `pub fn ProbeCopyEnum.as_str(e: ProbeCopyEnum) -> str`. Retain Vein's 6 `Copy`-enum `as_str() -> str` methods unchanged (`ADR-015` Skip #5). Note that Blood `0.0.26` `blood lint` enables new lints (`unmarked_copy`, `assertless_test`, `conditional_assert`, `silent_catch`) that Slice 1a/1b will keep at `0` findings.
+
+### Check 3 — `encode_pretty`, `BodyPlan.effective_max_body`, `std.Redacted`, `Vec.sort_by` & `term_hazard_at`
+- **`std.json.encode_pretty<T>`:** Byte-for-byte identical to `std.json.format_pretty(std.json.encode<T>)` (2-space indentation, compact empty arrays `[]`, no trailing newline). Slice 1b can safely replace `describe_json` with `"${std.json.encode_pretty<Registry>(reg)}\n"`.
+- **`http.BodyPlan.effective_max_body(.Discard, .Some(1024))`:** Returns **`.Some(0)`** (`Buffer {}` returns `.Some(1024)`).
+- **`std.json.encode<std.Redacted<str>>(std.Redacted.new("super-secret-value"))`:** Emits **`"<REDACTED>"`** (safe redacted output; raw secret text is never emitted).
+- **`Vec.sort_by` / `std.slice.sort_by`:** Guaranteed **O(n log n)** stable merge sort (`sort_by_stack` <= `SORT_STACK_MAX`, `sort_indexed_core` up to `std.u32.MAX`) — safe against O(n²) key-sort DoS in `QueryCache.canonicalize_json`.
+- **`std.text.term_hazard_at(bytes, at)`:** Returns `Option<std.text.Decoded>` (`{ c: Char, len: u64 }`) without a discriminated delete-vs-replace hazard enum; `vein.core.sanitize_str` keeps its explicit two-tier byte loop.
+
+### Check 4 — `std.json.decode_bytes<T>` `Bad` Tuples & `Cursor.skip_value()` Depth
+- **Observed `(field, expected, found)` tuples on Blood `0.0.26`:**
+  - Unknown field (`deny_unknown_fields: true`): `field=Some(name), expected="a known field", found=.Str` -> `422 unknown_field`.
+  - Missing required field: `field=Some(name), expected=<type>, found=.Missing` -> `422 required`.
+  - Duplicate known field (even *without* `deny_unknown_fields: true`): `field=Some(name), expected="a unique field", found=.Str` -> `400 duplicate_json_key` (static message, no field echo). Duplicate *unknown* fields still pass when `deny_unknown_fields` is `false`, so cached `QueryCache` retains canonical duplicate-key rejection.
+  - Wrong field value type / `u64` overflow / negative `u64` / nested field mismatch: `field=Some(name), expected=<type>, found=.Str|.Open|.OpenList|.Number` -> `422 invalid_value`.
+  - Truncated value or bad string escape inside field: `field=None, expected="a JSON value", found=.End|.Other` -> `400 invalid_json`.
+  - Trailing bytes after root value: `field=None, expected="the end of the input", found=.Other` -> `400 trailing_json_bytes`.
+  - Root wrong type (`[]` for struct): `field=None, expected=<StructName>, found=.OpenList` -> `400 invalid_json`.
+- **`Cursor.skip_value()` depth cap:** Already enforces `std.json.MAX_DEPTH = 128` (`field=None, expected="at most 128 levels of nesting", found=.OpenList`), matching `std.json.check_depth_at`.
+
+### Check 5 — `ProblemDetails.from_status`, Reactor `check_head`/`Discard`/`TestServer` & `204`
+- **`http.ProblemDetails.from_status(code).title`:**
+  - `400` -> `"Bad Request"`, `401` -> `"Unauthorized"`, `403` -> `"Forbidden"`, `405` -> `"Method Not Allowed"`, `406` -> `"HTTP error"`, `413` -> `"Content Too Large"`, `415` -> `"Unsupported Media Type"`, `422` -> `"Unprocessable Content"`.
+  - **Impact:** No `413` title stopgap needed in `problem.blood`; `406` keeps its explicit `"Not Acceptable"` / RFC 9457 title via `vein.core.Error` / `status_problem_response`.
+- **Reactor `ExchangeHeadVerdict.Reply` & `RFC 9112 §9.6` keep-alive:** Verified in `pkg/http` (`server/exchange.blood:679` + `server/app_service.blood:531`): every `ExchangeHeadVerdict.Reply` unconditionally writes `Connection: close` (`.Close`) and closes the socket (`drop_rx`, `break true`). **No `STOP-GAP(blood)` `Connection: close` guard is needed in `reply_early_head`.**
+- **Reactor `route_max_body` & chunked `.Discard`:**
+  - `server/app_service.blood:515-520` rejects `!head.chunked && head.content_length > limit` with plain `413` + `Connection: close` *before* `Exchange.check_head` whenever a matched route's `BodyPlan` carries a concrete cap (`.Discard` -> `.Some(0)`, or `.Buffer`/`.Worker { max_bytes: .Some(n) }`).
+  - `read_body_with_policy` (`server/app_service.blood:318-337`) enforces the same `route_max_body` on `Transfer-Encoding: chunked` (rejecting non-empty chunked bodies on `.Discard` with `413` + `Connection: close`), so **no chunked `.Discard` stopgap is needed**.
+  - Routes registered with `max_bytes: .None` (when `eff_max == default_max_body`) plus unmatched/`WrongMethod` routes reach `Exchange.check_head` first (producing Vein's RFC 9457 `413` + `X-Request-Id` + `AccessRecord` + span attributes) while still enforcing `Config.max_body` on chunked bodies.
+- **`http.TestServer.new(config)`:** Passes `config.max_body` directly to the real `Conn` framing pipeline (`server/exchange.blood:2101`).
+- **`http.Response.no_content()` (`204`):** Returns `status = 204`, empty `content_type`, empty `headers`, `Body.Empty`, and `h1/response.blood` (`no_length`) omits `Content-Length` and body encoding per RFC 9110 §15.3.5. **No `204` header-stripping stopgap is needed.**
+
+### Check 6 — Legacy `Option<str>`, `SpanContext.child`, & `cli.Attrs.choices`
+- **Legacy JSON `"output_type": "OkOut"`:** Decodes into `Option<str>.Some("OkOut")`; `null` decodes into `.None` (`core_tests.blood:605` stays compatible).
+- **`std.log.SpanContext.child`:** Masks `flags & 1` (`0xFF -> 1`) and sets `is_remote: false`.
+- **`cli.Attrs.choices` on `.Option`:** Informational only (help/completion); `cli.matches` does **not** reject unlisted `--preset` values. Slice 4 must keep an explicit `match preset` check in `cmd/vein-cli/scaffold.blood`.
+
+### Check 7 — `blood fmt` Status
+- `blood fmt` remains unshipped in Blood `0.0.26` (`unknown command 'fmt'\nformatting is not implemented yet`). Retain `scripts/fmt-check.sh` and update its version comment in Slice 1a.
+
+### Check 8 — Blood `0.0.26` CI Archive URLs & SHA-256 Checksums
+- Served via `https://anoma.ly/release/blood/files/${SHA256}/${ARCHIVE}` (verified identical to GitHub Release `anomalyco/blood` `v0.0.26`, commit `5e39bf1df33b6f948a10ad29dc8060682bf0233d`):
+  - `blood-0.0.26-linux-x86_64.tar.gz`: `48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6`
+  - `blood-0.0.26-linux-arm64.tar.gz`: `5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870`
+  - `blood-0.0.26-macos-arm64.tar.gz`: `d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`
