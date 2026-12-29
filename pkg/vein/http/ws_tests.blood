@@ -152,7 +152,7 @@ priv fn recv_one_ws_frame(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> http.WsFram
                     return http.WsFrame { fin: true, opcode: http.WS_OPCODE_CLOSE, payload: [], masked: false }
                 }
             },
-            .TooLarge { .. } | .Malformed => {
+            .TooLarge | .Malformed => {
                 return http.WsFrame { fin: true, opcode: http.WS_OPCODE_CLOSE, payload: [], masked: false }
             },
         }

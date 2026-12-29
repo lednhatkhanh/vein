@@ -94,9 +94,9 @@ priv fn push_unique_name(mut out: Vec<str>, name: str) {
 
 priv fn challenge_for_scheme(def: vein.core.SecuritySchemeDef) -> str {
     match def.kind {
-        .HttpBearer { .. } => "Bearer",
+        .HttpBearer => "Bearer",
         .ApiKeyHeader { header_name } => "Header realm=\"$header_name\"",
-        .ApiKeyCookie { .. } => "Cookie",
+        .ApiKeyCookie => "Cookie",
     }
 }
 

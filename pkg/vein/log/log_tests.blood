@@ -94,11 +94,11 @@ test "Redactor scrubs secrets, strips ANSI/control chars, and omits QUERY bodies
         Redactor(RedactConfig {}),
     } {
         std.Log.info("hi\x1b[31mred\x1b[0m\nnext", [
-            std.log.Field.Str("authorization", "Bearer super-secret"),
-            std.log.Field.Str("x-api-key", "sk_live_123"),
-            std.log.Field.Str("password", "hunter2"),
-            std.log.Field.Str("query_body", "{\"secret_filter\":1}"),
-            std.log.Field.Str("safe", "ok\x07!"),
+            .Str("authorization", "Bearer super-secret"),
+            .Str("x-api-key", "sk_live_123"),
+            .Str("password", "hunter2"),
+            .Str("query_body", "{\"secret_filter\":1}"),
+            .Str("safe", "ok\x07!"),
         ])
     }
     let recs = ring.drain()
@@ -137,8 +137,8 @@ test "Redactor scrubs secrets, strips ANSI/control chars, and omits QUERY bodies
         log.Ring(ring2),
         Redactor(custom_cfg),
     } {
-        let sp = std.Log.span("op\x1b[32m!", [std.log.Field.Str("x-tenant-secret", "topsecret"), std.log.Field.Str("query_body", "{\"ok\":1}")])
-        sp.end_with(.Ok, [std.log.Field.Str("cookie", "sid=xyz")])
+        let sp = std.Log.span("op\x1b[32m!", [.Str("x-tenant-secret", "topsecret"), .Str("query_body", "{\"ok\":1}")])
+        sp.end_with(.Ok, [.Str("cookie", "sid=xyz")])
     }
     let recs2 = ring2.drain()
     assert recs2.len() >= 1u64
@@ -307,14 +307,14 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
         provide { Sink(Config { output: .Stdout, format: .Jsonl, min_level: .Info }, lock_json) } {
             std.Log.debug("dropped", [])
             std.Log.log(.Info, "vein.access", "req", [
-                std.log.Field.Str("trace_id", "dup_should_drop"),
-                std.log.Field.Str("span_id", "dup_should_drop"),
-                std.log.Field.Bool("trace_sampled", false),
-                std.log.Field.Str("route", "/notes"),
+                .Str("trace_id", "dup_should_drop"),
+                .Str("span_id", "dup_should_drop"),
+                .Bool("trace_sampled", false),
+                .Str("route", "/notes"),
             ], sc)
             let root_sp = std.Log.span("root.op", [])
-            let sp = std.Log.span_at(.Info, "vein.work", sc, "db.query", [std.log.Field.Uint("rows", 3u64)])
-            sp.end_with(.Ok, [std.log.Field.Bool("ok", true)])
+            let sp = std.Log.span_at(.Info, "vein.work", sc, "db.query", [.Uint("rows", 3u64)])
+            sp.end_with(.Ok, [.Bool("ok", true)])
             root_sp.end_with(.Ok, [])
         }
         let stdout = std.sys.Stdio.Capture.stdout_text()?
@@ -352,7 +352,7 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
 
         // 3. Pretty formatting.
         provide { Sink(Config { output: .Stdout, format: .Pretty, min_level: .Info }, lock_pretty) } {
-            std.Log.info("hello", [std.log.Field.Str("k", "v"), std.log.Field.Int("n", -2i64), std.log.Field.Bool("ok", true)])
+            std.Log.info("hello", [.Str("k", "v"), .Int("n", -2i64), .Bool("ok", true)])
         }
         let pretty = std.sys.Stdio.Capture.stdout_text()?
         assert pretty.contains("[info]")
@@ -451,7 +451,7 @@ test "async sink handles BrokenPipe and formats pretty with redaction" {
         defer d2.close()
         defer w2.release()
         provide { std.sys.Clock.Test, AsyncSink(w2), Redactor(RedactConfig {}) } {
-            std.Log.info("dev request", [std.log.Field.Str("api_key", "sk_live_secret")])
+            std.Log.info("dev request", [.Str("api_key", "sk_live_secret")])
         }
         let st = d2.shutdown_and_flush()
         assert st.written == 1u64

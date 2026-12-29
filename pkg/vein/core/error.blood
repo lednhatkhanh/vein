@@ -79,18 +79,18 @@ pub fn internal(trace_id: str) -> Error {
 pub fn Error.code(err: Error) -> str {
     match err {
         .InvalidInput { code, .. } => code.clone(),
-        .UnsupportedMediaType { .. } => "unsupported_media_type",
+        .UnsupportedMediaType => "unsupported_media_type",
         .Unprocessable { code, .. } => code.clone(),
-        .NotAcceptable { .. } => "not_acceptable",
-        .Unauthenticated { .. } => "unauthenticated",
-        .Forbidden { .. } => "forbidden",
-        .NotFound { .. } => "not_found",
+        .NotAcceptable => "not_acceptable",
+        .Unauthenticated => "unauthenticated",
+        .Forbidden => "forbidden",
+        .NotFound => "not_found",
         .Conflict { code, .. } => code.clone(),
-        .PreconditionFailed { .. } => "precondition_failed",
-        .RateLimited { .. } => "rate_limited",
-        .Timeout { .. } => "timeout",
-        .Unavailable { .. } => "unavailable",
-        .Internal { .. } => "internal",
+        .PreconditionFailed => "precondition_failed",
+        .RateLimited => "rate_limited",
+        .Timeout => "timeout",
+        .Unavailable => "unavailable",
+        .Internal => "internal",
     }
 }
 
@@ -108,7 +108,7 @@ pub fn Error.message(err: Error) -> str {
         .RateLimited { retry_after_secs, .. } => "rate limited; retry after ${retry_after_secs}s",
         .Timeout { message, .. } => message.clone(),
         .Unavailable { message, .. } => message.clone(),
-        .Internal { .. } => "internal error",
+        .Internal => "internal error",
     }
 }
 

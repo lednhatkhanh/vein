@@ -29,10 +29,10 @@ priv fn signing_key_kid(k: JwtSigningKey) -> str {
 
 priv fn signing_key_alg(k: JwtSigningKey) -> jwt.Algorithm {
     match k {
-        .Hs256 { .. } => .HS256,
-        .Hs384 { .. } => .HS384,
-        .Hs512 { .. } => .HS512,
-        .Ed25519Seed { .. } => .EdDSA,
+        .Hs256 => .HS256,
+        .Hs384 => .HS384,
+        .Hs512 => .HS512,
+        .Ed25519Seed => .EdDSA,
     }
 }
 
@@ -48,10 +48,10 @@ priv fn verify_key_kid(k: JwtVerifyKey) -> str {
 
 priv fn verify_key_alg(k: JwtVerifyKey) -> jwt.Algorithm {
     match k {
-        .Hs256 { .. } => .HS256,
-        .Hs384 { .. } => .HS384,
-        .Hs512 { .. } => .HS512,
-        .Ed25519Seed { .. } | .Ed25519Public { .. } => .EdDSA,
+        .Hs256 => .HS256,
+        .Hs384 => .HS384,
+        .Hs512 => .HS512,
+        .Ed25519Seed | .Ed25519Public => .EdDSA,
     }
 }
 
@@ -499,7 +499,7 @@ priv fn verify_jwt_inner(config: JwtConfig, token: str) -> Result<JwtClaims, Ver
 
     let verified = match try jwt.verify(token, vk, val) {
         .Ok(tok) => tok,
-        .Err(jwt.Error.Expired { .. }) => return .Err(.Expired),
+        .Err(.Expired) => return .Err(.Expired),
         .Err(_) => return .Err(.Invalid("invalid token")),
     }
     let aud_vec: Vec<str> = match verified.claims.aud {

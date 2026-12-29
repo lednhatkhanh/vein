@@ -242,7 +242,7 @@ pub fn expect_ws_text(
         }
         match ev_opt {
             .None => fail Failure { message: "expected WS text '$want', got EOF" },
-            .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => continue,
+            .Some(.Opened) | .Some(.Ping(_)) | .Some(.Pong(_)) => continue,
             .Some(.Message(.Text(got))) => {
                 if got != want {
                     fail Failure { message: "WS text: expected '$want', got '$got'" }
@@ -271,7 +271,7 @@ pub fn expect_ws_binary(
         }
         match ev_opt {
             .None => fail Failure { message: "expected WS binary message, got EOF" },
-            .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) => continue,
+            .Some(.Opened) | .Some(.Ping(_)) | .Some(.Pong(_)) => continue,
             .Some(.Message(.Binary(got))) => {
                 if got.view_of() != want {
                     fail Failure { message: "WS binary payload mismatch (got ${got.len()} bytes, expected ${want.len()} bytes)" }
@@ -300,7 +300,7 @@ pub fn expect_ws_closed(
         }
         match ev_opt {
             .None => fail Failure { message: "expected WS Close($want_code), got EOF" },
-            .Some(.Opened { .. }) | .Some(.Ping(_)) | .Some(.Pong(_)) | .Some(.Message(_)) => continue,
+            .Some(.Opened) | .Some(.Ping(_)) | .Some(.Pong(_)) | .Some(.Message(_)) => continue,
             .Some(.Closed(.Clean(.Status { code, .. }))) => {
                 if code != want_code {
                     fail Failure { message: "WS Close code: expected $want_code, got $code" }

@@ -200,9 +200,9 @@ priv fn finish_shutdown(
     let end_ns = std.sys.Clock.now()
     let drain_duration_ms = if end_ns >= outcome.shutdown_start_ns { (end_ns - outcome.shutdown_start_ns) / 1_000_000u64 } else { 0u64 }
     std.Log.info("vein.http.shutdown.complete", [
-        std.log.Field.Str("transport", transport),
-        std.log.Field.Bool("ok", outcome.ok),
-        std.log.Field.Uint("drain_duration_ms", drain_duration_ms),
+        .Str("transport", transport),
+        .Bool("ok", outcome.ok),
+        .Uint("drain_duration_ms", drain_duration_ms),
     ])
     if outcome.ok { 0u8 } else { 1u8 }
 }
@@ -226,9 +226,9 @@ priv fn run_pre_stop_watcher(
                 triggered = true
                 let sig_name = "$s"
                 std.Log.info("vein.http.shutdown.begin", [
-                    std.log.Field.Str("transport", transport),
-                    std.log.Field.Str("signal", sig_name),
-                    std.log.Field.Uint("pre_stop_ms", pre_stop_ms),
+                    .Str("transport", transport),
+                    .Str("signal", sig_name),
+                    .Uint("pre_stop_ms", pre_stop_ms),
                 ])
                 lc_sig.mark_shutting_down()
                 break
@@ -244,7 +244,7 @@ priv fn run_pre_stop_watcher(
             .Err(e) => {
                 let err_text = "$e"
                 std.Log.warn("vein.http.shutdown.pre_stop_wait_failed", [
-                    std.log.Field.Str("error", err_text),
+                    .Str("error", err_text),
                 ])
             },
         }
@@ -255,13 +255,13 @@ priv fn run_pre_stop_watcher(
 
 priv fn report_route_conflict(err: http.RouteConflict) needs { std.Log, std.sys.Stdio } {
     match err {
-        http.RouteConflict.Duplicate { method, path, .. } => {
+        .Duplicate { method, path, .. } => {
             report_startup_error("duplicate route conflict: ${http.method_name(method)} $path")
         },
-        http.RouteConflict.DuplicateRouteId { id } => {
+        .DuplicateRouteId { id } => {
             report_startup_error("duplicate route id: $id")
         },
-        http.RouteConflict.InvalidPattern { path, reason, .. } => {
+        .InvalidPattern { path, reason, .. } => {
             report_startup_error("invalid route pattern '$path': $reason")
         },
         _ => report_startup_error("route conflict during startup"),
@@ -354,19 +354,19 @@ priv fn send_sig_to_channel(sig_ch: std.sync.Channel<std.sys.SignalWatcher>, mov
 priv fn log_server_listening(transport: str, port: u16, sock_path: str, config: ServeConfig) needs { std.Log } {
     if transport == "unix" {
         std.Log.info("vein.http listening", [
-            std.log.Field.Str("transport", "unix"),
-            std.log.Field.Str("socket", sock_path),
-            std.log.Field.Uint("workers", config.workers),
-            std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
-            std.log.Field.Uint("drain_ms", config.drain_ms),
+            .Str("transport", "unix"),
+            .Str("socket", sock_path),
+            .Uint("workers", config.workers),
+            .Uint("pre_stop_ms", config.pre_stop_ms),
+            .Uint("drain_ms", config.drain_ms),
         ])
     } else {
         std.Log.info("vein.http listening", [
-            std.log.Field.Str("transport", "tcp"),
-            std.log.Field.Uint("port", port.to_u64()),
-            std.log.Field.Uint("workers", config.workers),
-            std.log.Field.Uint("pre_stop_ms", config.pre_stop_ms),
-            std.log.Field.Uint("drain_ms", config.drain_ms),
+            .Str("transport", "tcp"),
+            .Uint("port", port.to_u64()),
+            .Uint("workers", config.workers),
+            .Uint("pre_stop_ms", config.pre_stop_ms),
+            .Uint("drain_ms", config.drain_ms),
         ])
     }
 }
@@ -379,7 +379,7 @@ priv fn run_bound_tcp(
     compiled: CompiledRoutes,
     config: ServeConfig,
     lc: LifecycleHandle,
-    on_ready: (http.ServerHandle) -> (),
+    on_ready: http.ServerHandle -> (),
 ) -> RunOutcome needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let pool_run = pool.share()
     let rt = init_server_runtime(lc, handle, config)
@@ -455,7 +455,7 @@ priv fn run_bound_unix(
     config: ServeConfig,
     lc: LifecycleHandle,
     sock_path: str,
-    on_ready: (http.ServerHandle) -> (),
+    on_ready: http.ServerHandle -> (),
 ) -> RunOutcome needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let pool_run = pool.share()
     let rt = init_server_runtime(lc, handle, config)
@@ -526,7 +526,7 @@ priv fn compile_dispatcher_routes(config: ServeConfig) -> CompiledRoutes needs {
     let raw_routes = match try Dispatcher.routes() {
         .Ok(r) => r,
         .Err(e) => {
-            fail http.RouteConflict.InvalidPattern {
+            fail .InvalidPattern {
                 index: 0u64,
                 path: "",
                 reason: "Dispatcher.routes() failed: ${e.message()}",
@@ -545,11 +545,11 @@ priv fn compile_dispatcher_routes(config: ServeConfig) -> CompiledRoutes needs {
 priv fn serve_tcp_core(
     config: ServeConfig,
     lc: LifecycleHandle,
-    on_ready: (http.ServerHandle) -> (),
+    on_ready: http.ServerHandle -> (),
     on_shutdown: () -> (),
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     // Stage 0: open signal watcher BEFORE WorkerPool/PoolTasks threads spawn (Linux sigprocmask invariant).
-    let sig = match try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) {
+    let sig = match try std.sys.Signals.open([.Int, .Term]) {
         .Ok(s) => s,
         .Err(e) => {
             report_startup_error("failed to open signal watcher: $e")
@@ -596,11 +596,11 @@ priv fn serve_unix_core(
     sock_path: str,
     config: ServeConfig,
     lc: LifecycleHandle,
-    on_ready: (http.ServerHandle) -> (),
+    on_ready: http.ServerHandle -> (),
     on_shutdown: () -> (),
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     // Stage 0: open signal watcher BEFORE WorkerPool/PoolTasks threads spawn (Linux sigprocmask invariant).
-    let sig = match try std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) {
+    let sig = match try std.sys.Signals.open([.Int, .Term]) {
         .Ok(s) => s,
         .Err(e) => {
             report_startup_error("failed to open signal watcher: $e")
@@ -653,7 +653,7 @@ priv fn serve_unix_core(
             let outcome = run_bound_unix(move server, move handle, move pool, move sig, compiled, config, lc, sock_path, on_ready)
             match cleanup_unix_socket(sock_path, false) {
                 .Ok(()) => (),
-                .Err(msg) => std.Log.warn("vein.http.socket_cleanup_failed", [std.log.Field.Str("error", msg)]),
+                .Err(msg) => std.Log.warn("vein.http.socket_cleanup_failed", [.Str("error", msg)]),
             }
             finish_shutdown("unix", outcome, on_shutdown)
         },
@@ -666,7 +666,7 @@ priv fn serve_unix_core(
 pub fn serve_tcp_with_lifecycle(
     config: ServeConfig,
     lc: LifecycleHandle,
-    on_ready: (http.ServerHandle) -> (),
+    on_ready: http.ServerHandle -> (),
     on_shutdown: () -> (),
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     serve_tcp_core(config, lc, on_ready, on_shutdown)
@@ -678,7 +678,7 @@ pub fn serve_unix_with_lifecycle(
     sock_path: str,
     config: ServeConfig,
     lc: LifecycleHandle,
-    on_ready: (http.ServerHandle) -> (),
+    on_ready: http.ServerHandle -> (),
     on_shutdown: () -> (),
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     serve_unix_core(sock_path, config, lc, on_ready, on_shutdown)

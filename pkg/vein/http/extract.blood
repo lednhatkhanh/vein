@@ -84,18 +84,7 @@ pub fn redirect(status: u16, location: str) -> http.Response fails { vein.core.E
         .with_header("X-Content-Type-Options", "nosniff")
 }
 
-priv fn hex_val(b: u8) -> Option<u8> {
-    if b >= '0' && b <= '9' {
-        .Some(b - '0')
-    } else if b >= 'a' && b <= 'f' {
-        .Some(b - 'a' + 10u8)
-    } else if b >= 'A' && b <= 'F' {
-        .Some(b - 'A' + 10u8)
-    } else {
-        .None
-    }
-}
-
+// STOP-GAP(blood): delete when http.serve_file rejects dotfile path segments upstream.
 priv fn segments_have_dotfile(path: str) -> bool {
     let norm = path.replace("\\", "/")
     let segs = norm.split("/")
@@ -122,7 +111,7 @@ priv fn has_dotfile_segment(rel_path: str) -> bool {
         let n = cur.len()
         while i < n {
             if cur.byte(i) == '%' && i + 2u64 < n {
-                match (hex_val(cur.byte(i + 1u64)), hex_val(cur.byte(i + 2u64))) {
+                match (std.enc.hex_nibble(cur.byte(i + 1u64)), std.enc.hex_nibble(cur.byte(i + 2u64))) {
                     (.Some(hi), .Some(lo)) => {
                         buf.push_byte((hi << 4u8) | lo)
                         i += 3u64

@@ -130,9 +130,9 @@ pub layer RequestGuard: vein.http.Dispatcher needs { vein.http.Dispatcher, std.L
             .None => "/notes",
         }
         std.Log.debug("notes.guard.enter", [
-            std.log.Field.Str("request_id", ctx.request_id),
-            std.log.Field.Str("method", http.method_name(req.method())),
-            std.log.Field.Str("path", path),
+            .Str("request_id", ctx.request_id),
+            .Str("method", http.method_name(req.method())),
+            .Str("path", path),
         ])
         if ctx.principal.is_none() {
             ctx.principal = .Some(vein.core.Principal { subject: "anonymous", scopes: ["notes:read"] })

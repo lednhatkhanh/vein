@@ -213,7 +213,7 @@ pub fn with_app<R: ?Discard>(
     let raw_routes = match try vein.http.Dispatcher.routes() {
         .Ok(r) => r,
         .Err(e) => {
-            fail http.RouteConflict.InvalidPattern {
+            fail .InvalidPattern {
                 index: 0u64,
                 path: "",
                 reason: "Dispatcher.routes() failed: ${e.message()}",

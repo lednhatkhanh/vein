@@ -30,7 +30,7 @@ pub struct RouteSpec {
     pub method: http.Method
     pub path: str
     pub lane: vein.core.ExecutionLane = .Worker
-    pub body_plan: http.BodyPlan = http.BodyPlan.Worker {}
+    pub body_plan: http.BodyPlan = .Worker {}
     pub max_body: Option<u64> = .None
     pub is_form: bool = false
     pub accepted_media_types: Vec<str> = ["application/json"]
@@ -150,12 +150,7 @@ pub fn parse_http_method(raw: str) -> http.Method fails { vein.core.Error } {
 priv fn lowercase_media_types(items: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..items.len() {
-        let s = items[i].trim()
-        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
-        for j in 0..s.len() {
-            buf.push_byte(ascii_lower_byte(s.byte(j)))
-        }
-        out.push(buf.to_str() ?? s.clone())
+        out.push(std.text.ascii_lower_str(items[i].trim()))
     }
     out
 }
@@ -370,7 +365,7 @@ pub fn CompiledRoutes.compile(
 ) -> CompiledRoutes fails { http.RouteConflict } {
     if allow_credentials {
         if origins.len() == 0u64 {
-            fail http.RouteConflict.InvalidPattern {
+            fail .InvalidPattern {
                 index: 0u64,
                 path: "",
                 reason: "cors_allow_credentials requires explicit non-empty cors_origins",
@@ -379,7 +374,7 @@ pub fn CompiledRoutes.compile(
         for oi in 0..origins.len() {
             let orig = origins[oi].trim()
             if orig.is_empty() || orig == "*" {
-                fail http.RouteConflict.InvalidPattern {
+                fail .InvalidPattern {
                     index: 0u64,
                     path: "",
                     reason: "cors_allow_credentials forbids empty or wildcard '*' cors_origins",
@@ -392,7 +387,7 @@ pub fn CompiledRoutes.compile(
     for i in 0..routes.len() {
         let r = routes[i]
         if r.id >= FALLBACK_POST_OFFSET {
-            fail http.RouteConflict.InvalidPattern {
+            fail .InvalidPattern {
                 index: i,
                 path: r.path.clone(),
                 reason: "route id ${r.id} must be < $FALLBACK_POST_OFFSET (reserved for companion routes)",
@@ -400,33 +395,33 @@ pub fn CompiledRoutes.compile(
         }
         for j in (i + 1u64)..routes.len() {
             if routes[j].id == r.id {
-                fail http.RouteConflict.DuplicateRouteId { id: r.id }
+                fail .DuplicateRouteId { id: r.id }
             }
         }
         if r.sse.is_some() && r.ws.is_some() {
-            fail http.RouteConflict.InvalidPattern {
+            fail .InvalidPattern {
                 index: i,
                 path: r.path.clone(),
                 reason: "route cannot enable both sse and ws",
             }
         }
         if r.compat_post_fallback && (r.sse.is_some() || r.ws.is_some()) {
-            fail http.RouteConflict.InvalidPattern {
+            fail .InvalidPattern {
                 index: i,
                 path: r.path.clone(),
                 reason: "route cannot combine compat_post_fallback with sse or ws",
             }
         }
         if r.sensitive && r.trust_body_keyed_shared_cache {
-            fail http.RouteConflict.InvalidPattern {
+            fail .InvalidPattern {
                 index: i,
                 path: r.path.clone(),
                 reason: "route cannot combine sensitive with trust_body_keyed_shared_cache",
             }
         }
         match r.body_plan {
-            .Spool { .. } | .Pipe => {
-                fail http.RouteConflict.InvalidPattern {
+            .Spool | .Pipe => {
+                fail .InvalidPattern {
                     index: i,
                     path: r.path.clone(),
                     reason: "BodyPlan.Spool and BodyPlan.Pipe are not implemented in v0.2.0",
@@ -437,7 +432,7 @@ pub fn CompiledRoutes.compile(
         match r.ws {
             .Some(ws_opts) => {
                 if r.method != .Get || r.lane != .Inline {
-                    fail http.RouteConflict.InvalidPattern {
+                    fail .InvalidPattern {
                         index: i,
                         path: r.path.clone(),
                         reason: "WebSocket route must use GET on Inline lane",
@@ -446,7 +441,7 @@ pub fn CompiledRoutes.compile(
                 for oi in 0..ws_opts.allowed_origins.len() {
                     let orig = ws_opts.allowed_origins[oi].trim()
                     if orig.is_empty() || orig == "*" {
-                        fail http.RouteConflict.InvalidPattern {
+                        fail .InvalidPattern {
                             index: i,
                             path: r.path.clone(),
                             reason: "WebSocket allowed_origins forbids empty or wildcard '*' entries",
@@ -465,7 +460,7 @@ pub fn CompiledRoutes.compile(
                 .Discard => .Discard,
                 .Buffer { max_bytes } => .Buffer { max_bytes: .Some(max_bytes ?? eff_max) },
                 .Worker { max_bytes } => .Worker { max_bytes: .Some(max_bytes ?? eff_max) },
-                .Spool { .. } | .Pipe => .Discard,
+                .Spool | .Pipe => .Discard,
             }
         }
         let mr = r.clone()
@@ -515,7 +510,7 @@ pub fn CompiledRoutes.compile(
                 match try normalize_accept_query_item(r.accepted_media_types[m]) {
                     .Ok(norm_mt) => push_unique_str(mut paths[idx].accept_query, norm_mt),
                     .Err(e) => {
-                        fail http.RouteConflict.InvalidPattern {
+                        fail .InvalidPattern {
                             index: i,
                             path: r.path.clone(),
                             reason: e.message(),
@@ -569,8 +564,8 @@ pub fn register_compiled_routes(mut b: http.RouterBuilder, compiled: CompiledRou
                 .Discard => .Discard,
                 .Buffer { max_bytes } => .Buffer { max_bytes },
                 .Worker { max_bytes } => .Worker { max_bytes },
-                .Spool { .. } | .Pipe => {
-                    fail http.RouteConflict.InvalidPattern {
+                .Spool | .Pipe => {
+                    fail .InvalidPattern {
                         index: i,
                         path: r.path.clone(),
                         reason: "BodyPlan.Spool and BodyPlan.Pipe are not implemented in v0.2.0",

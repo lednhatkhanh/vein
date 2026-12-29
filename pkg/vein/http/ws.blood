@@ -111,16 +111,16 @@ pub enum WsEnqueueOutcome {
 pub fn WsSender.try_enqueue_text_no_wake(s: WsSender, text: str) -> WsEnqueueOutcome {
     match s.sink.try_send(.Text(text.clone())) {
         .Ok(()) => .Sent,
-        .Err(.Full { .. }) => .Full,
-        .Err(.Closed { .. }) => .Closed,
+        .Err(.Full) => .Full,
+        .Err(.Closed) => .Closed,
     }
 }
 
 pub fn WsSender.try_enqueue_binary_no_wake(s: WsSender, data: [u8]) -> WsEnqueueOutcome {
     match s.sink.try_send(.Binary(data.to_vec())) {
         .Ok(()) => .Sent,
-        .Err(.Full { .. }) => .Full,
-        .Err(.Closed { .. }) => .Closed,
+        .Err(.Full) => .Full,
+        .Err(.Closed) => .Closed,
     }
 }
 
@@ -148,8 +148,8 @@ pub fn WsSender.send_ping(s: WsSender, data: [u8]) -> bool {
     }
     let ok = match s.sink.try_send(.Ping(data.to_vec())) {
         .Ok(()) => true,
-        .Err(.Full { .. }) => false,
-        .Err(.Closed { .. }) => false,
+        .Err(.Full) => false,
+        .Err(.Closed) => false,
     }
     if ok {
         s.waker.wake()
@@ -160,8 +160,8 @@ pub fn WsSender.send_ping(s: WsSender, data: [u8]) -> bool {
 pub fn WsSender.close(s: WsSender, code: u16 = http.WS_CLOSE_NORMAL, reason: str = "") -> bool {
     let ok = match s.sink.try_send(.Close { code, reason: reason.clone() }) {
         .Ok(()) => true,
-        .Err(.Full { .. }) => false,
-        .Err(.Closed { .. }) => false,
+        .Err(.Full) => false,
+        .Err(.Closed) => false,
     }
     if ok {
         s.waker.wake()
@@ -304,20 +304,6 @@ pub fn validate_ws_upgrade(req: http.Request, conn_id: http.ConnId, options: WsO
     }
 }
 
-priv fn compact_bytes(mut buf: std.bytes.Bytes, consumed: u64) {
-    if consumed == 0u64 {
-        return
-    }
-    let total = buf.len()
-    if consumed >= total {
-        buf.clear()
-        return
-    }
-    let rem = buf.view_of()[consumed..total].to_vec()
-    buf.clear()
-    buf.push_bytes(rem.view_of())
-}
-
 /// Distinguishes invalid UTF-8 (`1007`) from structural/protocol errors (`1002`)
 /// when `http.ws_decode_frame` returns `WsDecoded.Malformed`.
 priv fn classify_malformed_ws_frame(rx: [u8], max_payload: u64) -> (u16, str) {
@@ -449,7 +435,7 @@ priv fn write_blocking_best_effort(
                 }
             },
             .Ended => break,
-            .Failed { .. } => break,
+            .Failed => break,
         }
     }
     (move d, off)
@@ -531,7 +517,7 @@ priv fn run_ws_loop(
                 if n == 0u64 { break }
                 rx.push_bytes(read_scratch.view_of()[0..n])
             },
-            .Blocked | .Ended | .Failed { .. } => break,
+            .Blocked | .Ended | .Failed => break,
         }
     }
 
@@ -585,7 +571,7 @@ priv fn run_ws_loop(
         while !should_close && rx.len() > 0u64 {
             match http.ws_decode_frame(rx.view_of(), opts.max_frame_bytes) {
                 .Incomplete => break,
-                .TooLarge { .. } => {
+                .TooLarge => {
                     close_code = http.WS_CLOSE_MESSAGE_TOO_BIG
                     close_reason = "message_too_big"
                     send_close_frame = true
@@ -601,7 +587,7 @@ priv fn run_ws_loop(
                     break
                 },
                 .Frame { frame, consumed } => {
-                    compact_bytes(mut rx, consumed)
+                    rx.consume(consumed)
                     frames_in += 1u64
                     bytes_in += frame.payload.len()
                     last_activity_ns = std.sys.Clock.now()
@@ -673,9 +659,9 @@ priv fn run_ws_loop(
                                     break
                                 }
                                 let txt = std.text.from_utf8_slice(assembled.view_of()) ?? ""
-                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, http.WsMessage.Text(txt), sender)
+                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, .Text(txt), sender)
                             } else {
-                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, http.WsMessage.Binary(assembled), sender)
+                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, .Binary(assembled), sender)
                             }
                         }
                     } else if op == http.WS_OPCODE_TEXT || op == http.WS_OPCODE_BINARY {
@@ -696,9 +682,9 @@ priv fn run_ws_loop(
                         if frame.fin {
                             if op == http.WS_OPCODE_TEXT {
                                 let txt = std.text.from_utf8_slice(frame.payload.view_of()) ?? ""
-                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, http.WsMessage.Text(txt), sender)
+                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, .Text(txt), sender)
                             } else {
-                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, http.WsMessage.Binary(frame.payload), sender)
+                                Dispatcher.on_ws_message(pending.route_id, pending.ctx, pending.session, .Binary(frame.payload), sender)
                             }
                         } else {
                             frag_active = true
@@ -739,7 +725,7 @@ priv fn run_ws_loop(
                     should_close = true
                     break
                 },
-                .Failed { .. } => {
+                .Failed => {
                     close_reason = "io_error"
                     send_close_frame = false
                     should_close = true
@@ -788,7 +774,7 @@ priv fn run_ws_loop(
                 match flow {
                     .Moved { n } => tx_off += n,
                     .Blocked => break,
-                    .Ended | .Failed { .. } => {
+                    .Ended | .Failed => {
                         should_close = true
                         send_close_frame = false
                         break
@@ -872,7 +858,7 @@ priv fn run_ws_loop(
                     read_eof = true
                     break
                 },
-                .Failed { .. } => {
+                .Failed => {
                     close_reason = "io_error"
                     send_close_frame = false
                     should_close = true

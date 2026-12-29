@@ -129,10 +129,6 @@ pub fn CsrfPolicy.from_cors_origins(
     CsrfPolicy { profile, cookie_names: cookie_names.clone(), trusted_origins: out }
 }
 
-pub fn ascii_lower_byte(b: u8) -> u8 {
-    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
-}
-
 priv fn trim_ascii_ws(raw: [u8]) -> [u8] {
     let lo: u64 = 0u64
     let hi: u64 = raw.len()
@@ -150,7 +146,7 @@ priv fn slice_eq_ascii_ci(a: [u8], target_lower: str) -> bool {
         return false
     }
     for i in 0..a.len() {
-        if ascii_lower_byte(a[i]) != target_lower.byte(i) {
+        if std.text.ascii_lower(a[i]) != target_lower.byte(i) {
             return false
         }
     }
@@ -162,7 +158,7 @@ pub fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
         return false
     }
     for i in 0..prefix_lower.len() {
-        if ascii_lower_byte(s.byte(i)) != prefix_lower.byte(i) {
+        if std.text.ascii_lower(s.byte(i)) != prefix_lower.byte(i) {
             return false
         }
     }
@@ -241,12 +237,7 @@ priv fn parse_origin_scheme_authority(origin: str) -> Option<(str, str)> {
 }
 
 priv fn normalize_authority(raw: str, scheme: str) -> str {
-    let s = raw.trim()
-    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        buf.push_byte(ascii_lower_byte(s.byte(i)))
-    }
-    let low = buf.to_str() ?? s.clone()
+    let low = std.text.ascii_lower_str(raw.trim())
     if scheme == "https" && low.ends_with(":443") {
         low[0u64..(low.len() - 4u64)].clone()
     } else if scheme == "http" && low.ends_with(":80") {
