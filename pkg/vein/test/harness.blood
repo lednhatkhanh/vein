@@ -81,7 +81,7 @@ pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer, vein.http.Ser
             std.Log.end_span(move open, status, fields)
         }
     }
-    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
+    fn start_span(name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>) -> otel.Span {
         let now_ns = std.sys.Clock.now()
         std.sync.Shared.with_mutex(h.tracer_state) { mut t =>
             t.start_span(name, kind, parent, now_ns)

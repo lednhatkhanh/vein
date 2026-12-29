@@ -374,13 +374,12 @@ test "tasks-api store separates sql.sqlite.Open 503 from inner sql.Error mapping
             }
         }
 
-        // Inner sql.Error (missing table on uninitialized DB maps to sql.Error.NotFound in sql.sqlite)
-        // routes through map_sql_result -> map_sql_error (NotFound), not Open unavailable (503).
+        // Inner sql.Error (missing table on uninitialized DB maps to sql.Error.Usage in Blood 0.0.26 sql.sqlite)
+        // routes through map_sql_result -> map_sql_error (Internal), not Open unavailable (503).
         provide { TaskStore.Sqlite(uninit_db, db_lock) } {
             match try TaskStore.get("alice", 1i64, "trace-inner") {
-                .Err(.NotFound { resource, id }) => {
-                    assert resource == "task"
-                    assert id == "1"
+                .Err(.Internal { trace_id }) => {
+                    assert trace_id == "trace-inner"
                 },
                 _ => assert false,
             }

@@ -1062,10 +1062,10 @@ test "run_otlp_export_loop skips empty queue and throttles error warnings" {
     defer ring.close()
     let err_stub = http.ClientStubConfig.empty()
         .with_route(http.StubRoute.text(.Post, .Url { url: "http://otlp.local:4318/v1/traces" }, 503u16, "down"))
-    let cfg = otel.OtlpHttpConfig {
-        endpoint: "http://otlp.local:4318/v1/traces",
+    let cfg = otel.http.Config {
+        endpoint: .Exact("http://otlp.local:4318/v1/traces"),
         protocol: .Protobuf,
-        compression: .None,
+        compression: .Identity,
         max_retries: 0u32,
     }
     provide {
@@ -1085,6 +1085,61 @@ test "run_otlp_export_loop skips empty queue and throttles error warnings" {
             std.tasks.Task.join_ok(move t)
         }
         assert http.ClientStubCtrl.requests().len() == 0u64
+
+        // Non-empty queue hitting 503 emits structured vein.trace.otlp_export_failed fields end-to-end.
+        let tracer = otel.Tracer.seeded(otel.TracerConfig {
+            sampler: otel.Sampler.parent_based(otel.SampleRule.always_on()),
+        }, 73u64)
+        let sp = tracer.start_span("GET /fail-loop", .Server, .None, 100u64)
+        match sp.finish(200u64) {
+            .Some(sd) => { let _ = proc.on_end(move sd) },
+            .None => assert false,
+        }
+        let stop2 = std.tasks.CancelSource.new()
+        let stop2_bg = stop2.share()
+        defer { stop2_bg.close(); stop2.close() }
+        let proc_bg2 = proc.share()
+        defer proc_bg2.release()
+        scope {
+            let t2 = fork { run_otlp_export_loop(cfg, proc_bg2, stop2_bg, 5_000_000u64) }
+            let tok2 = stop2.token()
+            let _ = tok2.wait_timeout(40_000_000u64)
+            stop2.cancel()
+            std.tasks.Task.join_ok(move t2)
+        }
+        assert http.ClientStubCtrl.requests().len() >= 1u64
+        let loop_logs = ring.drain()
+        let saw_loop_err = false
+        for i in 0..loop_logs.len() {
+            if loop_logs[i].msg == "vein.trace.otlp_export_failed" {
+                saw_loop_err = true
+                let has_kind = false
+                let has_status = false
+                let has_retry = false
+                let has_dropped = false
+                let has_errs = false
+                for j in 0..loop_logs[i].fields.len() {
+                    let f = loop_logs[i].fields[j]
+                    if f.key == "error_kind" {
+                        if f.value is .Str(v) && v == "transport" { has_kind = true }
+                    }
+                    if f.key == "http_status" {
+                        if f.value is .Uint(v) && v == 503u64 { has_status = true }
+                    }
+                    if f.key == "retryable" {
+                        if f.value is .Bool(_) { has_retry = true }
+                    }
+                    if f.key == "dropped" {
+                        if f.value is .Uint(_) { has_dropped = true }
+                    }
+                    if f.key == "export_errors" {
+                        if f.value is .Uint(v) && v >= 1u64 { has_errs = true }
+                    }
+                }
+                assert has_kind && has_status && has_retry && has_dropped && has_errs
+            }
+        }
+        assert saw_loop_err
     }
 }
 
@@ -1877,9 +1932,21 @@ test "CompiledRoutes and SSE/OPTIONS enforce cors_allow_credentials with explici
 
     // OPTIONS preflight through execute_request_compiled:
     // allowed origin gets Access-Control-Allow-Credentials: true; disallowed origin MUST NOT.
-    let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
-    defer vein.test.Harness.close(move h)
-    provide { std.sys.Clock.Test, vein.test.Harness.Runtime(h), Phase1AuthDispatcher } {
+    let coll = vein.trace.MemoryCollector.new()
+    defer coll.release()
+    let c_layer = coll.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 11u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(12u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    provide { std.sys.Clock.Test, std.Log.Null, vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer), ServerLifecycle.Live(lc), http.SseHub.None, Phase1AuthDispatcher } {
         let pre_ok = make_raw_req(
             http.TestReq.new(.Options, "/healthz")
                 .header("Origin", "https://app.example")
@@ -2259,7 +2326,7 @@ test "ServiceRuntime.serve_with_otlp Stage 5a OTLP 503 failure logs through Stag
         AdapterTestDispatcher,
     } {
         std.sys.Fs.make_dir_all("/otlp-fail")?
-        std.sys.write_text("/otlp-fail/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\nVEIN_OTLP_SHUTDOWN_TIMEOUT_MS=500\n")?
+        std.sys.write_text("/otlp-fail/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\nVEIN_LOG_FORMAT=jsonl\nVEIN_OTLP_SHUTDOWN_TIMEOUT_MS=500\n")?
         std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otlp-fail.local:4318")
         let rt = match ServiceRuntime.init(ServiceOptions {
             name: "otlp-fail-svc",
@@ -2290,6 +2357,8 @@ test "ServiceRuntime.serve_with_otlp Stage 5a OTLP 503 failure logs through Stag
         }
         let out = std.sys.Stdio.Capture.stdout_text()?
         assert out.contains("vein.trace.otlp_flush_failed")
+        assert out.contains("\"dropped\"")
+        assert out.contains("\"export_errors\"")
     }
 }
 
@@ -2303,4 +2372,331 @@ test "canonicalize_json baseline regression cases" {
     for _ in 0..(std.json.MAX_DEPTH + 4u64) { deep.push_byte('[') }
     for _ in 0..(std.json.MAX_DEPTH + 4u64) { deep.push_byte(']') }
     assert (try canonicalize_json(deep.view_of())).is_err()
+}
+
+test "vein.http.ClientPropagator, inject_trace_headers, build_otlp_config_from_env, and flush_traces_bounded" {
+    // 1. inject_trace_headers + ClientPropagator with Ok, 404, 503, transport error, 500, and trace_state.
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 9u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(10u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+
+    let stub_cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/ok" }, 200u16, "fine"))
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/404" }, 404u16, "missing"))
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/503" }, 503u16, "down"))
+        .with_route(http.StubRoute.err(.Get, .Url { url: "http://svc.local/err" }, .Connect { detail: "refused" }))
+        .with_route(http.StubRoute.text(.Get, .Url { url: "http://svc.local/500" }, 500u16, "boom"))
+
+    provide {
+        std.sys.Clock.Test,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        http.Client.Stub(stub_cfg),
+    } {
+        let ctx = vein.core.Context.new("req_out_1", .Http)
+        let parent = otel.extract_trace_context_from_str(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "vendor=abc",
+        )
+        assert parent.is_some()
+        let root = vein.trace.start_server_span(mut ctx, "GET /edge", parent)
+        ctx.baggage.push(("tenant", "acme"))
+        ctx.baggage.push(("secret", "drop"))
+
+        let out_hdrs = http.ClientHeaders.new()
+        inject_trace_headers(ctx, mut out_hdrs, ["tenant"])
+        assert out_hdrs.get("X-Request-Id") == .Some("req_out_1")
+        assert out_hdrs.get("baggage") == .Some("tenant=acme")
+        assert out_hdrs.get("tracestate") == .Some("vendor=abc")
+
+        let r_ok = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+            http.Client.execute(http.ClientRequest.get("http://svc.local/ok"))?
+        }
+        assert r_ok.status == 200u16
+        let r_404 = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+            http.Client.execute(http.ClientRequest.get("http://svc.local/404"))?
+        }
+        assert r_404.status == 404u16
+        let r_503 = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+            http.Client.execute(http.ClientRequest.get("http://svc.local/503"))?
+        }
+        assert r_503.status == 503u16
+        let r_err = try {
+            provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+                http.Client.execute(http.ClientRequest.get("http://svc.local/err"))?
+            }
+        }
+        assert r_err.is_err()
+        let r_500 = provide { ClientPropagator(ctx.clone(), ["tenant"]) } {
+            http.Client.execute(http.ClientRequest.get("http://svc.local/500"))?
+        }
+        assert r_500.status == 500u16
+        vein.trace.Tracer.finish_span(move root)
+
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 5u64
+        assert sent[0].headers.get("X-Request-Id") == .Some("req_out_1")
+        assert sent[0].headers.get("baggage") == .Some("tenant=acme")
+        assert sent[0].headers.get("tracestate") == .Some("vendor=abc")
+    }
+
+    let spans = collector.drain()
+    assert spans.len() == 6u64
+    assert spans[0].status is .Unset
+    assert spans[0].name == "GET"
+    assert !spans[0].parent_is_remote
+    assert spans[1].status is .Error(_)
+    assert spans[2].status is .Error(_)
+    assert spans[3].status is .Error(_)
+    assert spans[4].status is .Error(_)
+    assert spans[5].parent_is_remote
+
+    // 2. build_otlp_config_from_env rejects grpc, userinfo, empty endpoint, and timeout<=0, and defaults to .Identity.
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+        let p_err: Option<otel.http.Config> = try build_otlp_config_from_env()
+        assert p_err.is_none()
+        std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_PROTOCOL")
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "grpc://collector.local:4317")
+        let g_err: Option<otel.http.Config> = try build_otlp_config_from_env()
+        assert g_err.is_none()
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://user:pass@collector.local:4318")
+        let u_err: Option<otel.http.Config> = try build_otlp_config_from_env()
+        assert u_err.is_none()
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "   ")
+        let e_err: Option<otel.http.Config> = try build_otlp_config_from_env()
+        assert e_err.is_none()
+
+        // Signal-specific OTEL_EXPORTER_OTLP_TRACES_ENDPOINT overrides empty generic OTEL_EXPORTER_OTLP_ENDPOINT.
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces.local:4318/v1/traces")
+        let override_opt: Option<otel.http.Config> = try build_otlp_config_from_env()
+        match override_opt {
+            .Some(oc) => assert oc.url(.Traces) == "http://traces.local:4318/v1/traces",
+            .None => assert false,
+        }
+        std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.local:4318")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_TIMEOUT", "0")
+        let t_err: Option<otel.http.Config> = try build_otlp_config_from_env()
+        assert t_err.is_none()
+        std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_TIMEOUT")
+
+        let ok_opt: Option<otel.http.Config> = try build_otlp_config_from_env()
+        let ok_cfg = match ok_opt {
+            .Some(c) => c,
+            .None => assert false,
+        }
+        assert ok_cfg.compression == otel.Compression.Identity
+        assert ok_cfg.url(.Traces) == "http://collector.local:4318/v1/traces"
+    }
+
+    // 3. flush_traces_bounded exports, drops on expired deadline, and sets export_ok=false on 503.
+    let p_cfg = otel.BatchConfig { max_queue_size: 2u64, max_export_batch_size: 2u64, scheduled_delay_ms: 1000u64 }
+    let ok_stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/traces" }, 200u16, ""))
+    let proc = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("flush-svc"), p_cfg)
+    defer proc.release()
+    let proc_layer = proc.share()
+    defer proc_layer.release()
+    let ts_f = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {
+        sampler: otel.Sampler.parent_based(otel.SampleRule.always_on()),
+    }, 55u64))
+    defer std.sync.Shared.release_mutex(move ts_f)
+    let ts_f_layer = ts_f.share()
+    defer std.sync.Shared.release_mutex(move ts_f_layer)
+    let otlp_cfg = otel.http.Config {
+        endpoint: .Exact("http://collector.local:4318/v1/traces"),
+        protocol: .Protobuf,
+        compression: .Identity,
+        max_retries: 0u32,
+    }
+
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        http.Client.Stub(ok_stub.clone()),
+        vein.trace.Tracer.Batch(proc_layer, ts_f_layer, vein.trace.BatchOptions {}),
+    } {
+        let s1 = vein.trace.Tracer.start_span("GET /a", .Server, .None)
+        vein.trace.Tracer.finish_span(move s1)
+        let s2 = vein.trace.Tracer.start_span("GET /b", .Server, .None)
+        vein.trace.Tracer.finish_span(move s2)
+        let s3 = vein.trace.Tracer.start_span("GET /overflow", .Server, .None)
+        vein.trace.Tracer.finish_span(move s3)
+        let rep = flush_traces_bounded(otlp_cfg, proc, std.sys.Clock.now() + 3_000_000_000u64)
+        assert rep.export_ok
+        assert rep.dropped_on_timeout == 0u64
+        assert rep.stats.exported == 2u64
+        assert rep.stats.dropped == 1u64
+    }
+
+    // Expired deadline drops queued span with 0 HTTP calls.
+    let proc2 = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("expired-svc"), p_cfg)
+    defer proc2.release()
+    let proc2_layer = proc2.share()
+    defer proc2_layer.release()
+    let ts2 = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {
+        sampler: otel.Sampler.parent_based(otel.SampleRule.always_on()),
+    }, 56u64))
+    defer std.sync.Shared.release_mutex(move ts2)
+    let ts2_layer = ts2.share()
+    defer std.sync.Shared.release_mutex(move ts2_layer)
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        http.Client.Stub(ok_stub),
+        vein.trace.Tracer.Batch(proc2_layer, ts2_layer, vein.trace.BatchOptions {}),
+    } {
+        let s = vein.trace.Tracer.start_span("GET /late", .Server, .None)
+        vein.trace.Tracer.finish_span(move s)
+        let rep2 = flush_traces_bounded(otlp_cfg, proc2, std.sys.Clock.now())
+        assert !rep2.export_ok
+        assert rep2.dropped_on_timeout == 1u64
+        assert http.ClientStubCtrl.requests().len() == 0u64
+    }
+
+    // 503 export error returns export_ok=false and increments export_errors.
+    let err_stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/traces" }, 503u16, "down"))
+    let proc3 = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("err-svc"), p_cfg)
+    defer proc3.release()
+    let proc3_layer = proc3.share()
+    defer proc3_layer.release()
+    let ts3 = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {
+        sampler: otel.Sampler.parent_based(otel.SampleRule.always_on()),
+    }, 57u64))
+    defer std.sync.Shared.release_mutex(move ts3)
+    let ts3_layer = ts3.share()
+    defer std.sync.Shared.release_mutex(move ts3_layer)
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        http.Client.Stub(err_stub),
+        vein.trace.Tracer.Batch(proc3_layer, ts3_layer, vein.trace.BatchOptions {}),
+    } {
+        let s = vein.trace.Tracer.start_span("GET /err", .Server, .None)
+        vein.trace.Tracer.finish_span(move s)
+        let rep3 = flush_traces_bounded(otlp_cfg, proc3, std.sys.Clock.now() + 3_000_000_000u64)
+        assert !rep3.export_ok
+        assert rep3.stats.export_errors >= 1u64
+    }
+}
+
+test "4xx root spans record vein.error.code with SpanStatus.Unset and OTLP failure logs structured fields" {
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 81u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(82u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let compiled = CompiledRoutes.compile(
+        [RouteSpec { id: 1u32, method: .Get, path: "/items", lane: .Inline, body_plan: .Discard }],
+        [],
+        "Content-Type",
+        false,
+        1_048_576u64,
+    )?
+    let ring = log.Ring.Buffer.new(16u64)
+    defer ring.close()
+
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        log.Ring(ring),
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        ServerLifecycle.Live(lc),
+        http.SseHub.None,
+        AdapterTestDispatcher,
+    } {
+        let req = make_raw_req(http.TestReq.get("/missing-404"))?
+        let meta = http.RequestMeta { route_id: 999u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 1u64 }
+        let no_rt: Option<RealtimeHandle> = .None
+        defer RealtimeHandle.release_opt(move no_rt)
+        match execute_request_compiled(meta, mut req, ServerOptions {}, compiled, false, no_rt) {
+            .Reply(res) => assert res.status == 404u16,
+            _ => assert false,
+        }
+
+        // Verify structured OTLP export failure fields sanitize credentials and strip control chars.
+        let stats = otel.BatchStats { enqueued: 3u64, dropped: 1u64, exported: 0u64, rejected: 0u64, export_errors: 2u64, queued: 2u64 }
+        log_otlp_export_failure(stats, "transport", .Some(503u16), true, "http://alice:SECRET@otlp.local/v1/traces\n503")
+    }
+
+    let spans = collector.drain()
+    assert spans.len() == 1u64
+    assert spans[0].status is .Unset
+    let saw_err_code = false
+    for i in 0..spans[0].attributes.len() {
+        if spans[0].attributes[i].key == "vein.error.code" {
+            match spans[0].attributes[i].value {
+                .Str(v) if v == "not_found" => { saw_err_code = true },
+                _ => (),
+            }
+        }
+    }
+    assert saw_err_code
+
+    let logs = ring.drain()
+    let saw_otlp_log = false
+    for i in 0..logs.len() {
+        if logs[i].msg == "vein.trace.otlp_export_failed" {
+            saw_otlp_log = true
+            let has_kind = false
+            let has_status = false
+            let has_retryable = false
+            let has_dropped = false
+            let has_errors = false
+            let has_detail = false
+            for j in 0..logs[i].fields.len() {
+                let f = logs[i].fields[j]
+                if f.key == "error_kind" {
+                    if f.value is .Str(v) && v == "transport" { has_kind = true }
+                }
+                if f.key == "http_status" {
+                    if f.value is .Uint(v) && v == 503u64 { has_status = true }
+                }
+                if f.key == "retryable" {
+                    if f.value is .Bool(v) && v { has_retryable = true }
+                }
+                if f.key == "dropped" {
+                    if f.value is .Uint(v) && v == 1u64 { has_dropped = true }
+                }
+                if f.key == "export_errors" {
+                    if f.value is .Uint(v) && v == 2u64 { has_errors = true }
+                }
+                if f.key == "error_detail" {
+                    match f.value {
+                        .Str(d) => {
+                            assert !d.contains("SECRET")
+                            assert !d.contains("\n")
+                            has_detail = true
+                        },
+                        _ => (),
+                    }
+                }
+            }
+            assert has_kind && has_status && has_retryable && has_dropped && has_errors && has_detail
+        }
+    }
+    assert saw_otlp_log
 }

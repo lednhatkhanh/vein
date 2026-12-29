@@ -6,7 +6,7 @@ Package {
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
-        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
         Dep { name: "html", source: .Blood }
         Dep { name: "md", source: .Blood }
         Dep { name: "syntax", source: .Blood }
@@ -14,7 +14,7 @@ Package {
         Dep { name: "mermaid", source: .Blood }
         Dep { name: "vein.core" }
         Dep { name: "vein.log", caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
-        Dep { name: "vein.trace", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+        Dep { name: "vein.trace", caps: [.Clock, .Random, .Env] }
         Dep { name: "vein.http", caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     ]
     test_deps: [

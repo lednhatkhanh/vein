@@ -36,8 +36,9 @@ pub fn MemoryCollector.release(move c: MemoryCollector) {
 }
 
 /// Shareable tracing service used across Reactor, WorkerPool, and tests.
+/// See `vein.http.ClientPropagator` for outbound HTTP trace propagation.
 pub shareable service Tracer {
-    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span
+    fn start_span(name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>) -> otel.Span
     fn finish_span(move span: otel.Span)
     fn next_request_id() -> str
 }
@@ -48,7 +49,7 @@ pub layer Tracer.Memory(
     tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>,
     id_state: std.sync.Shared<std.sync.Mutex<otel.IdGenerator>>,
 ): Tracer needs { std.sys.Clock } {
-    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
+    fn start_span(name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>) -> otel.Span {
         let now_ns = std.sys.Clock.now()
         std.sync.Shared.with_mutex(tracer_state) { mut t =>
             t.start_span(name, kind, parent, now_ns)

@@ -115,12 +115,12 @@ test "Redactor scrubs secrets, strips ANSI/control chars, and omits QUERY bodies
 
     // OSC/BEL, OSC/ST, truncated ESC/CSI sequences, multi-byte UTF-8 after unclosed CSI,
     // C1/U+2028/U+2029 stripping, extra_sensitive_keys, log_query_bodies opt-in, and span redaction.
-    assert sanitize_str("a\x1b]0;title\x07b") == "ab"
-    assert sanitize_str("a\x1b]2;title\x1b\\b") == "ab"
-    assert sanitize_str("ok\x1b[31") == "ok"
-    assert sanitize_str("ok\x1b") == "ok"
-    assert sanitize_str("hello\x1b[é€") == "helloé€"
-    assert sanitize_str("a\u{0085}b\u{2028}c\u{2029}d") == "a b c d"
+    assert vein.core.sanitize_str("a\x1b]0;title\x07b") == "ab"
+    assert vein.core.sanitize_str("a\x1b]2;title\x1b\\b") == "ab"
+    assert vein.core.sanitize_str("ok\x1b[31") == "ok"
+    assert vein.core.sanitize_str("ok\x1b") == "ok"
+    assert vein.core.sanitize_str("hello\x1b[é€") == "helloé€"
+    assert vein.core.sanitize_str("a\u{0085}b\u{2028}c\u{2029}d") == "a b c d"
     assert is_sensitive_key("Authorization", [])
     assert is_sensitive_key("proxy-authorization", [])
     assert is_sensitive_key("access_token", [])
@@ -474,15 +474,15 @@ test "async sink handles BrokenPipe and formats pretty with redaction" {
 
 test "security: adversarial CRI/ECMA-48/C1/U+2028/RFC 7493 log injection and secret redaction" {
     // Unclosed CSI followed by valid multi-byte UTF-8 preserves UTF-8 text.
-    let csi_utf8 = sanitize_str("pre\x1b[31café")
+    let csi_utf8 = vein.core.sanitize_str("pre\x1b[31café")
     assert !csi_utf8.contains("\x1b")
     assert csi_utf8 == "preafé"
-    let csi_utf8_unclosed = sanitize_str("pre\x1b[31é")
+    let csi_utf8_unclosed = vein.core.sanitize_str("pre\x1b[31é")
     assert !csi_utf8_unclosed.contains("\x1b")
     assert csi_utf8_unclosed == "preé"
 
     // C1 controls (U+0080..=U+009F) and Unicode LS/PS (U+2028, U+2029) stripped.
-    let ctrl_sample = sanitize_str("a\u{0085}b\u{009b}c\u{2028}d\u{2029}e\x00f\r\ng")
+    let ctrl_sample = vein.core.sanitize_str("a\u{0085}b\u{009b}c\u{2028}d\u{2029}e\x00f\r\ng")
     assert !ctrl_sample.contains("\u{0085}")
     assert !ctrl_sample.contains("\u{009b}")
     assert !ctrl_sample.contains("\u{2028}")
@@ -492,8 +492,8 @@ test "security: adversarial CRI/ECMA-48/C1/U+2028/RFC 7493 log injection and sec
     assert !ctrl_sample.contains("\x00")
 
     // OSC terminated by BEL and ST removed without leaking title payload.
-    assert sanitize_str("x\x1b]0;forged\x07y") == "xy"
-    assert sanitize_str("x\x1b]0;forged\x1b\\y") == "xy"
+    assert vein.core.sanitize_str("x\x1b]0;forged\x07y") == "xy"
+    assert vein.core.sanitize_str("x\x1b]0;forged\x1b\\y") == "xy"
 
     // RFC 7493 reserved and duplicate keys never corrupt envelope structure.
     let dup_rec = log.OwnedRecord {
@@ -525,8 +525,8 @@ test "security: adversarial CRI/ECMA-48/C1/U+2028/RFC 7493 log injection and sec
 test "fuzz: sanitize_str and format_jsonl_line produce valid single-line CRI JSONL within cap" (seed: u64, mut t: std.Tape) {
     let raw_msg = t.utf8(120u64)
     let raw_val = t.utf8(64u64)
-    let clean_msg = sanitize_str(raw_msg)
-    let clean_val = sanitize_str(raw_val)
+    let clean_msg = vein.core.sanitize_str(raw_msg)
+    let clean_val = vein.core.sanitize_str(raw_val)
     let rec = log.OwnedRecord {
         kind: .Event,
         level: .Info,
@@ -596,4 +596,23 @@ test "Redactor scrubs all auth secret keys while preserving session_ref, auth_sc
     assert find_field_str(recs[1], "jwt") == .Some("[REDACTED]")
     assert find_field_str(recs[1], "session_ref") == .Some("ref_public_1")
     ring.close()
+}
+
+test "Sink.begin_span uses SpanContext.child masking flags & 1 and clearing is_remote" {
+    let tid = match std.log.TraceId.from_u64s(10u64, 20u64) { .Some(x) => x, .None => assert false }
+    let sid = match std.log.SpanId.from_u64(30u64) { .Some(x) => x, .None => assert false }
+    let remote_parent = std.log.SpanContext { trace_id: tid, span_id: sid, flags: 0xffu8, is_remote: true }
+    let state = new_sink_state()
+    defer std.sync.Shared.release_mutex(move state)
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture, Sink(Config { format: .Jsonl }, state) } {
+        let open = match std.Log.begin_span(.Info, "vein.test", .Some(remote_parent), "child_op", []) {
+            .Some(o) => o,
+            .None => assert false,
+        }
+        let (child_sc, parent_id, _) = std.log.SpanOpen.into_parts(move open)
+        assert child_sc.trace_id == tid
+        assert parent_id == .Some(sid)
+        assert child_sc.flags == 1u8
+        assert !child_sc.is_remote
+    }
 }

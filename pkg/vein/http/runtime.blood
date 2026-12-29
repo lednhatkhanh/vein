@@ -81,7 +81,7 @@ pub enum ServiceInit {
 /// 1. `--export-registry` / `--export-openapi` CLI flags from `options.registry`.
 /// 2. `vein.config.load_runtime_config` + `ServeConfig.from_runtime` (`.env`, `VEIN_HOST`, CORS, propagation).
 /// 3. Active background `AsyncDrain` pump (`vein.log.AsyncSink` + `vein.log.Redactor` + `log.Filter.By`).
-/// 4. CSPRNG `tracer_state` + opt-in `SharedBatchProcessor` / background `OtlpHttpExporter` loop (`enable_otlp: true`).
+/// 4. CSPRNG `tracer_state` + opt-in `SharedBatchProcessor` / background `otel.http.Exporter` loop (`enable_otlp: true`).
 /// 5. `LifecycleHandle` / `ServerLifecycle.Live` + Stage 5a bounded OTLP flush -> Stage 5b `AsyncDrain` stop/join (`ADR-016`).
 ///
 /// K8s shutdown budget guideline (`terminationGracePeriodSeconds: 30`):
@@ -103,10 +103,9 @@ pub struct ServiceRuntime {
     priv filter_spec: log.Filter.Spec
     priv processor: Option<otel.SharedBatchProcessor>
     priv tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>
-    priv otlp_config: Option<otel.OtlpHttpConfig>
+    priv otlp_config: Option<otel.http.Config>
     priv otlp_export_interval_ms: u64
-    priv probe_paths: Vec<str>
-    priv unsample_probes: bool
+    priv batch_options: vein.trace.BatchOptions
 }
 
 /// Returns the validated `QueryCacheConfig` loaded by `ServiceRuntime.init`.
@@ -175,13 +174,47 @@ priv fn has_otlp_endpoint_env() -> bool needs { std.sys.Env } {
         || has_env_non_empty("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 }
 
-priv fn clamp_otlp_exporter_config(cfg: otel.OtlpHttpConfig, timeout_ms: u64) -> otel.OtlpHttpConfig {
+priv fn clamp_otlp_exporter_config(cfg: otel.http.Config, timeout_ms: u64) -> otel.http.Config {
     let out = cfg.clone()
-    if out.timeout_ms == 0u64 || out.timeout_ms > timeout_ms {
-        out.timeout_ms = timeout_ms
+    let cap_dur = duration_from_ms_clamped(timeout_ms)
+    if out.timeout.ns <= 0i64 || out.timeout.ns > cap_dur.ns {
+        out.timeout = cap_dur
     }
     out.max_retries = 0u32
     out
+}
+
+priv fn bound_otlp_error_detail(raw: str) -> str {
+    let clean = vein.core.sanitize_str(sanitize_url_credentials(raw))
+    if clean.len() <= 256u64 {
+        return clean
+    }
+    let bound = clean.floor_char_boundary(256u64)
+    clean[0..bound].clone()
+}
+
+priv fn log_otlp_export_failure(
+    stats: otel.BatchStats,
+    error_kind: str,
+    http_status: Option<u16>,
+    retryable: bool,
+    raw_detail: str,
+) needs { std.Log } {
+    let detail = bound_otlp_error_detail(raw_detail)
+    let fields: Vec<std.log.Field> = [
+        std.log.Field.Str("error_kind", error_kind),
+        std.log.Field.Bool("retryable", retryable),
+        std.log.Field.Uint("dropped", stats.dropped),
+        std.log.Field.Uint("export_errors", stats.export_errors),
+    ]
+    match http_status {
+        .Some(st) => fields.push(std.log.Field.Uint("http_status", st.to_u64())),
+        .None => (),
+    }
+    if !detail.is_empty() {
+        fields.push(std.log.Field.Str("error_detail", detail))
+    }
+    std.Log.warn("vein.trace.otlp_export_failed", fields.view_of())
 }
 
 priv fn run_log_drain_loop(drain_ch: std.sync.Channel<vein.log.AsyncDrain>) needs { std.sys.Stdio } {
@@ -195,12 +228,12 @@ priv fn run_log_drain_loop(drain_ch: std.sync.Channel<vein.log.AsyncDrain>) need
 }
 
 priv fn run_otlp_export_loop(
-    cfg: otel.OtlpHttpConfig,
+    cfg: otel.http.Config,
     processor: otel.SharedBatchProcessor,
     stop: std.tasks.CancelSource,
     interval_ns: u64,
 ) needs { http.Client, std.Log, std.sys.Clock, std.tasks.Tasks } {
-    let exporter = otel.OtlpHttpExporter.new(cfg.clone())
+    let exporter = otel.http.Exporter.new(cfg.clone())
     let tok = stop.token()
     let has_warned = false
     let last_warn_ns: u64 = 0u64
@@ -212,16 +245,37 @@ priv fn run_otlp_export_loop(
         if processor.is_empty() {
             continue
         }
-        match try exporter.flush_shared_batch(processor) {
-            .Ok(_) => (),
-            .Err(_) => {
+        let fail_info: Option<(str, Option<u16>, bool, str)> = try {
+            let _ = exporter.flush_shared_batch(processor)?
+            .None
+        } catch {
+            otel.http.Error.Transport { status, retryable, message } => .Some(("transport", status, retryable, message)),
+            otel.http.Error.InvalidEndpoint { endpoint } => .Some(("invalid_endpoint", .None, false, endpoint)),
+            otel.http.Error.UserinfoNotAllowed => .Some(("userinfo_not_allowed", .None, false, "")),
+            otel.http.Error.InvalidHeader { name } => .Some(("invalid_header", .None, false, name)),
+            otel.http.Error.InvalidDuration { field } => .Some(("invalid_duration", .None, false, field)),
+            otel.http.Error.UnsupportedProtocol => .Some(("unsupported_protocol", .None, false, "")),
+            otel.http.Error.InvalidQueueCapacity => .Some(("invalid_queue_capacity", .None, false, "")),
+            otel.http.Error.InvalidBatchSize => .Some(("invalid_batch_size", .None, false, "")),
+            otel.Error.InvalidTraceId { detail } => .Some(("invalid_trace_id", .None, false, detail)),
+            otel.Error.InvalidSpanId { detail } => .Some(("invalid_span_id", .None, false, detail)),
+            otel.Error.InvalidTraceState { detail } => .Some(("invalid_trace_state", .None, false, detail)),
+            otel.Error.InvalidBaggage { detail } => .Some(("invalid_baggage", .None, false, detail)),
+            otel.Error.Proto { .. } => .Some(("proto", .None, false, "")),
+            otel.Error.Encode { detail } => .Some(("encode", .None, false, detail)),
+            otel.Error.InvalidConfig { detail } => .Some(("invalid_config", .None, false, detail)),
+            otel.Error.Shutdown => .Some(("shutdown", .None, false, "")),
+        }
+        match fail_info {
+            .Some((kind, status_opt, retryable, raw_detail)) => {
                 let now_ns = std.sys.Clock.now()
                 if !has_warned || now_ns.saturating_sub(last_warn_ns) >= warn_interval_ns {
-                    std.Log.warn("vein.trace.otlp_export_failed", [])
+                    log_otlp_export_failure(processor.stats(), kind, status_opt, retryable, raw_detail)
                     has_warned = true
                     last_warn_ns = now_ns
                 }
             },
+            .None => (),
         }
     }
 }
@@ -320,14 +374,34 @@ pub fn ServiceRuntime.init(
         _ => .None,
     }
     let otlp_env_present = has_otlp_endpoint_env()
-    let otlp_config: Option<otel.OtlpHttpConfig> = if options.enable_otlp && otlp_env_present {
-        match try vein.trace.build_otlp_config_from_env() {
-            .Ok(cfg) if !cfg.endpoint.trim().is_empty() => {
+    let otlp_config: Option<otel.http.Config> = if options.enable_otlp && otlp_env_present {
+        let env_res: Result<otel.http.Config, str> = try {
+            .Ok(build_otlp_config_from_env()?)
+        } catch {
+            otel.http.Error.Transport { message, .. } => .Err("transport: ${bound_otlp_error_detail(message)}"),
+            otel.http.Error.InvalidEndpoint { endpoint } => .Err("invalid OTLP endpoint: ${bound_otlp_error_detail(endpoint)}"),
+            otel.http.Error.UserinfoNotAllowed => .Err("OTLP endpoint userinfo is not allowed"),
+            otel.http.Error.InvalidHeader { name } => .Err("invalid OTLP header: ${bound_otlp_error_detail(name)}"),
+            otel.http.Error.InvalidDuration { field } => .Err("invalid OTLP duration: ${bound_otlp_error_detail(field)}"),
+            otel.http.Error.UnsupportedProtocol => .Err("unsupported OTLP protocol"),
+            otel.http.Error.InvalidQueueCapacity => .Err("invalid OTLP queue capacity"),
+            otel.http.Error.InvalidBatchSize => .Err("invalid OTLP batch size"),
+            otel.Error.InvalidConfig { detail } => .Err("invalid OTLP config: ${bound_otlp_error_detail(detail)}"),
+            otel.Error.InvalidTraceId { detail } => .Err("invalid trace id: ${bound_otlp_error_detail(detail)}"),
+            otel.Error.InvalidSpanId { detail } => .Err("invalid span id: ${bound_otlp_error_detail(detail)}"),
+            otel.Error.InvalidTraceState { detail } => .Err("invalid tracestate: ${bound_otlp_error_detail(detail)}"),
+            otel.Error.InvalidBaggage { detail } => .Err("invalid baggage: ${bound_otlp_error_detail(detail)}"),
+            otel.Error.Proto { .. } => .Err("OTLP protobuf error"),
+            otel.Error.Encode { detail } => .Err("OTLP encode error: ${bound_otlp_error_detail(detail)}"),
+            otel.Error.Shutdown => .Err("OTLP shutdown"),
+        }
+        match env_res {
+            .Ok(cfg) if !otlp_endpoint_str(cfg.endpoint).trim().is_empty() => {
                 .Some(clamp_otlp_exporter_config(cfg, runtime_cfg.trace.otlp_shutdown_timeout_ms))
             },
             .Ok(_) => .None,
-            .Err(e) => {
-                std.sys.Stdio.eprintln("${options.name}: invalid OTLP configuration: $e")
+            .Err(err_msg) => {
+                std.sys.Stdio.eprintln("${options.name}: invalid OTLP configuration: $err_msg")
                 return .Exit(1u8)
             },
         }
@@ -382,8 +456,10 @@ pub fn ServiceRuntime.init(
         tracer_state,
         otlp_config,
         otlp_export_interval_ms: if options.otlp_export_interval_ms == 0u64 { 5_000u64 } else { options.otlp_export_interval_ms },
-        probe_paths: options.probe_paths.clone(),
-        unsample_probes: options.unsample_probes,
+        batch_options: vein.trace.BatchOptions {
+            probe_paths: options.probe_paths.clone(),
+            unsample_probes: options.unsample_probes,
+        },
     })
 }
 
@@ -413,7 +489,7 @@ pub fn ServiceRuntime.release(move rt: ServiceRuntime) {
 
 /// Combined production observability & lifecycle layer mirroring `vein.test.Harness.Runtime`.
 /// Provides filtered, redacted `AsyncSink` logging (without per-call `std.sys.Stdio`),
-/// CSPRNG tracing (inlining probe unsampling over `Option<SharedBatchProcessor>` when `enable_otlp: true`),
+/// CSPRNG tracing (delegating probe unsampling via `vein.trace.Tracer.Batch` when `enable_otlp: true`),
 /// and `ServerLifecycle.Live`.
 pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer, ServerLifecycle needs { std.sys.Clock, std.sys.Random } {
     fn enabled(level: std.log.Level, target: str) -> bool {
@@ -452,28 +528,21 @@ pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer
             std.Log.end_span(move open, status, fields)
         }
     }
-    fn start_span(name: str, kind: otel.SpanKind, parent: otel.SpanContext) -> otel.Span {
+    fn start_span(name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>) -> otel.Span {
         let now_ns = std.sys.Clock.now()
         std.sync.Shared.with_mutex(rt.tracer_state) { mut t =>
             t.start_span(name, kind, parent, now_ns)
         }
     }
     fn finish_span(move span: otel.Span) {
-        let now_ns = std.sys.Clock.now()
         match rt.processor {
-            .Some(proc) => match span.finish(now_ns) {
-                .Some(data) => {
-                    if rt.unsample_probes
-                        && data.kind == .Server
-                        && vein.trace.is_probe_span_name(data.name, rt.probe_paths.view_of())
-                        && data.status.code != .Error {
-                        return
-                    }
-                    let _ = proc.on_end(move data)
-                },
-                .None => (),
+            .Some(proc) => {
+                provide { vein.trace.Tracer.Batch(proc, rt.tracer_state, rt.batch_options) } {
+                    vein.trace.Tracer.finish_span(move span)
+                }
             },
             .None => {
+                let now_ns = std.sys.Clock.now()
                 let _ = span.finish(now_ns)
             },
         }
@@ -587,7 +656,7 @@ priv fn serve_otlp_core(
     let otlp_stop_bg = otlp_stop.share()
     let interval_ns = rt.otlp_export_interval_ms.saturating_mul(1_000_000u64)
 
-    let otlp_cfg_ch = std.sync.Channel.new<otel.OtlpHttpConfig>(1u64)
+    let otlp_cfg_ch = std.sync.Channel.new<otel.http.Config>(1u64)
     let has_otlp = match rt.otlp_config {
         .Some(cfg) => {
             let _ = otlp_cfg_ch.try_send(clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms))
@@ -635,12 +704,14 @@ priv fn serve_otlp_core(
         }
         match rt.otlp_config {
             .Some(cfg) => {
-                let exporter = otel.OtlpHttpExporter.new(clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms))
-                let report = vein.trace.flush_traces_bounded(mut exporter, proc_flush, deadline_ns)
-                if !report.export_ok || report.dropped_on_timeout > 0u64 {
+                let clamped = clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms)
+                let report = flush_traces_bounded(clamped, proc_flush, deadline_ns)
+                if !report.export_ok || report.dropped_on_timeout > 0u64 || report.stats.dropped > 0u64 || report.stats.export_errors > 0u64 {
                     std.Log.warn("vein.trace.otlp_flush_failed", [
                         std.log.Field.Bool("export_ok", report.export_ok),
                         std.log.Field.Uint("dropped_on_timeout", report.dropped_on_timeout),
+                        std.log.Field.Uint("dropped", report.stats.dropped),
+                        std.log.Field.Uint("export_errors", report.stats.export_errors),
                     ])
                 }
             },
