@@ -1,4 +1,4 @@
-`vein.core` is the pure foundation of every Vein app — **`caps: []`** and zero dependencies. It holds your API contract (`Registry`), request envelope (`Context`), typed error model (`Error`), and accumulating input validator (`Violations`).
+`vein.core` is the pure foundation of every Vein app — **`caps: []`** and zero dependencies. It holds your API contract (`Registry`), request envelope (`Context`), terminal/bidi sanitizer (`sanitize_str`), typed error model (`Error`), and accumulating input validator (`Violations`).
 
 ## 1. Define Your API Contract (`Registry`)
 
@@ -8,7 +8,7 @@ Describe types, endpoints, parameters, and probes once. Vein uses the exact same
 namespace tasks_api
 
 pub fn tasks_registry() -> vein.core.Registry {
-    let reg = vein.core.Registry.new("tasks-api", "0.2.0")
+    let reg = vein.core.Registry.new("tasks-api", "0.3.0")
     reg.add_probes() // /healthz and /readyz
 
     reg.add_type(vein.core.TypeDef.output("Task", [
@@ -29,7 +29,7 @@ pub fn tasks_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Create a new task",
         input_type: .Some("CreateTaskInput"),
-        output_type: "Task",
+        output_type: .Some("Task"),
         http: .Some(vein.core.HttpBinding {
             method: "POST",
             path: "/tasks",
@@ -41,17 +41,17 @@ pub fn tasks_registry() -> vein.core.Registry {
 }
 ```
 
-Use `vein.core.ParamDef` on `HttpBinding` (`path_params` and `query_params`) to declare typed route and query parameters — see [OpenAPI `3.2.0`](/docs/openapi).
+Use `output_type: .None` (the default) for `204 No Content` and bodyless `3xx` redirects, and use `vein.core.ParamDef` on `HttpBinding` (`path_params` and `query_params`) to declare typed route and query parameters — see [OpenAPI `3.2.0`](/docs/openapi).
 
 ## 2. Validate All Fields at Once (`Violations`)
 
-Good API errors report **every** invalid field in one response instead of forcing clients to fix them one by one:
+Good API errors report **every** invalid field in one response instead of forcing clients to fix them one by one. Use plain field names (`"title"`, `"user.email"`) to stay consistent with `decode_json<T>`, `decode_query<Q>`, and `decode_form<Q>`:
 
 ```blood
 priv fn validate_title(title: str) fails { vein.core.Error } {
     let v = vein.core.Violations.new()
-    v.require_non_empty("$.title", title)
-    v.require_max_len("$.title", title, 200u64)
+    v.require_non_empty("title", title)
+    v.require_max_len("title", title, 200u64)
     v.finish("invalid_title", "task title must be 1..=200 bytes")?
 }
 ```

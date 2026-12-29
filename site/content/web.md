@@ -4,12 +4,19 @@ Every web API ends up doing the same six jobs: decoding JSON bodies, reading pat
 
 | Task | Helper | Wrong / Missing Input |
 |---|---|---|
-| JSON request body (`POST`, `PUT`, `PATCH`) | `decode_json<T>(req)` | `400` empty / malformed `Content-Type`, `415` wrong media type, `422` invalid JSON |
+| JSON request body (`POST`, `PUT`, `PATCH`) | `decode_json<T>(req)` | `400` empty / malformed `Content-Type` / malformed JSON / duplicate key / trailing bytes, `413` oversized body, `415` wrong media type, `422` missing/unknown/wrong-type field |
+| Raw JSON bytes (`QueryCache` / SSE `QUERY`) | `decode_json_bytes<T>(bytes)` | `400` empty / malformed JSON / duplicate key / trailing bytes, `422` missing/unknown/wrong-type field |
 | Route segment (`/tasks/{id}`) | `path_param<T>(req, idx, "id")` | `400` missing, bad escape, overflow, or invalid scalar |
-| URL query string (`?done=true&limit=20`) | `decode_query<Q>(req)` | `400` invalid / duplicate / bad UTF-8, `422` missing required field |
-| HTML form (`application/x-www-form-urlencoded`) | `decode_form<Q>(req)` | `415` wrong `Content-Type`, `400` invalid UTF-8 / field, `422` missing required |
+| URL query string (`?done=true&limit=20`) | `decode_query<Q>(req)` | `400` malformed percent-encoding / invalid UTF-8, `422` missing required / duplicate key / invalid scalar field |
+| HTML form (`application/x-www-form-urlencoded`) | `decode_form<Q>(req)` | `415` wrong `Content-Type`, `400` malformed percent-encoding / invalid UTF-8, `422` missing required / duplicate key / invalid scalar field |
 | Same-origin redirect (`301`/`302`/`303`/`307`/`308`) | `redirect(status, location)` | `400` if status invalid, `//`, `/\`, scheme, whitespace, or control bytes |
 | Static assets (`public/`, `static/`) | `serve_static(req, root, rel, opts)` | `404` for dotfiles and encoded dotfile segments (`.env`, `%2eenv`, `%252eenv`) |
+
+All extractors follow **unified `400`/`422`/`406`/`413`/`415` semantics**:
+- **Pre-buffering `413 Content Too Large`:** Non-chunked requests whose `Content-Length` exceeds the route cap (or `VEIN_MAX_BODY_BYTES`, default `1 MiB`) are rejected before buffering with RFC 9457 `413 payload_too_large`, `X-Request-Id`, `AccessRecord (bytes_in: 0)`, and root span size attributes.
+- **Plain `Violations` paths & zero raw header echo:** `decode_json<T>`, `decode_json_bytes<T>`, `decode_query<Q>`, `decode_form<Q>`, and `Violations` report plain field names (like `"title"` rather than `"$.title"`), never echo raw header values or raw input values, and cap/sanitize untrusted field names (rejecting `> 256` bytes in O(1) and capping echoed field names to `<= 64` valid UTF-8 bytes).
+- **Multi-`Accept` & `*+json` support:** Multiple `Accept` header lines are folded per RFC 9110 §5.3 before `406` negotiation. `decode_json<T>` strictly requires `application/json`, while `QueryCache` and routes pairing `validate_content_type` + `decode_json_bytes<T>` also support `+json` structured suffixes (such as `application/merge-patch+json`).
+- **Duplicate JSON keys note:** Blood `0.0.26`'s `std.json.decode_bytes<T>` rejects duplicate *known* struct fields with `400 duplicate_json_key` (and unknown fields when `@std.Json(deny_unknown_fields: true)` is set). On uncached routes without `deny_unknown_fields`, duplicate *unknown* keys follow upstream `std.json` last-write-wins behavior until upstream rejects them; cached `QUERY` routes reject all duplicate keys unconditionally via `canonicalize_json`.
 
 ## 1. Path Parameters (`path_param<T>`)
 
@@ -45,7 +52,7 @@ ROUTE_LIST_TASKS => {
 }
 ```
 
-Missing required fields return `422`; duplicate keys, invalid booleans/numbers, and invalid UTF-8 return `400`.
+Missing required fields, duplicate keys, and invalid field values return `422`; malformed percent-encoding and invalid UTF-8 return `400`.
 
 ## 3. HTML Forms & Post/Redirect/Get (`decode_form<Q>` + `redirect`)
 

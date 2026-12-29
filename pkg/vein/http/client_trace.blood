@@ -35,7 +35,6 @@ priv fn child_context_for_span(ctx: vein.core.Context, span: otel.Span) -> vein.
         parent_span_id: span.parent_span_id,
         trace_state: ctx.trace_state.clone(),
         baggage: ctx.baggage.clone(),
-        deadline_ns: ctx.deadline_ns,
         cancelled: ctx.cancelled,
     }
 }

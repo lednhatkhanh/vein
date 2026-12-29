@@ -34,7 +34,7 @@ priv fn make_sample_registry() -> vein.core.Registry {
 }
 
 test "vein guide and completion under Stdio.Capture" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         let rc_guide = run_cli(["guide", "http-query", "--json"])
         assert rc_guide == EXIT_OK
         let out_guide = std.sys.Stdio.Capture.stdout_text()?
@@ -74,7 +74,7 @@ test "vein guide and completion under Stdio.Capture" {
         let rc_ver = run_cli(["--version"])
         assert rc_ver == EXIT_OK
         let out_ver = std.sys.Stdio.Capture.stdout_text()?
-        assert out_ver.contains("0.2.0")
+        assert out_ver.contains("0.3.0")
         assert out_ver.contains(VEIN_VERSION)
         std.sys.Stdio.Capture.clear_stdout()
 
@@ -87,7 +87,7 @@ test "vein guide and completion under Stdio.Capture" {
 }
 
 test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         let rc_dry = run_cli(["new", "demo-app", "--dir", "/ws/demo", "--dry-run", "--json"])
         assert rc_dry == EXIT_OK
         assert !std.sys.Fs.exists("/ws/demo/package.blood")?
@@ -100,8 +100,8 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
         assert std.sys.Fs.exists("/ws/demo/schema.blood")?
         assert std.sys.Fs.exists("/ws/demo/app_tests.blood")?
         let pkg_src = std.sys.Fs.read_text("/ws/demo/package.blood")?
-        assert pkg_src.contains("toolchain: \"0.0.23\"")
-        assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\", tag: \"v0.2.0\"")
+        assert pkg_src.contains("toolchain: \"0.0.26\"")
+        assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\", tag: \"v0.3.0\"")
         assert pkg_src.contains("Dep { name: \"otel\"")
         let schema_src = std.sys.Fs.read_text("/ws/demo/schema.blood")?
         assert schema_src.contains("routes_from_registry")
@@ -120,7 +120,7 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
 }
 
 test "vein single-source openapi 3.2, map, and --check drift detection (exit 2)" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         std.sys.Fs.make_dir_all("/ws")?
         let reg_json = vein.core.describe_json(make_sample_registry())
         std.sys.write_text("/ws/registry.json", reg_json)?
@@ -197,7 +197,7 @@ test "vein doctor surgically excludes SipKey/Secret while flagging unaudited cry
 }
 
 test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto in normal and --strict modes" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         std.sys.Fs.make_dir_all("/clean")?
         std.sys.write_text("/clean/blood-lint.json", "{\"lexicon\": true}\n")?
         std.sys.write_text("/clean/package.blood", "Package { name: \"clean\", caps: [] }\n")?
@@ -266,7 +266,7 @@ test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto 
 }
 
 test "vein CLI std.cli parsing rejects unknown flags, handles subcommand --help, and escapes JSON envelopes" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         assert run_cli([]) == EXIT_USAGE_OR_DRIFT
         assert run_cli(["--json"]) == EXIT_USAGE_OR_DRIFT
         assert run_cli(["bogus", "--json"]) == EXIT_USAGE_OR_DRIFT
@@ -311,8 +311,8 @@ test "vein CLI std.cli parsing rejects unknown flags, handles subcommand --help,
     }
 }
 
-test "vein new production-proxy scaffold, .env.example, git URL dry-run, and strict doctor hygiene checks" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+test "vein new production-proxy scaffold, .env.example, git URL preset rejection (exit 2), and strict doctor hygiene checks" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         assert run_cli(["new", "edge-api", "--dir", "/edge", "--preset", "production-proxy", "--json"]) == EXIT_OK
         assert std.sys.Fs.exists("/edge/.env.example")?
         assert std.sys.Fs.exists("/edge/.gitignore")?
@@ -323,6 +323,7 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
         assert !std.sys.Fs.exists("/edge/deploy/k8s-deployment.yaml")?
         assert !std.sys.Fs.exists("/edge/.github/workflows/ci.yml")?
         let caddy = std.sys.Fs.read_text("/edge/deploy/Caddyfile")?
+        assert caddy.contains("max_size 1MiB")
         assert caddy.contains("flush_interval -1")
         assert caddy.contains("X-Vein-Proxy-Secret")
         assert std.sys.Fs.read_text("/edge/.gitignore")?.contains(".env")
@@ -331,8 +332,8 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
         assert !edge_main.contains("http.Client.Host")
         std.sys.Stdio.Capture.clear_stdout()
 
-        assert run_cli(["new", "tmpl-app", "--dir", "/tmpl", "--preset", "https://example.com/vein-template.git", "--dry-run", "--json"]) == EXIT_OK
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("git clone --depth 1")
+        assert run_cli(["new", "tmpl-app", "--dir", "/tmpl", "--preset", "https://example.com/vein-template.git", "--json"]) == EXIT_USAGE_OR_DRIFT
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("unknown_preset")
         std.sys.Stdio.Capture.clear_stdout()
 
         // Negative doctor fixtures for .env hygiene, unredacted secrets, untraced client (warning), and wildcard CORS.
@@ -371,7 +372,7 @@ test "vein new production-proxy scaffold, .env.example, git URL dry-run, and str
 }
 
 test "vein doctor bans SQL/Redis deps in pkg/vein/* and cmd/vein-cli deps only (exit 2)" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         std.sys.Fs.make_dir_all("/sqlbad/pkg/vein/demo")?
         std.sys.write_text("/sqlbad/blood-lint.json", "{\"lexicon\": true}\n")?
         std.sys.write_text("/sqlbad/pkg/vein/demo/package.blood", "Package {\n    name: \"vein.demo\"\n    caps: []\n    deps: [\n        Dep { name: \"sql.pg\", source: .Blood }\n    ]\n}\n")?
@@ -411,7 +412,7 @@ test "vein doctor bans SQL/Redis deps in pkg/vein/* and cmd/vein-cli deps only (
 }
 
 test "vein doctor --strict bans Blood 0.0.26 crypto/TLS/QUIC deps, native http TLS, Blake3, and Secret.ed25519" {
-    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
         // 1. Banned packages in deps and test_deps fail with exit 2.
         let banned_pkgs: [str] = ["crypto", "crypto.openssl", "tls.openssl", "quic", "http.h3"]
         for i in 0..banned_pkgs.len() {

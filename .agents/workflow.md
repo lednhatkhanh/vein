@@ -13,8 +13,9 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
 ## Milestones & Label Conventions
 
 - **Milestones:**
-  - `v0.1.1 — Docs Polish & Post-Launch`
-  - `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`
+  - `v0.1.1 — Docs Polish & Post-Launch` (closed)
+  - `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` (closed)
+  - `v0.3.0 — Blood 0.0.26 Upgrade, Unified Decoding, Core HTTP/OpenAPI & Governance` (`#53`–`#58`)
   - `Backlog — Future Tracks` (`#2`–`#10`)
 - **Type labels:** `type:feature`, `type:bug`, `type:refactor`, `type:docs`, `type:ci`, `type:security`
 - **Area labels:** `area:core`, `area:http`, `area:log`, `area:trace`, `area:config`, `area:cli`, `area:test`, `area:site`, `area:grpc`, `area:gql`
@@ -27,7 +28,7 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
 ## Architectural Memory
 
 - **Design Specs (EGM):** `docs/designs/<slug>.md` (see `docs/designs/README.md`)
-- **ADRs:** `docs/DECISIONS.md` (`ADR-001`–`ADR-024`)
+- **ADRs:** `docs/DECISIONS.md` (`ADR-001`–`ADR-025`)
 - **Principles & 10-Point Gate:** `docs/PHILOSOPHY.md`
 - **Strategic Roadmap:** `ROADMAP.md` (links to GitHub Milestones & Issues; do not duplicate live checkboxes)
 - **Blood Mechanics & Pitfalls:** `docs/spike-notes.md` and `skills/vein/SKILL.md` (`<= 250` lines)

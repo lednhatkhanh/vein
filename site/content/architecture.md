@@ -24,15 +24,16 @@ flowchart TD
     core["vein.core (caps: [])"]
     config["vein.config (Env, Fs)"]
     log["vein.log (Stdio, Fs, Env, Clock, Scheduler)"]
-    trace["vein.trace (W3C + opt-in OTLP)"]
-    http["vein.http (web, lanes, QUERY, realtime, AuthLayer)"]
+    trace["vein.trace (Clock, Random, Env)"]
+    http["vein.http (web, lanes, QUERY, realtime, OTLP, AuthLayer)"]
     auth["vein.auth (opt-in sessions & JWTs)"]
     test["vein.test (test_deps only)"]
-    cli["vein-cli (scaffolding, openapi, doctor)"]
+    cli["vein-cli (Fs, Env, Stdio, Clock)"]
 
     core --> config
     core --> log
-    log --> trace
+    core --> trace
+    log --> http
     trace --> http
     http --> auth
     http --> test

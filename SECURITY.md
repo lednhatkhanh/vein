@@ -4,12 +4,13 @@
 
 | Version | Blood Toolchain | Status |
 |---|---|---|
-| `0.2.x` | `blood 0.0.23` (`#d1b78d0b`) | Active pre-alpha; best-effort security fixes |
-| `0.1.x` | `blood 0.0.23` (`#d1b78d0b`) | Unsupported (upgrade to `0.2.x`) |
+| `0.3.x` | `blood 0.0.26` (`#26b18274`) | Active pre-alpha; best-effort security fixes |
+| `0.2.x` | `blood 0.0.23` (`#d1b78d0b`) | Unsupported (upgrade to `0.3.x`) |
+| `0.1.x` | `blood 0.0.23` (`#d1b78d0b`) | Unsupported (upgrade to `0.3.x`) |
 
 ## Supported Platforms
 
-| Target | OS / Runner Floor | CPU Floor (Blood `v0.0.23`) | Notes |
+| Target | OS / Runner Floor | CPU Floor (Blood `v0.0.26`) | Notes |
 |---|---|---|---|
 | `linux-x86_64` | Ubuntu 24.04+ (`glibc 2.39+`) | `x86-64-v3` | Full CI + release binary + deep `--fuzz` |
 | `linux-arm64` | Ubuntu 24.04+ (`glibc 2.39+`) | `Armv8.2+dotprod` | Distributed CLI compiled with `BLOOD_CPU=generic` |
@@ -23,7 +24,7 @@ Vein is designed to run behind a trusted TLS-terminating reverse proxy (Caddy, E
 
 - **External TLS & HTTP/2/HTTP/3 termination:** Forward plain HTTP/1.1 over loopback TCP or a private Unix domain socket (`BoundServer.bind_unix`).
 - **External edge authentication (recommended for production) & opt-in `vein.auth`:** Verify JWTs, OIDC sessions, and mTLS at the reverse proxy (Caddy `forward_auth`, Envoy `jwt_authn`), passing identity headers (`X-Auth-Subject`, `X-Auth-Scopes`) alongside a shared secret header (`X-Vein-Proxy-Secret` / `vein.config.NonEmptySecret`, required by `ProxyAuthConfig.init` on non-loopback `Production` TCP hops). Vein's core (`vein.core`, `vein.http`) stays 100% crypto-free (`AuthLayer` + `Authenticator` + `ProxyAuth` + `CookiePolicy`/`CsrfPolicy`). For prototypes and standalone apps, opt-in **`pkg/vein/auth/`** (`vein.auth`, `ADR-023`, `ADR-024`) wraps Blood's pre-audit `pkg/jwt` (`JwtSigningKey`/`JwtVerifyKey` for `HS256`/`HS384`/`HS512`/`Ed25519`), schema-less SHA-256 opaque sessions (`SessionResolver` + linear `SessionToken` / `mint_session_token`), and concurrency-capped OWASP `Argon2id` (`PasswordHasher.verify_optional` with startup `dummy_phc` and `max_verify_*` caps) — emitting an advisory `pre_audit_vein_auth` warning in `vein doctor --strict` (exit `0`) and a single `Warn` log on `Production` startup.
-- **Banned unaudited crypto/TLS:** Vein prohibits `pkg/tls`, `pkg/tls.io`, `pkg/http.tls`, `pkg/bls`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`, `std.hash` BLAKE3, and `run_tls*` everywhere, and prohibits `pkg/jwt` and cryptographic `std.crypto.*` primitives outside Vein's quarantined `pkg/vein/auth/` package (`ADR-023`). Allowed exceptions everywhere: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, and `std.crypto.Wipe`. Enforced automatically by `vein doctor --strict` (along with the `ADR-002` SQL/Redis dep ban in `pkg/vein/*/package.blood` and `cmd/vein-cli/package.blood`).
+- **Banned unaudited crypto/TLS/QUIC:** Vein prohibits `crypto`/`crypto.*`, `tls`/`tls.*`, `http.tls`, `http.h3`, `quic`/`quic.*`, `bls`, `kzg`, `merkle`, `secp256k1` (in both `deps` and `test_deps`), `std.hash.blake3`/`std.hash.Blake3`, `Secret.ed25519_*`, and native `pkg/http` TLS hooks (`run_tls*`, `http.accept_tls(`, `http.Client.ReactorWithTls`, `http.Socket.from_tls(`, etc.) everywhere, and prohibits `pkg/jwt` and cryptographic `std.crypto.*` primitives outside Vein's quarantined `pkg/vein/auth/` package (`ADR-023`, `ADR-025`). Allowed exceptions everywhere: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, and `std.crypto.Wipe`. Enforced automatically by `vein doctor --strict` (along with the `ADR-002` SQL/Redis dep ban in `pkg/vein/*/package.blood` and `cmd/vein-cli/package.blood`).
 
 ## Threat Model & Built-In Mitigations
 
@@ -38,7 +39,8 @@ Vein is designed to run behind a trusted TLS-terminating reverse proxy (Caddy, E
 | **HashDoS** | `QueryCache`, `RealtimeHandle`, `SseHub`, and `WsHub` use keyed `std.SipHash` / `std.SecureMap.with_key(std.crypto.SipKey)` rather than unseeded maps. |
 | **WebSocket CSWSH & DoS** | Compile-time rejection of wildcard `allowed_origins: ["*"]`, mandatory explicit `Origin` checks (`403`), inline-only upgrade (`BodyPlan.Discard`), client frame masking (`1002`), frame/message size caps (`1009`), UTF-8 checks (`1007`), bounded `max_ws_connections` (`503` + `Retry-After`), `defer` fd cleanup, and `1001 Going Away` drain. |
 | **SSE slow-client starvation** | Bounded per-subscriber queues disconnect slow clients and automatically trigger `SseHub.unsubscribe_all` on close. |
-| **Log injection & secret leakage** | `vein.log.Redactor` strips ECMA-48 CSI/OSC (without swallowing trailing UTF-8), C0/C1, and `U+2028`/`U+2029`; redacts sensitive keys (`authorization`, `cookie`, `set-cookie`, `jwt`, `password`, `session`, etc.) and omits `QUERY`/SSE/WS payload bodies by default; `format_jsonl_line` enforces RFC 7493 reserved-key guarding and the `<= 14 KiB` CRI line cap. |
+| **Log injection, field-path amplification & secret leakage** | `vein.core.sanitize_str` and `vein.log.Redactor` strip ECMA-48 CSI/OSC (without swallowing trailing non-ASCII UTF-8 after bare `ESC`, and blocking `\x1b\x1b` smuggling) and all 12 Unicode bidi controls (`U+061C`, `U+200E..=U+200F`, `U+202A..=U+202E`, `U+2066..=U+2069`), replace C0/C1/DEL/`U+2028`/`U+2029` with `' '`, redact sensitive keys, and omit `QUERY`/SSE/WS payload bodies by default; `sanitize_field_path` rejects raw keys `> 256` bytes in O(1) and caps `FieldViolation.path` at `<= 64` valid UTF-8 bytes with zero raw header/key/value echo; `format_jsonl_line` enforces RFC 7493 reserved-key guarding and the `<= 14 KiB` CRI line cap. |
+| **Oversized request bodies & edge proxy bypass** | `CompiledRoutes` normalizes body limits and enforces pre-buffering `413 Content Too Large` in `check_request_head` (`bytes_in == 0`, clamped `i64::MAX` span size attributes), paired with Layer 0 proxy blueprints (`Caddyfile` `request_body { max_size 1MiB }`, `nginx.conf` `client_max_body_size 1m;` + per-`location` auth-header clearing, `envoy.yaml` `header_mutation` first in `http_filters`). |
 | **Production tracer predictability** | `vein.trace.new_prod_tracer_state()` uses CSPRNG IDs; `vein doctor --strict` rejects non-test `Tracer.seeded` / `IdGenerator.seeded`. |
 | **Config secret exposure** | `vein.config.NonEmptySecret` wraps `std.Redacted<str>`; `vein.config.env_secret` loads required secrets cleanly; `explain_sources` prints origins without values; `vein doctor --strict` flags unignored `.env` files and plain `str` secret fields. |
 

@@ -346,7 +346,9 @@ test "vein-docs renders all real site/content mermaid diagrams without fallbacks
         let snapshot = build_site_snapshot("site/content")
         assert !snapshot.home_html.contains("./scripts/check.sh")
         assert !snapshot.home_html.contains("ADR-0")
-        assert snapshot.home_html.contains("v0.2.0")
+        assert snapshot.home_html.contains("v0.3.0")
+        assert snapshot.home_html.contains("Blood v0.0.26")
+        assert snapshot.home_html.contains("3 caps · W3C + Batch")
         assert snapshot.home_html.contains("pre-alpha")
         let qs = find_rendered(snapshot, "quickstart") ?? fail vein.core.internal("missing:quickstart")
         assert !qs.page.markdown.contains("./scripts/check.sh")
@@ -381,7 +383,7 @@ test "vein-docs renders all real site/content mermaid diagrams without fallbacks
         }
         let llms_full = render_llms_full_txt(doc_pages.view_of())
         assert llms_full.contains("```mermaid")
-        assert llms_full.contains("Vein v0.2.0")
+        assert llms_full.contains("Vein v0.3.0")
         assert !llms_full.contains("<figure class=\"mermaid-diagram\">")
         let llms = render_llms_txt(doc_pages.view_of())
         assert llms.contains("pre-alpha")
@@ -391,7 +393,7 @@ test "vein-docs renders all real site/content mermaid diagrams without fallbacks
     }
 }
 
-test "vein-docs serves Quickstart on /docs and serves new v0.2.0 docs and .md mirrors" {
+test "vein-docs serves Quickstart on /docs and serves v0.3.0 docs and .md mirrors" {
     provide { std.sys.Host } {
         let snapshot = build_site_snapshot("site/content")
         let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
