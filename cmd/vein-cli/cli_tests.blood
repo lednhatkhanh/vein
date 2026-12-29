@@ -9,19 +9,19 @@ priv fn make_sample_registry() -> vein.core.Registry {
     reg.add_op(vein.core.OpDef {
         name: "list",
         kind: .Query,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes", lane: .Worker }),
     })
     reg.add_op(vein.core.OpDef {
         name: "create",
         kind: .Mutation,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/notes", lane: .Worker }),
     })
     reg.add_op(vein.core.OpDef {
         name: "search",
         kind: .Query,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding {
             method: "QUERY",
             path: "/search",
@@ -155,8 +155,8 @@ test "vein single-source openapi 3.2, map, and --check drift detection (exit 2)"
         let sec_reg = vein.core.Registry.new("sec-cli", "0.1.0")
         sec_reg.add_type(vein.core.TypeDef.output("Ok", [vein.core.FieldDef.str("ok")]))
         sec_reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "bearer", kind: .HttpBearer {} })
-        sec_reg.add_op(vein.core.OpDef { name: "health", kind: .Query, output_type: "Ok", http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }), security: .Public })
-        sec_reg.add_op(vein.core.OpDef { name: "search", kind: .Query, output_type: "Ok", http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/search", lane: .Worker }), security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer" }] } })
+        sec_reg.add_op(vein.core.OpDef { name: "health", kind: .Query, output_type: .Some("Ok"), http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }), security: .Public })
+        sec_reg.add_op(vein.core.OpDef { name: "search", kind: .Query, output_type: .Some("Ok"), http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/search", lane: .Worker }), security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer" }] } })
         std.sys.write_text("/ws/sec-registry.json", vein.core.describe_json(sec_reg))?
         std.sys.Stdio.Capture.clear_stdout()
         assert run_cli(["map", "--registry-json", "/ws/sec-registry.json"]) == EXIT_OK
@@ -291,10 +291,10 @@ test "vein CLI std.cli parsing rejects unknown flags, handles subcommand --help,
         reg.add_op(vein.core.OpDef {
             name: "alpha",
             kind: .Query,
-            output_type: "O",
+            output_type: .Some("O"),
             http: .Some(vein.core.HttpBinding { method: "GET", path: "/a", lane: .Inline }),
         })
-        reg.add_op(vein.core.OpDef { name: "beta", kind: .Query, output_type: "O" })
+        reg.add_op(vein.core.OpDef { name: "beta", kind: .Query, output_type: .Some("O") })
         std.sys.write_text("/ws/reg.json", vein.core.describe_json(reg))?
         assert run_cli(["openapi", "--registry-json", "/ws/reg.json", "--out", "/ws/dry_oa.json", "--dry-run", "--json"]) == EXIT_OK
         assert !std.sys.Fs.exists("/ws/dry_oa.json")?

@@ -253,14 +253,14 @@ test "routes_from_registry binds 1-to-1 by op_name and rejects drift and invalid
     reg.add_op(vein.core.OpDef {
         name: "list",
         kind: .Query,
-        output_type: "SearchOutput",
+        output_type: .Some("SearchOutput"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes", lane: .Inline }),
     })
     reg.add_op(vein.core.OpDef {
         name: "search",
         kind: .Query,
         input_type: .Some("SearchInput"),
-        output_type: "SearchOutput",
+        output_type: .Some("SearchOutput"),
         http: .Some(vein.core.HttpBinding {
             method: "QUERY",
             path: "/notes/search",
@@ -271,7 +271,7 @@ test "routes_from_registry binds 1-to-1 by op_name and rejects drift and invalid
     reg.add_op(vein.core.OpDef {
         name: "me",
         kind: .Query,
-        output_type: "SearchOutput",
+        output_type: .Some("SearchOutput"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/me", lane: .Worker }),
     })
     reg.validate()?
@@ -337,7 +337,7 @@ test "routes_from_registry binds 1-to-1 by op_name and rejects drift and invalid
     ws_reg.add_op(vein.core.OpDef {
         name: "ws",
         kind: .BidiStream,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
     })
     assert (try routes_from_registry(ws_reg, [RouteEntry { op_name: "ws", id: 9u32 }])).is_err()
@@ -1685,27 +1685,27 @@ priv fn phase1_test_registry() -> vein.core.Registry {
     reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "cookie", kind: .ApiKeyCookie { cookie_name: "sid" } })
     reg.add_security_scheme(vein.core.SecuritySchemeDef { name: "proxy", kind: .ApiKeyHeader { header_name: "x-auth-subject" } })
     reg.add_op(vein.core.OpDef {
-        name: "health", kind: .Query, output_type: "Out",
+        name: "health", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
         security: .Public,
     })
     reg.add_op(vein.core.OpDef {
-        name: "ready", kind: .Query, output_type: "Out",
+        name: "ready", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/readyz", lane: .Inline, is_probe: true }),
         security: .Public,
     })
     reg.add_op(vein.core.OpDef {
-        name: "bearer_only", kind: .Query, output_type: "Out",
+        name: "bearer_only", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/bearer-only", lane: .Inline }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },
     })
     reg.add_op(vein.core.OpDef {
-        name: "search", kind: .Query, output_type: "Out",
+        name: "search", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/items/search", lane: .Worker, compat_post_fallback: true }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },
     })
     reg.add_op(vein.core.OpDef {
-        name: "tenant", kind: .Query, output_type: "Out",
+        name: "tenant", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/tenant", lane: .Worker }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }] },
     })
@@ -1729,7 +1729,7 @@ test "AuthPolicy.from_registry rejects ambiguous Inherit and blocking scheme on 
     let amb = vein.core.Registry.new("amb", "0.1.0")
     amb.add_type(vein.core.TypeDef.output("Out", [vein.core.FieldDef.str("ok")]))
     amb.add_op(vein.core.OpDef {
-        name: "open", kind: .Query, output_type: "Out",
+        name: "open", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/open", lane: .Inline }),
     })
     let amb_routes: [RouteSpec] = [RouteSpec { id: 1u32, method: .Get, path: "/open", lane: .Inline, body_plan: .Discard }]
@@ -2062,7 +2062,7 @@ test "CSRF matrix, ProxyAuthConfig.init, and AuthPolicy fail-closed checks" {
     reg.add_op(vein.core.OpDef {
         name: "save",
         kind: .Mutation,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/save", lane: .Worker }),
         security: .Public,
     })
@@ -3124,5 +3124,182 @@ test "decode_json_bytes, decode_query, and decode_form enforce unified 400/422 c
             assert !fields[0].message.contains("SECRET_FORM_VAL")
         },
         _ => assert false,
+    }
+}
+
+test "CompiledRoutes normalizes zero-body limits, rejects max_body conflicts, and check_request_head enforces pre-buffering 413" {
+    // 1. Non-zero max_body on .Discard or WS route rejected; conflicting max_body vs body_plan.max_bytes rejected; > default_max_body rejected.
+    assert (try CompiledRoutes.compile(
+        [RouteSpec { id: 1u32, method: .Get, path: "/g", lane: .Inline, body_plan: .Discard, max_body: .Some(64u64) }],
+        [],
+        "",
+        false,
+        1_024u64,
+    )).is_err()
+    assert (try CompiledRoutes.compile(
+        [RouteSpec {
+            id: 2u32,
+            method: .Get,
+            path: "/ws",
+            lane: .Inline,
+            body_plan: .Discard,
+            max_body: .Some(16u64),
+            ws: .Some(WsOptions { allowed_origins: ["https://app.example"] }),
+        }],
+        [],
+        "",
+        false,
+        1_024u64,
+    )).is_err()
+    assert (try CompiledRoutes.compile(
+        [RouteSpec {
+            id: 2u32,
+            method: .Get,
+            path: "/ws",
+            lane: .Inline,
+            body_plan: .Buffer { max_bytes: .Some(16u64) },
+            ws: .Some(WsOptions { allowed_origins: ["https://app.example"] }),
+        }],
+        [],
+        "",
+        false,
+        1_024u64,
+    )).is_err()
+    assert (try CompiledRoutes.compile(
+        [RouteSpec { id: 3u32, method: .Post, path: "/c", lane: .Worker, body_plan: .Worker { max_bytes: .Some(128u64) }, max_body: .Some(256u64) }],
+        [],
+        "",
+        false,
+        1_024u64,
+    )).is_err()
+    assert (try CompiledRoutes.compile(
+        [RouteSpec { id: 4u32, method: .Post, path: "/big", lane: .Worker, body_plan: .Worker {}, max_body: .Some(2_048u64) }],
+        [],
+        "",
+        false,
+        1_024u64,
+    )).is_err()
+
+    // 2. CompiledRoutes normalizes .Discard max_body to .Some(0) and syncs .Worker max_bytes with max_body.
+    let compiled = CompiledRoutes.compile(
+        [
+            RouteSpec { id: 1u32, method: .Get, path: "/zero", lane: .Inline, body_plan: .Discard },
+            RouteSpec { id: 2u32, method: .Post, path: "/capped", lane: .Worker, body_plan: .Worker {}, max_body: .Some(64u64) },
+        ],
+        [],
+        "",
+        false,
+        256u64,
+    )?
+    assert compiled.default_max_body == 256u64
+    assert compiled.routes[0].max_body == .Some(0u64)
+    assert compiled.routes[1].max_body == .Some(64u64)
+    assert compiled.routes[1].body_plan == .Worker { max_bytes: .Some(64u64) }
+
+    // 3. check_request_head rejects non-chunked Content-Length > limit with 413 RFC 9457, span attributes, and bytes_in == 0
+    //    across matched routes (.Discard and capped .Worker), synthetic OPTIONS, and unmatched routes.
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 95u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(96u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+    let ring = log.Ring.Buffer.new(16u64)
+    defer ring.close()
+
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        log.Ring(ring),
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        ServerLifecycle.Live(lc),
+        http.SseHub.None,
+    } {
+        // Matched .Discard route (limit = 0): Content-Length: 1 -> 413.
+        let req_zero = make_raw_wire_req(std.bytes.of_str("GET /zero HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1\r\n\r\nx").view_of())?
+        let meta_zero = http.RequestMeta { route_id: 1u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 1u64 }
+        match check_request_head(meta_zero, req_zero, ServerOptions {}, compiled) {
+            .Reply(res) => {
+                assert res.status == 413u16
+                let body = response_body_text(res)
+                assert body.contains("payload_too_large")
+                assert body.contains("Content Too Large")
+            },
+            _ => assert false,
+        }
+
+        // Matched capped .Worker route (limit = 64): Content-Length: 100 -> 413 even without Content-Type.
+        let req_cap = make_raw_wire_req(std.bytes.of_str("POST /capped HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n").view_of())?
+        let meta_cap = http.RequestMeta { route_id: 2u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 2u64 }
+        match check_request_head(meta_cap, req_cap, ServerOptions {}, compiled) {
+            .Reply(res) => {
+                assert res.status == 413u16
+                assert response_body_text(res).contains("payload_too_large")
+            },
+            _ => assert false,
+        }
+
+        // Synthetic OPTIONS route (limit = 0): Content-Length: 4 -> 413 with span name "OPTIONS /capped".
+        let opt_id = match compiled.find_path("/capped") {
+            .Some(pd) => pd.options_route_id,
+            .None => {
+                assert false
+                0u32
+            },
+        }
+        let req_opt = make_raw_wire_req(std.bytes.of_str("OPTIONS /capped HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n\r\nbody").view_of())?
+        let meta_opt = http.RequestMeta { route_id: opt_id, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 3u64 }
+        match check_request_head(meta_opt, req_opt, ServerOptions {}, compiled) {
+            .Reply(res) => assert res.status == 413u16,
+            _ => assert false,
+        }
+
+        // Unmatched route (limit = default_max_body = 256): Content-Length: 300 -> 413 with low-cardinality span name "POST".
+        let req_unm = make_raw_wire_req(std.bytes.of_str("POST /does-not-exist/12345 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 300\r\n\r\n").view_of())?
+        let meta_unm = http.RequestMeta { route_id: 0u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 4u64 }
+        match check_request_head(meta_unm, req_unm, ServerOptions {}, compiled) {
+            .Reply(res) => assert res.status == 413u16,
+            _ => assert false,
+        }
+    }
+
+    let spans = collector.drain()
+    assert spans.len() == 4u64
+    assert spans[0].name == "GET /zero"
+    assert spans[1].name == "POST /capped"
+    assert spans[2].name == "OPTIONS /capped"
+    assert spans[3].name == "POST"
+    // Verify 413 span attributes on matched capped route.
+    let saw_max = false
+    let saw_size = false
+    let saw_code = false
+    for i in 0..spans[1].attributes.len() {
+        let a = spans[1].attributes[i]
+        if a.key == "vein.http.max_body_bytes" && a.value is .Int(64i64) { saw_max = true }
+        if a.key == "http.request.body.size" && a.value is .Int(100i64) { saw_size = true }
+        if a.key == "vein.error.code" && a.value is .Str("payload_too_large") { saw_code = true }
+    }
+    assert saw_max && saw_size && saw_code
+
+    // Verify AccessRecords report bytes_in == 0 on all 4 pre-buffering 413 rejections.
+    let logs = ring.drain()
+    assert logs.len() == 4u64
+    for li in 0..logs.len() {
+        let saw_bytes_in_zero = false
+        for fi in 0..logs[li].fields.len() {
+            let f = logs[li].fields[fi]
+            if f.key == "bytes_in" && f.value is .Uint(0u64) {
+                saw_bytes_in_zero = true
+            }
+        }
+        assert saw_bytes_in_zero
     }
 }

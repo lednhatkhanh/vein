@@ -7,6 +7,7 @@ pub struct HarnessConfig {
     pub id_seed: u64 = 7u64
     pub redact: vein.log.RedactConfig = vein.log.RedactConfig {}
     pub ready: bool = true
+    pub max_body_bytes: u64 = 1_048_576u64
 }
 
 /// Single-call ergonomic test harness encapsulating `log.Ring`, `vein.log.Redactor`,
@@ -225,10 +226,10 @@ pub fn with_app<R: ?Discard>(
         h.config.server.cors_origins,
         h.config.server.cors_allow_headers,
         h.config.server.cors_allow_credentials,
-        1_048_576u64,
+        h.config.max_body_bytes,
     )?
     let client = provide { TestExchange(h.config.server, compiled) } {
-        Client.new()?
+        Client.new(h.config.max_body_bytes)?
     }
     let app = App { config: h.config.clone(), compiled, client }
     body(app)?

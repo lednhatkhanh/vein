@@ -44,8 +44,8 @@ pub struct Client {
     priv server: http.TestServer
 }
 
-pub fn Client.new() -> Client needs { http.Exchange } fails { http.RouteConflict } {
-    Client { server: http.TestServer.new()? }
+pub fn Client.new(max_body_bytes: u64 = 1_048_576u64) -> Client needs { http.Exchange } fails { http.RouteConflict } {
+    Client { server: http.TestServer.new(http.Config { max_body: max_body_bytes })? }
 }
 
 pub fn Client.call(c: Client, req: http.TestReq) -> http.TestRes needs { http.Exchange } {

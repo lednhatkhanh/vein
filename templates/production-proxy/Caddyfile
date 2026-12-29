@@ -1,4 +1,9 @@
 api.example.com {
+    # Enforce Layer 0 1 MiB request body cap aligned with Vein's default Layer 2 cap
+    # (rejects oversized bodies before proxying; chunked requests exceeding 1 MiB return 413 at edge).
+    request_body {
+        max_size 1MiB
+    }
     # Caddy natively proxies RFC 6455 WebSocket Upgrade/Connection headers.
     # `flush_interval -1` disables buffering for low-latency SSE (text/event-stream).
     # Strip untrusted client auth headers BEFORE optional `forward_auth` copies verified ones.

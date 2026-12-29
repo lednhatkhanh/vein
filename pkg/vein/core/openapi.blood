@@ -383,26 +383,29 @@ priv fn write_operation(
                         }
                     }
                 }
-                if hb.success_status != 204u16 && !is_redirect_status(hb.success_status) {
-                    if op.kind == .Stream {
-                        okw.field_object("content") { mut cw =>
-                            cw.field_object("text/event-stream") { mut mw =>
-                                mw.field_object("itemSchema") { mut sw =>
-                                    sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                match op.output_type {
+                    .Some(out_t) => {
+                        if op.kind == .Stream {
+                            okw.field_object("content") { mut cw =>
+                                cw.field_object("text/event-stream") { mut mw =>
+                                    mw.field_object("itemSchema") { mut sw =>
+                                        sw.field_str("$$ref", "#/components/schemas/$out_t")
+                                    }
                                 }
                             }
-                        }
-                    } else {
-                        okw.field_object("content") { mut cw =>
-                            for pm in 0..hb.produced_media_types.len() {
-                                cw.field_object(std.text.ascii_lower_str(hb.produced_media_types[pm].trim())) { mut mw =>
-                                    mw.field_object("schema") { mut sw =>
-                                        sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
+                        } else if hb.produced_media_types.len() > 0u64 {
+                            okw.field_object("content") { mut cw =>
+                                for pm in 0..hb.produced_media_types.len() {
+                                    cw.field_object(std.text.ascii_lower_str(hb.produced_media_types[pm].trim())) { mut mw =>
+                                        mw.field_object("schema") { mut sw =>
+                                            sw.field_str("$$ref", "#/components/schemas/$out_t")
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
+                    },
+                    .None => (),
                 }
             }
             write_problem_response(mut resw, "400", "Bad Request")

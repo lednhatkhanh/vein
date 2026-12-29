@@ -24,7 +24,7 @@ pub fn notes_registry() -> vein.core.Registry {
         name: "list_notes",
         kind: .Query,
         doc: "List all notes",
-        output_type: "NoteListOutput",
+        output_type: .Some("NoteListOutput"),
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/notes", lane: .Worker }),
     })
@@ -33,7 +33,7 @@ pub fn notes_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Create a new note",
         input_type: .Some("CreateNoteInput"),
-        output_type: "Note",
+        output_type: .Some("Note"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/notes", lane: .Worker, success_status: 201u16 }),
     })
     reg.add_op(vein.core.OpDef {
@@ -41,7 +41,7 @@ pub fn notes_registry() -> vein.core.Registry {
         kind: .Query,
         doc: "Search notes via RFC 10008 HTTP QUERY",
         input_type: .Some("SearchNotesInput"),
-        output_type: "NoteListOutput",
+        output_type: .Some("NoteListOutput"),
         idempotent: true,
         http: .Some(vein.core.HttpBinding {
             method: "QUERY",

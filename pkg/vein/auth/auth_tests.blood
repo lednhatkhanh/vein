@@ -489,7 +489,7 @@ test "CSRF pre-.Public login form guard and non-UTF-8 Bearer handling" {
     reg.add_op(vein.core.OpDef {
         name: "login_form",
         kind: .Mutation,
-        output_type: "Ok",
+        output_type: .Some("Ok"),
         http: .Some(vein.core.HttpBinding {
             method: "POST",
             path: "/login/form",

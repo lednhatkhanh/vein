@@ -33,7 +33,21 @@ static_resources:
                         - match: { prefix: "/" }
                           route: { cluster: vein_upstream, timeout: 30s }
                 http_filters:
-                  # Optional edge JWT verification (strip untrusted x-auth-* headers, then forward claims into AuthLayer + ProxyAuth):
+                  # Strip untrusted client auth headers FIRST, before optional `jwt_authn` / `ext_authz`
+                  # inject verified identity headers for Vein's `AuthLayer` + `ProxyAuth`.
+                  # NOTE: `envoy.filters.http.buffer` is intentionally omitted here because it buffers the
+                  # full request body in Envoy RAM (breaking streaming routes); Vein enforces the default
+                  # 1 MiB Layer 2 body cap in `check_request_head` and `pkg/http` framing.
+                  - name: envoy.filters.http.header_mutation
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+                      mutations:
+                        request_mutations:
+                          - remove: "x-auth-subject"
+                          - remove: "x-auth-scopes"
+                          - remove: "x-auth-tenant"
+                          - remove: "x-vein-proxy-secret"
+                  # Optional edge JWT verification (runs AFTER `header_mutation` strips untrusted headers):
                   # - name: envoy.filters.http.jwt_authn
                   #   typed_config:
                   #     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication

@@ -30,7 +30,6 @@ pub fn auth_registry() -> vein.core.Registry {
         vein.core.FieldDef.str("email"),
         vein.core.FieldDef.str("password"),
     ], "HTML form login credentials"))
-    reg.add_type(vein.core.TypeDef.output("EmptyOutput", [], "Empty redirect response body"))
     reg.add_type(vein.core.TypeDef.output("UserOutput", [
         vein.core.FieldDef.str("id"),
         vein.core.FieldDef.str("email"),
@@ -63,7 +62,7 @@ pub fn auth_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Register a new user account",
         input_type: .Some("CredentialsInput"),
-        output_type: "UserOutput",
+        output_type: .Some("UserOutput"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/register", lane: .Worker, success_status: 201u16 }),
         security: .Public,
     })
@@ -72,7 +71,7 @@ pub fn auth_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Authenticate with email/password; sets opaque session cookie and returns short-lived JWT",
         input_type: .Some("CredentialsInput"),
-        output_type: "LoginOutput",
+        output_type: .Some("LoginOutput"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/login", lane: .Worker }),
         security: .Public,
     })
@@ -81,7 +80,7 @@ pub fn auth_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Browser HTML form login returning 303 redirect with opaque session cookie",
         input_type: .Some("CredentialsForm"),
-        output_type: "EmptyOutput",
+        output_type: .None,
         http: .Some(vein.core.HttpBinding {
             method: "POST",
             path: "/login/form",
@@ -96,7 +95,7 @@ pub fn auth_registry() -> vein.core.Registry {
         name: "logout",
         kind: .Mutation,
         doc: "Revoke active cookie session and clear session cookie (CSRF-protected bodyless POST)",
-        output_type: "LogoutOutput",
+        output_type: .Some("LogoutOutput"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/logout", lane: .Worker, accepted_media_types: [] }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "cookie" }] },
     })
@@ -104,7 +103,7 @@ pub fn auth_registry() -> vein.core.Registry {
         name: "me",
         kind: .Query,
         doc: "Return the authenticated principal",
-        output_type: "MeOutput",
+        output_type: .Some("MeOutput"),
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/me", lane: .Worker }),
         security: .Inherit,
@@ -114,7 +113,7 @@ pub fn auth_registry() -> vein.core.Registry {
         kind: .Query,
         doc: "Tenant-scoped RFC 10008 QUERY endpoint backed by QueryCache",
         input_type: .Some("SearchItemsInput"),
-        output_type: "SearchItemsOutput",
+        output_type: .Some("SearchItemsOutput"),
         idempotent: true,
         http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/items/search", lane: .Worker, compat_post_fallback: true }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },

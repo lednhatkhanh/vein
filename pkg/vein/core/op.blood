@@ -88,7 +88,7 @@ pub struct OpDef {
     pub doc: str = ""
     pub deprecated: Option<str> = .None
     pub input_type: Option<str> = .None
-    pub output_type: str
+    pub output_type: Option<str> = .None
     pub idempotent: bool = false
     pub http: Option<HttpBinding> = .None
     pub security: OpSecurity = .Inherit
@@ -134,7 +134,7 @@ pub fn Registry.add_probes(mut reg: Registry) {
             name: "health",
             kind: .Query,
             doc: "Liveness probe",
-            output_type: "ProbeResponse",
+            output_type: .Some("ProbeResponse"),
             security: .Public,
             http: .Some(HttpBinding {
                 method: "GET",
@@ -154,7 +154,7 @@ pub fn Registry.add_probes(mut reg: Registry) {
             name: "ready",
             kind: .Query,
             doc: "Readiness probe",
-            output_type: "ProbeResponse",
+            output_type: .Some("ProbeResponse"),
             security: .Public,
             http: .Some(HttpBinding {
                 method: "GET",
@@ -277,15 +277,20 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
             },
             .None => (),
         }
-        match reg.find_type(op.output_type) {
-            .None => fail invalid_input("unknown_output_type", "operation '${op.name}' references unknown output type '${op.output_type}'"),
-            .Some(td) => {
-                match td.kind {
-                    .InputObject => fail invalid_input("input_used_as_output", "operation '${op.name}' uses InputObject '${op.output_type}' as output"),
-                    .OutputObject => (),
-                    .Enum => (),
+        match op.output_type {
+            .Some(out_name) => {
+                match reg.find_type(out_name) {
+                    .None => fail invalid_input("unknown_output_type", "operation '${op.name}' references unknown output type '$out_name'"),
+                    .Some(td) => {
+                        match td.kind {
+                            .InputObject => fail invalid_input("input_used_as_output", "operation '${op.name}' uses InputObject '$out_name' as output"),
+                            .OutputObject => (),
+                            .Enum => (),
+                        }
+                    },
                 }
             },
+            .None => (),
         }
         match op.http {
             .Some(hb) => {
@@ -304,8 +309,32 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                 if !ok_status {
                     fail invalid_input("invalid_success_status", "operation '${op.name}' success_status ${hb.success_status} must be 2xx, 301/302/303/307/308 (or 101 for BidiStream)")
                 }
-                if hb.produced_media_types.len() == 0u64 && hb.success_status != 204u16 && !is_redirect_status(hb.success_status) && op.kind != .BidiStream {
-                    fail invalid_input("empty_produced_media_types", "operation '${op.name}' must declare at least one produced media type")
+                if op.kind == .BidiStream {
+                    if op.output_type.is_none() {
+                        fail invalid_input("missing_output_type", "BidiStream operation '${op.name}' must declare output_type")
+                    }
+                } else if hb.success_status == 204u16 {
+                    if hb.produced_media_types.len() > 0u64 {
+                        fail invalid_input("unexpected_produced_media_types", "204 operation '${op.name}' must declare empty produced_media_types")
+                    }
+                    if op.output_type.is_some() {
+                        fail invalid_input("unexpected_output_type", "204 operation '${op.name}' must set output_type: .None")
+                    }
+                } else if is_redirect_status(hb.success_status) {
+                    if hb.produced_media_types.len() == 0u64 {
+                        if op.output_type.is_some() {
+                            fail invalid_input("unexpected_output_type", "bodyless redirect operation '${op.name}' must set output_type: .None")
+                        }
+                    } else if op.output_type.is_none() {
+                        fail invalid_input("missing_output_type", "redirect operation '${op.name}' with produced_media_types must declare output_type")
+                    }
+                } else {
+                    if hb.produced_media_types.len() == 0u64 {
+                        fail invalid_input("empty_produced_media_types", "operation '${op.name}' must declare at least one produced media type")
+                    }
+                    if op.output_type.is_none() {
+                        fail invalid_input("missing_output_type", "operation '${op.name}' must declare output_type")
+                    }
                 }
                 for m in 0..hb.accepted_media_types.len() {
                     let mt = std.text.ascii_lower_str(hb.accepted_media_types[m].trim())
@@ -346,7 +375,11 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                     }
                 }
             },
-            .None => (),
+            .None => {
+                if op.output_type.is_none() {
+                    fail invalid_input("missing_output_type", "operation '${op.name}' without HTTP binding must declare output_type")
+                }
+            },
         }
     }
 }

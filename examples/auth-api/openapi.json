@@ -953,11 +953,6 @@
           "password"
         ]
       },
-      "EmptyOutput": {
-        "type": "object",
-        "description": "Empty redirect response body",
-        "properties": {}
-      },
       "UserOutput": {
         "type": "object",
         "properties": {

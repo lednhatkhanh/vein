@@ -121,7 +121,7 @@ test "Registry validation rejects OutputObject used as input and serializes dete
         name: "search_notes",
         kind: .Query,
         input_type: .Some("SearchNotesInput"),
-        output_type: "Note",
+        output_type: .Some("Note"),
         idempotent: true,
         http: .Some(HttpBinding {
             method: "QUERY",
@@ -160,7 +160,7 @@ test "Registry validation rejects OutputObject used as input and serializes dete
 
     let bad = Registry.new("bad", "0.1.0")
     bad.add_type(TypeDef { name: "Note", kind: .OutputObject { fields: [] } })
-    bad.add_op(OpDef { name: "bad_op", kind: .Mutation, input_type: .Some("Note"), output_type: "Note" })
+    bad.add_op(OpDef { name: "bad_op", kind: .Mutation, input_type: .Some("Note"), output_type: .Some("Note") })
     let res = try bad.validate()
     assert res.is_err()
 }
@@ -184,27 +184,27 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
 
     let r_empty_op = Registry.new("svc", "1.0.0")
     r_empty_op.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
-    r_empty_op.add_op(OpDef { name: "", kind: .Query, output_type: "Out" })
+    r_empty_op.add_op(OpDef { name: "", kind: .Query, output_type: .Some("Out") })
     assert_validate_code(r_empty_op, "empty_op_name")
 
     let r_dup_op = Registry.new("svc", "1.0.0")
     r_dup_op.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
-    r_dup_op.add_op(OpDef { name: "get_it", kind: .Query, output_type: "Out" })
-    r_dup_op.add_op(OpDef { name: "get_it", kind: .Query, output_type: "Out" })
+    r_dup_op.add_op(OpDef { name: "get_it", kind: .Query, output_type: .Some("Out") })
+    r_dup_op.add_op(OpDef { name: "get_it", kind: .Query, output_type: .Some("Out") })
     assert_validate_code(r_dup_op, "duplicate_op")
 
     let r_unk_in = Registry.new("svc", "1.0.0")
     r_unk_in.add_type(TypeDef { name: "Out", kind: .OutputObject { fields: [] } })
-    r_unk_in.add_op(OpDef { name: "op", kind: .Query, input_type: .Some("Ghost"), output_type: "Out" })
+    r_unk_in.add_op(OpDef { name: "op", kind: .Query, input_type: .Some("Ghost"), output_type: .Some("Out") })
     assert_validate_code(r_unk_in, "unknown_input_type")
 
     let r_unk_out = Registry.new("svc", "1.0.0")
-    r_unk_out.add_op(OpDef { name: "op", kind: .Query, output_type: "Ghost" })
+    r_unk_out.add_op(OpDef { name: "op", kind: .Query, output_type: .Some("Ghost") })
     assert_validate_code(r_unk_out, "unknown_output_type")
 
     let r_in_as_out = Registry.new("svc", "1.0.0")
     r_in_as_out.add_type(TypeDef { name: "In", kind: .InputObject { fields: [] } })
-    r_in_as_out.add_op(OpDef { name: "op", kind: .Query, input_type: .Some("In"), output_type: "In" })
+    r_in_as_out.add_op(OpDef { name: "op", kind: .Query, input_type: .Some("In"), output_type: .Some("In") })
     assert_validate_code(r_in_as_out, "input_used_as_output")
 
     let r_bad_fb = Registry.new("svc", "1.0.0")
@@ -212,7 +212,7 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
     r_bad_fb.add_op(OpDef {
         name: "op",
         kind: .Mutation,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(HttpBinding { method: "POST", path: "/x", compat_post_fallback: true }),
     })
     assert_validate_code(r_bad_fb, "invalid_post_fallback")
@@ -222,7 +222,7 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
     r_bad_status.add_op(OpDef {
         name: "op",
         kind: .Mutation,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(HttpBinding { method: "POST", path: "/x", success_status: 404u16 }),
     })
     assert_validate_code(r_bad_status, "invalid_success_status")
@@ -232,7 +232,7 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
     r_bad_mt.add_op(OpDef {
         name: "op",
         kind: .Query,
-        output_type: "Out",
+        output_type: .Some("Out"),
         http: .Some(HttpBinding { method: "QUERY", path: "/x", accepted_media_types: ["application/json;q=0.5"] }),
     })
     assert_validate_code(r_bad_mt, "invalid_accepted_media_type")
@@ -254,7 +254,7 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
     s2020.add_op(OpDef {
         name: "create_holder",
         kind: .Mutation,
-        output_type: "Holder",
+        output_type: .Some("Holder"),
         http: .Some(HttpBinding { method: "POST", path: "/holders", success_status: 201u16 }),
     })
     s2020.validate()?
@@ -284,7 +284,7 @@ test "Registry.validate enforces all schema/binding invariants and describe_json
         kind: .Query,
         deprecated: .Some("old"),
         input_type: .Some("Mode"),
-        output_type: "Mode",
+        output_type: .Some("Mode"),
     })
     valid.validate()?
     let raw_json = describe_json(valid)
@@ -304,7 +304,7 @@ test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malf
     reg.add_op(OpDef {
         name: "get_item",
         kind: .Stream,
-        output_type: "Item",
+        output_type: .Some("Item"),
         http: .Some(HttpBinding {
             method: "GET",
             path: "/tenants/{tenant_id}/items/{id}",
@@ -350,7 +350,7 @@ test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malf
     bad_open.add_op(OpDef {
         name: "op",
         kind: .Query,
-        output_type: "Item",
+        output_type: .Some("Item"),
         http: .Some(HttpBinding { method: "GET", path: "/items/{id" }),
     })
     assert_validate_code(bad_open, "invalid_path_param")
@@ -360,7 +360,7 @@ test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malf
     bad_empty.add_op(OpDef {
         name: "op",
         kind: .Query,
-        output_type: "Item",
+        output_type: .Some("Item"),
         http: .Some(HttpBinding { method: "GET", path: "/items/{}" }),
     })
     assert_validate_code(bad_empty, "invalid_path_param")
@@ -370,7 +370,7 @@ test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malf
     bad_dup.add_op(OpDef {
         name: "op",
         kind: .Query,
-        output_type: "Item",
+        output_type: .Some("Item"),
         http: .Some(HttpBinding { method: "GET", path: "/items/{id}/sub/{id}" }),
     })
     assert_validate_code(bad_dup, "duplicate_path_param")
@@ -380,7 +380,7 @@ test "OpenAPI 3.2.0 extracts path params, emits query params, and validates malf
     bad_qp.add_op(OpDef {
         name: "op",
         kind: .Query,
-        output_type: "Item",
+        output_type: .Some("Item"),
         http: .Some(HttpBinding {
             method: "GET",
             path: "/items",
@@ -434,7 +434,7 @@ test "Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation"
         name: "events_get",
         kind: .Stream,
         doc: "SSE event stream",
-        output_type: "Event",
+        output_type: .Some("Event"),
         http: .Some(HttpBinding { method: "GET", path: "/events", lane: .Inline }),
     })
     reg.add_op(OpDef {
@@ -442,14 +442,14 @@ test "Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation"
         kind: .Stream,
         doc: "Filtered SSE event stream via QUERY",
         input_type: .Some("FeedFilter"),
-        output_type: "Event",
+        output_type: .Some("Event"),
         http: .Some(HttpBinding { method: "QUERY", path: "/events", lane: .Inline }),
     })
     reg.add_op(OpDef {
         name: "chat_ws",
         kind: .BidiStream,
         doc: "WebSocket chat",
-        output_type: "Event",
+        output_type: .Some("Event"),
         http: .Some(HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
     })
     reg.validate()?
@@ -472,7 +472,7 @@ test "Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation"
     bad_lane.add_op(OpDef {
         name: "ws",
         kind: .BidiStream,
-        output_type: "Event",
+        output_type: .Some("Event"),
         http: .Some(HttpBinding { method: "GET", path: "/ws", lane: .Worker, success_status: 101u16 }),
     })
     assert_validate_code(bad_lane, "invalid_ws_binding")
@@ -482,7 +482,7 @@ test "Stream (GET and QUERY) and BidiStream OpenAPI 3.2.0 export and validation"
     bad_method.add_op(OpDef {
         name: "ws",
         kind: .BidiStream,
-        output_type: "Event",
+        output_type: .Some("Event"),
         http: .Some(HttpBinding { method: "POST", path: "/ws", lane: .Inline, success_status: 101u16 }),
     })
     assert_validate_code(bad_method, "invalid_ws_binding")
@@ -558,21 +558,21 @@ test "Registry validates security schemes, probes, empty Require, and decodes pr
     reg.add_op(OpDef {
         name: "health",
         kind: .Query,
-        output_type: "OkOut",
+        output_type: .Some("OkOut"),
         http: .Some(HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
         security: .Public,
     })
     reg.add_op(OpDef {
         name: "ws",
         kind: .BidiStream,
-        output_type: "OkOut",
+        output_type: .Some("OkOut"),
         http: .Some(HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
         security: .Require { alternatives: [SecurityRequirement { scheme: "bearer", scopes: ["ws:join"] }] },
     })
     reg.add_op(OpDef {
         name: "search",
         kind: .Query,
-        output_type: "OkOut",
+        output_type: .Some("OkOut"),
         http: .Some(HttpBinding { method: "QUERY", path: "/search", lane: .Worker, compat_post_fallback: true }),
         security: .Inherit,
     })
@@ -599,6 +599,7 @@ test "Registry validates security schemes, probes, empty Require, and decodes pr
     assert decoded.security_schemes.len() == 0u64
     assert decoded.default_security.len() == 0u64
     assert decoded.ops[0].security == .Inherit
+    assert decoded.ops[0].output_type == .Some("OkOut")
 
     // Duplicate scheme name.
     let dup = Registry.new("dup", "0.1.0")
@@ -627,7 +628,7 @@ test "Registry validates security schemes, probes, empty Require, and decodes pr
     // Empty Require alternatives.
     let empty_req = Registry.new("er", "0.1.0")
     empty_req.add_type(TypeDef.output("OkOut", [FieldDef.str("ok")]))
-    empty_req.add_op(OpDef { name: "op", kind: .Query, output_type: "OkOut", security: .Require { alternatives: [] } })
+    empty_req.add_op(OpDef { name: "op", kind: .Query, output_type: .Some("OkOut"), security: .Require { alternatives: [] } })
     assert_validate_code(empty_req, "empty_security_alternatives")
 
     // Probe without explicit .Public.
@@ -636,7 +637,7 @@ test "Registry validates security schemes, probes, empty Require, and decodes pr
     bad_probe.add_op(OpDef {
         name: "health",
         kind: .Query,
-        output_type: "OkOut",
+        output_type: .Some("OkOut"),
         http: .Some(HttpBinding { method: "GET", path: "/healthz", lane: .Inline, is_probe: true }),
     })
     assert_validate_code(bad_probe, "probe_not_public")
@@ -655,7 +656,7 @@ test "add_probes is idempotent, supports redirect statuses, typed path_params, a
         name: "login_form",
         kind: .Mutation,
         input_type: .Some("LoginForm"),
-        output_type: "TaskOut",
+        output_type: .Some("TaskOut"),
         security: .Public,
         http: .Some(HttpBinding {
             method: "POST",
@@ -668,7 +669,7 @@ test "add_probes is idempotent, supports redirect statuses, typed path_params, a
     reg.add_op(OpDef {
         name: "get_task",
         kind: .Query,
-        output_type: "TaskOut",
+        output_type: .Some("TaskOut"),
         security: .Public,
         http: .Some(HttpBinding {
             method: "GET",
@@ -691,7 +692,7 @@ test "add_probes is idempotent, supports redirect statuses, typed path_params, a
     bad.add_op(OpDef {
         name: "missing_param",
         kind: .Query,
-        output_type: "Out",
+        output_type: .Some("Out"),
         security: .Public,
         http: .Some(HttpBinding {
             method: "GET",
@@ -718,4 +719,127 @@ test "vein.core.sanitize_str strips ANSI/OSC/bidi, preserves UTF-8 after ESC, an
     assert sanitize_str("a\u{061c}b\u{200e}c\u{200f}d") == "abcd"
     assert sanitize_str("x\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}y") == "xy"
     assert sanitize_str("p\u{2066}\u{2067}\u{2068}\u{2069}q") == "pq"
+}
+
+test "OpDef.output_type Option<str> validation matrix (204, redirects, BidiStream, non-HTTP) and OpenAPI emission" {
+    // 1. Valid 204 No Content and bodyless 303 redirect with output_type: .None omit response content in OpenAPI.
+    let reg_ok = Registry.new("opt-out", "0.3.0")
+    reg_ok.add_type(TypeDef.output("HtmlPage", [FieldDef.str("html")]))
+    reg_ok.add_op(OpDef {
+        name: "delete_item",
+        kind: .Mutation,
+        output_type: .None,
+        security: .Public,
+        http: .Some(HttpBinding {
+            method: "DELETE",
+            path: "/items/{id}",
+            produced_media_types: [],
+            success_status: 204u16,
+        }),
+    })
+    reg_ok.add_op(OpDef {
+        name: "redirect_empty",
+        kind: .Mutation,
+        output_type: .None,
+        security: .Public,
+        http: .Some(HttpBinding {
+            method: "POST",
+            path: "/go",
+            produced_media_types: [],
+            success_status: 303u16,
+        }),
+    })
+    reg_ok.add_op(OpDef {
+        name: "redirect_html",
+        kind: .Mutation,
+        output_type: .Some("HtmlPage"),
+        security: .Public,
+        http: .Some(HttpBinding {
+            method: "POST",
+            path: "/go-html",
+            produced_media_types: ["text/html"],
+            success_status: 302u16,
+        }),
+    })
+    reg_ok.validate()?
+    let oa = openapi_json(reg_ok)
+    assert oa.contains("\"204\"")
+    assert oa.contains("\"303\"")
+    assert oa.contains("\"302\"")
+    assert oa.contains("\"text/html\"")
+    // 204 and bodyless 303 success response blocks must not emit "content"; 302 with HtmlPage does.
+    let pos_204 = oa.find("\"204\"")?
+    let pos_204_400 = oa.find_from("\"400\"", pos_204)?
+    assert !oa[pos_204..pos_204_400].contains("\"content\"")
+    let pos_303 = oa.find("\"303\"")?
+    let pos_303_400 = oa.find_from("\"400\"", pos_303)?
+    assert !oa[pos_303..pos_303_400].contains("\"content\"")
+    let pos_302 = oa.find("\"302\"")?
+    let pos_302_400 = oa.find_from("\"400\"", pos_302)?
+    assert oa[pos_302..pos_302_400].contains("\"#/components/schemas/HtmlPage\"")
+
+    // 2. Non-HTTP op with output_type: .None -> missing_output_type.
+    let r_no_http = Registry.new("nh", "0.3.0")
+    r_no_http.add_op(OpDef { name: "internal_op", kind: .Query, output_type: .None })
+    assert_validate_code(r_no_http, "missing_output_type")
+
+    // 3. BidiStream with output_type: .None -> missing_output_type.
+    let r_ws = Registry.new("ws", "0.3.0")
+    r_ws.add_op(OpDef {
+        name: "chat",
+        kind: .BidiStream,
+        output_type: .None,
+        http: .Some(HttpBinding { method: "GET", path: "/ws", lane: .Inline, success_status: 101u16 }),
+    })
+    assert_validate_code(r_ws, "missing_output_type")
+
+    // 4. 204 with output_type: .Some -> unexpected_output_type; 204 with produced_media_types -> unexpected_produced_media_types.
+    let r_204_out = Registry.new("r204o", "0.3.0")
+    r_204_out.add_type(TypeDef.output("Out", []))
+    r_204_out.add_op(OpDef {
+        name: "del",
+        kind: .Mutation,
+        output_type: .Some("Out"),
+        http: .Some(HttpBinding { method: "DELETE", path: "/x", produced_media_types: [], success_status: 204u16 }),
+    })
+    assert_validate_code(r_204_out, "unexpected_output_type")
+
+    let r_204_mt = Registry.new("r204m", "0.3.0")
+    r_204_mt.add_op(OpDef {
+        name: "del",
+        kind: .Mutation,
+        output_type: .None,
+        http: .Some(HttpBinding { method: "DELETE", path: "/x", produced_media_types: ["application/json"], success_status: 204u16 }),
+    })
+    assert_validate_code(r_204_mt, "unexpected_produced_media_types")
+
+    // 5. Redirect with empty produced_media_types + .Some -> unexpected_output_type; redirect with non-empty media types + .None -> missing_output_type.
+    let r_red_out = Registry.new("rro", "0.3.0")
+    r_red_out.add_type(TypeDef.output("Out", []))
+    r_red_out.add_op(OpDef {
+        name: "redir",
+        kind: .Mutation,
+        output_type: .Some("Out"),
+        http: .Some(HttpBinding { method: "POST", path: "/r", produced_media_types: [], success_status: 303u16 }),
+    })
+    assert_validate_code(r_red_out, "unexpected_output_type")
+
+    let r_red_none = Registry.new("rrn", "0.3.0")
+    r_red_none.add_op(OpDef {
+        name: "redir",
+        kind: .Mutation,
+        output_type: .None,
+        http: .Some(HttpBinding { method: "POST", path: "/r", produced_media_types: ["text/html"], success_status: 307u16 }),
+    })
+    assert_validate_code(r_red_none, "missing_output_type")
+
+    // 6. Standard 200 GET with output_type: .None -> missing_output_type.
+    let r_200_none = Registry.new("r200n", "0.3.0")
+    r_200_none.add_op(OpDef {
+        name: "get_x",
+        kind: .Query,
+        output_type: .None,
+        http: .Some(HttpBinding { method: "GET", path: "/x" }),
+    })
+    assert_validate_code(r_200_none, "missing_output_type")
 }
