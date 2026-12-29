@@ -1,0 +1,103 @@
+namespace vein.http
+
+/// Summary returned by `flush_traces_bounded` during graceful shutdown Stage 5a.
+@derive(Copy, Eq, Show)
+priv struct FlushReport {
+    pub stats: otel.BatchStats
+    pub export_ok: bool
+    pub dropped_on_timeout: u64
+}
+
+priv fn otlp_endpoint_str(ep: otel.http.Config.Endpoint) -> str {
+    match ep {
+        .Base(s) => s.clone(),
+        .Exact(s) => s.clone(),
+    }
+}
+
+priv fn duration_from_ms_clamped(ms: u64) -> std.time.Duration {
+    let max_ms: u64 = 9_223_372_036_854u64
+    let clamped = if ms == 0u64 {
+        1u64
+    } else if ms > max_ms {
+        max_ms
+    } else {
+        ms
+    }
+    std.time.millis(clamped.to_i64())
+}
+
+// STOP-GAP(blood): delete when otel.http.Config.from_env rejects explicitly set empty/whitespace OTLP endpoints.
+priv fn build_otlp_config_from_env() -> otel.http.Config needs { std.sys.Env } fails { otel.Error, otel.http.Error } {
+    match std.sys.Env.var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") {
+        .Some(v) if v.trim().is_empty() => fail otel.http.Error.InvalidEndpoint { endpoint: v },
+        .Some(_) => (),
+        .None => match std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT") {
+            .Some(v) if v.trim().is_empty() => fail otel.http.Error.InvalidEndpoint { endpoint: v },
+            _ => (),
+        },
+    }
+    otel.http.Config.from_env(.Traces)?
+}
+
+/// Bounded Stage 5a OTLP flush (pure `needs { http.Client, std.sys.Clock }`; no `Stdio`).
+/// Exports pending batches until the queue empties, `deadline_ns` expires, or an export fails,
+/// then shuts down `processor` and reports any remaining dropped spans.
+priv fn flush_traces_bounded(
+    config: otel.http.Config,
+    processor: otel.SharedBatchProcessor,
+    deadline_ns: u64,
+) -> FlushReport needs { http.Client, std.sys.Clock } {
+    let default_timeout_ms: u64 = if config.timeout.ns > 0i64 {
+        (config.timeout.ns / 1_000_000i64).to_u64()
+    } else {
+        0u64
+    }
+    let export_ok = true
+    while !processor.is_empty() {
+        let now_ns = std.sys.Clock.now()
+        let remaining_ns = deadline_ns.saturating_sub(now_ns)
+        if remaining_ns < 1_000_000u64 {
+            export_ok = false
+            break
+        }
+        let remaining_ms = remaining_ns / 1_000_000u64
+        let eff_ms = if default_timeout_ms == 0u64 || remaining_ms < default_timeout_ms {
+            remaining_ms
+        } else {
+            default_timeout_ms
+        }
+        let iter_cfg = config.clone()
+        iter_cfg.timeout = duration_from_ms_clamped(eff_ms)
+        iter_cfg.max_retries = 0u32
+        let exporter = otel.http.Exporter.new(iter_cfg)
+        let ok: bool = try {
+            let _ = exporter.flush_shared_batch(processor)?
+            true
+        } catch {
+            otel.Error.InvalidTraceId { .. }
+            | otel.Error.InvalidSpanId { .. }
+            | otel.Error.InvalidTraceState { .. }
+            | otel.Error.InvalidBaggage { .. }
+            | otel.Error.Proto { .. }
+            | otel.Error.Encode { .. }
+            | otel.Error.InvalidConfig { .. }
+            | otel.Error.Shutdown => false,
+            otel.http.Error.Transport { .. }
+            | otel.http.Error.InvalidEndpoint { .. }
+            | otel.http.Error.UserinfoNotAllowed
+            | otel.http.Error.InvalidHeader { .. }
+            | otel.http.Error.InvalidDuration { .. }
+            | otel.http.Error.UnsupportedProtocol
+            | otel.http.Error.InvalidQueueCapacity
+            | otel.http.Error.InvalidBatchSize => false,
+        }
+        if !ok {
+            export_ok = false
+            break
+        }
+    }
+    let dropped_on_timeout = processor.shutdown().len()
+    let stats = processor.stats()
+    FlushReport { stats, export_ok, dropped_on_timeout }
+}

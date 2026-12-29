@@ -90,7 +90,7 @@ cp -R "$REPO_ROOT/pkg" "$TMPDIR_BUILD/demo-ws/pkg"
 cp -R "$TMPDIR_BUILD/demo-proxy-orig" "$TMPDIR_BUILD/demo-ws/demo"
 cat > "$TMPDIR_BUILD/demo-ws/workspace.blood" <<'EOF'
 Workspace {
-    toolchain: "0.0.23"
+    toolchain: "0.0.26"
     members: ["pkg/vein/*", "demo"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
@@ -109,6 +109,7 @@ expected_grants = [
     'Grant { via: ["http", "tls"], caps: [.Fs] }',
     'Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }',
     'Grant { via: ["vein.config", "config"], caps: [.Env, .Fs] }',
+    'Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }',
 ]
 missing = [g for g in expected_grants if g not in src]
 if missing:

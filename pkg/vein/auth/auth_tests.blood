@@ -377,7 +377,9 @@ test "PasswordHasher defaults at workers=4, cross-field caps, dummy_phc, ctx.tra
     let ids_st = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(42u64))
     defer std.sync.Shared.release_mutex(move ids_st)
 
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, vein.trace.Tracer.Memory(c_layer, ts_st, ids_st) } {
+    let ring = log.Ring.Buffer.new(16u64)
+    defer ring.close()
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null, log.Ring(ring), vein.trace.Tracer.Memory(c_layer, ts_st, ids_st) } {
         // Default Production PasswordHasherConfig passes at VEIN_WORKERS = 4.
         let prod_h = PasswordHasher.new(PasswordHasherConfig {}, .Production, 4u64)?
         assert prod_h.effective_max == 2u64
@@ -412,13 +414,19 @@ test "PasswordHasher defaults at workers=4, cross-field caps, dummy_phc, ctx.tra
         assert phc.starts_with("$$argon2id$$v=19$$")
 
         // Build context with parent trace_id and verify span parenting.
-        let trace_id = otel.TraceId.from_hex(test_trace_id_hex())?
-        let span_id = otel.SpanId.from_hex("1122334455667788")?
-        let parent_otel = otel.SpanContext.new(trace_id, span_id, otel.TraceFlags.sampled(), false)
+        let trace_id = match std.log.TraceId.from_hex(test_trace_id_hex()) {
+            .Some(id) => id,
+            .None => assert false,
+        }
+        let span_id = match std.log.SpanId.from_hex("1122334455667788") {
+            .Some(id) => id,
+            .None => assert false,
+        }
+        let parent_sc = std.log.SpanContext { trace_id, span_id, flags: 1u8 }
         let ctx = vein.core.Context {
             request_id: "req-1",
             protocol: .Http,
-            trace: vein.trace.to_log_span_context(parent_otel),
+            trace: .Some(parent_sc),
         }
 
         collector.clear()
@@ -426,7 +434,7 @@ test "PasswordHasher defaults at workers=4, cross-field caps, dummy_phc, ctx.tra
         let spans_ok = collector.drain()
         assert spans_ok.len() == 1u64
         assert spans_ok[0].name == "vein.auth.argon2_verify"
-        assert spans_ok[0].parent_span_id == span_id
+        assert spans_ok[0].parent_span_id == .Some(span_id)
 
         assert !verify_optional(hasher, ctx, "wrong password", .Some(phc.clone()))?
 
@@ -435,7 +443,7 @@ test "PasswordHasher defaults at workers=4, cross-field caps, dummy_phc, ctx.tra
         assert !verify_optional(hasher, ctx, "anything", .None)?
         let spans_dummy = collector.drain()
         assert spans_dummy.len() == 1u64
-        assert spans_dummy[0].parent_span_id == span_id
+        assert spans_dummy[0].parent_span_id == .Some(span_id)
 
         // Max password byte cap rejects > 1024 bytes without hashing (0 spans emitted).
         collector.clear()
@@ -451,10 +459,27 @@ test "PasswordHasher defaults at workers=4, cross-field caps, dummy_phc, ctx.tra
         }
         std.sync.Shared.with_mutex(hasher.active) { mut c => c = 0u64 }
 
-        // Corrupt and over-budget PHCs return false without hashing.
+        // Corrupt and over-budget PHCs return false without hashing and attach ctx.trace + request_id on logs.
+        ring.clear()
         assert !verify_optional(hasher, ctx, "pw", .Some("not-a-phc"))?
         let high_mem_phc = encode_phc(1024u32, 1u32, 1u32, [1u8; 16], [2u8; 32])
         assert !verify_optional(hasher, ctx, "pw", .Some(high_mem_phc))?
+        let phc_logs = ring.drain()
+        assert phc_logs.len() == 2u64
+        for li in 0..phc_logs.len() {
+            assert phc_logs[li].msg == "argon2_phc_rejected"
+            assert phc_logs[li].ctx == .Some(parent_sc)
+            let saw_req = false
+            for fi in 0..phc_logs[li].fields.len() {
+                if phc_logs[li].fields[fi].key == "request_id" {
+                    match phc_logs[li].fields[fi].value {
+                        .Str(v) if v == "req-1" => { saw_req = true },
+                        _ => (),
+                    }
+                }
+            }
+            assert saw_req
+        }
     }
 }
 

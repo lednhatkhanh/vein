@@ -701,3 +701,11 @@ test "add_probes is idempotent, supports redirect statuses, typed path_params, a
     })
     assert_validate_code(bad, "undeclared_path_param")
 }
+
+test "vein.core.sanitize_str strips ANSI/OSC and replaces C0/C1/LS/PS controls" {
+    assert sanitize_str("hello world") == "hello world"
+    assert sanitize_str("a\x1b[31mred\x1b[0mb") == "aredb"
+    assert sanitize_str("x\x1b]0;title\x07y") == "xy"
+    assert sanitize_str("x\x1b]0;title\x1b\\y") == "xy"
+    assert sanitize_str("line1\r\nline2\u{2028}p\u{2029}c\u{0085}d\x7fe") == "line1  line2 p c d e"
+}

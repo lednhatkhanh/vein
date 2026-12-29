@@ -130,7 +130,7 @@ priv fn extract_sanitized_request_id(rec: log.OwnedRecord) -> Option<str> {
         if f.key == "request_id" {
             match f.value {
                 .Str(v) if !v.is_empty() => {
-                    let clean = sanitize_str(v)
+                    let clean = vein.core.sanitize_str(v)
                     let cap = if clean.len() < 128u64 { clean.len() } else { 128u64 }
                     let bound = clean.floor_char_boundary(cap)
                     let clipped = clean[0..bound].clone()
@@ -302,7 +302,7 @@ priv fn mint_child_span_context(
         }
         match parent {
             .Some(psc) => {
-                .Some((std.log.SpanContext { trace_id: psc.trace_id, span_id: child_sid, flags: psc.flags }, .Some(psc.span_id)))
+                .Some((psc.child(child_sid), .Some(psc.span_id)))
             },
             .None => {
                 let raw_tid = st.next_trace_id

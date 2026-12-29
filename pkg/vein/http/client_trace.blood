@@ -1,0 +1,102 @@
+namespace vein.http
+
+/// Strips `userinfo@` credentials from URL authority before recording `url.full` on spans.
+pub fn sanitize_url_credentials(raw_url: str) -> str {
+    let scheme_pos = match try raw_url.find("://") {
+        .Ok(p) => p,
+        .Err(_) => return raw_url.clone(),
+    }
+    let scheme_end = scheme_pos + 3u64
+    let n = raw_url.len()
+    let auth_end = loop (i: u64 = scheme_end) {
+        if i >= n { break n }
+        let b = raw_url.byte(i)
+        if b == '/' || b == '?' || b == '#' { break i }
+        continue(i + 1u64)
+    }
+    let at_pos: Option<u64> = .None
+    for i in scheme_end..auth_end {
+        if raw_url.byte(i) == '@' {
+            at_pos = .Some(i)
+        }
+    }
+    match at_pos {
+        .Some(at_idx) => "${raw_url[0..scheme_end]}${raw_url[(at_idx + 1u64)..n]}",
+        .None => raw_url.clone(),
+    }
+}
+
+priv fn child_context_for_span(ctx: vein.core.Context, span: otel.Span) -> vein.core.Context {
+    vein.core.Context {
+        request_id: ctx.request_id.clone(),
+        protocol: ctx.protocol,
+        principal: ctx.principal.clone(),
+        trace: .Some(span.context.span),
+        parent_span_id: span.parent_span_id,
+        trace_state: ctx.trace_state.clone(),
+        baggage: ctx.baggage.clone(),
+        deadline_ns: ctx.deadline_ns,
+        cancelled: ctx.cancelled,
+    }
+}
+
+/// Injects `X-Request-Id`, `traceparent`, `tracestate`, and allowlisted `baggage` into outgoing HTTP headers
+/// using `otel.http.inject_trace_context` and `otel.http.inject_baggage`.
+pub fn inject_trace_headers(ctx: vein.core.Context, mut headers: http.ClientHeaders, allowlist: [str]) {
+    if !ctx.request_id.is_empty() {
+        if (try headers.set(vein.trace.REQUEST_ID_HEADER, ctx.request_id)).is_err() {
+            return
+        }
+    }
+    match vein.trace.trace_context_of(ctx) {
+        .Some(tc) => {
+            if (try otel.http.inject_trace_context(tc, mut headers)).is_err() {
+                return
+            }
+        },
+        .None => (),
+    }
+    let bag = vein.trace.build_allowlisted_baggage(ctx.baggage.view_of(), allowlist)
+    if !bag.is_empty() {
+        if (try otel.http.inject_baggage(bag, mut headers)).is_err() {
+            return
+        }
+    }
+}
+
+/// Wrapping `http.Client` layer opening `SpanKind.Client` child spans and injecting
+/// `X-Request-Id`, `traceparent`, `tracestate`, and allowlisted `baggage`.
+pub layer ClientPropagator(ctx: vein.core.Context, allowlist: Vec<str>): http.Client needs { http.Client, vein.trace.Tracer } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let parent_tc = vein.trace.trace_context_of(ctx)
+        let method_s = http.method_name(req.method)
+        let span = vein.trace.Tracer.start_span(method_s, .Client, parent_tc)
+        span.set_str("vein.request_id", ctx.request_id)
+        span.set_str("http.request.method", method_s)
+        span.set_str("url.full", sanitize_url_credentials(req.url))
+
+        let child_req = req.clone()
+        let child_ctx = child_context_for_span(ctx, span)
+        inject_trace_headers(child_ctx, mut child_req.headers, allowlist.view_of())
+
+        try {
+            let opened = http.Client.open(child_req)?
+            span.set_int("http.response.status_code", opened.status.to_i64())
+            if opened.status >= 400u16 {
+                let status_s = std.text.show(opened.status)
+                span.set_str("error.type", status_s)
+                span.set_status(.Error("http_$status_s"))
+            }
+            vein.trace.Tracer.finish_span(move span)
+            opened
+        } catch {
+            err => {
+                span.set_str("error.type", "client_error")
+                span.set_status(.Error(err.describe()))
+                vein.trace.Tracer.finish_span(move span)
+                fail err
+            },
+        }
+    }
+    ..
+}

@@ -409,3 +409,58 @@ test "vein doctor bans SQL/Redis deps in pkg/vein/* and cmd/vein-cli deps only (
         assert run_cli(["doctor", "--root", "/sqlrename", "--strict", "--json"]) == EXIT_OK
     }
 }
+
+test "vein doctor --strict bans Blood 0.0.26 crypto/TLS/QUIC deps, native http TLS, Blake3, and Secret.ed25519" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        // 1. Banned packages in deps and test_deps fail with exit 2.
+        let banned_pkgs: [str] = ["crypto", "crypto.openssl", "tls.openssl", "quic", "http.h3"]
+        for i in 0..banned_pkgs.len() {
+            let dep = banned_pkgs[i]
+            let dir_d = "/ban_d_${i}"
+            std.sys.Fs.make_dir_all(dir_d)?
+            std.sys.write_text("${dir_d}/blood-lint.json", "{\"lexicon\": true}\n")?
+            std.sys.write_text("${dir_d}/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: [\n        Dep { name: \"${dep}\", source: .Blood }\n    ]\n}\n")?
+            assert run_cli(["doctor", "--root", dir_d, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("unaudited_dep")
+            std.sys.Stdio.Capture.clear_stdout()
+
+            let dir_t = "/ban_t_${i}"
+            std.sys.Fs.make_dir_all(dir_t)?
+            std.sys.write_text("${dir_t}/blood-lint.json", "{\"lexicon\": true}\n")?
+            std.sys.write_text("${dir_t}/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: []\n    test_deps: [\n        Dep { name: \"${dep}\", source: .Blood }\n    ]\n}\n")?
+            assert run_cli(["doctor", "--root", dir_t, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("unaudited_dep")
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+
+        // 2. Package.name = "crypto.demo" and test_deps = [sql.sqlite] are NOT false positives.
+        std.sys.Fs.make_dir_all("/ok_name/pkg/vein/demo")?
+        std.sys.write_text("/ok_name/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/ok_name/pkg/vein/demo/package.blood", "Package {\n    name: \"crypto.demo\"\n    caps: []\n    deps: []\n    test_deps: [\n        Dep { name: \"sql.sqlite\", source: .Blood }\n    ]\n}\n")?
+        assert run_cli(["doctor", "--root", "/ok_name", "--strict", "--json"]) == EXIT_OK
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // 3. Native pkg/http TLS hooks, std.hash.Blake3, Secret.ed25519_* (qualified & method call), and same-line SipKey + banned std.crypto.*.
+        let bad_sources: [(str, str)] = [
+            ("let _ = http.Client.ReactorWithTls", "unaudited_tls"),
+            ("let _ = http.accept_tls(s)", "unaudited_tls"),
+            ("let _ = http.Socket.from_tls(t)", "unaudited_tls"),
+            ("let _ = std.hash.Blake3.new()", "unaudited_blake3"),
+            ("let _ = std.crypto.Secret.ed25519_keygen()", "unaudited_crypto"),
+            ("let _ = s.ed25519_sign_bytes(msg)", "unaudited_crypto"),
+            ("let _ = s.ed25519_public()", "unaudited_crypto"),
+            ("let _ = (std.crypto.SipKey.random(), std.crypto.sha256(b))", "unaudited_crypto"),
+        ]
+        for i in 0..bad_sources.len() {
+            let (snippet, expected_code) = bad_sources[i]
+            let dir_s = "/ban_src_${i}"
+            std.sys.Fs.make_dir_all(dir_s)?
+            std.sys.write_text("${dir_s}/blood-lint.json", "{\"lexicon\": true}\n")?
+            std.sys.write_text("${dir_s}/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: []\n}\n")?
+            std.sys.write_text("${dir_s}/main.blood", "namespace app\nfn f() {\n    ${snippet}\n}\n")?
+            assert run_cli(["doctor", "--root", dir_s, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+            assert std.sys.Stdio.Capture.stdout_text()?.contains(expected_code)
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+    }
+}

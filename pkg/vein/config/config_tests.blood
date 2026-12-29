@@ -398,3 +398,17 @@ test "fuzz: config value decoders and is_loopback_host never trap" (seed: u64, m
     let _ = is_loopback_host(s1)
     let _ = is_loopback_host(s2)
 }
+
+test "TOML #6562 layered arrays replace rather than append" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/toml_arr")?
+        std.sys.write_text("/toml_arr/base.toml", "[app]\ntags = [\"a\", \"b\"]\n")?
+        std.sys.write_text("/toml_arr/override.toml", "[app]\ntags = [\"only\"]\n")?
+        let snap = config.Loader.new()
+            .with_toml_file("/toml_arr/base.toml", false)
+            .with_toml_file("/toml_arr/override.toml", false)
+            .finish()?
+        assert snap.get<str>("app.tags.0")? == .Some("only")
+        assert snap.get<str>("app.tags.1")?.is_none()
+    }
+}

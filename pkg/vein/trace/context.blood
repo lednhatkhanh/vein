@@ -1,41 +1,32 @@
 namespace vein.trace
 
+/// Request ID and W3C Trace Context / Baggage propagation settings.
+/// See `vein.http.ClientPropagator` for outbound HTTP propagation.
 pub struct PropagationConfig {
     pub request_id_policy: RequestIdPolicy = .TrustIncoming
     pub baggage_allowlist: Vec<str> = []
     pub expose_traceparent: bool = false
 }
 
-/// Safe non-zero bridge from `otel.SpanContext` -> `Option<std.log.SpanContext>` (`v0.0.23` #4001).
-pub fn to_log_span_context(sc: otel.SpanContext) -> Option<std.log.SpanContext> {
-    if !sc.is_valid() {
-        return .None
-    }
-    let tid = std.log.TraceId.from_u64s(sc.trace_id.hi, sc.trace_id.lo)
-    let sid = std.log.SpanId.from_u64(sc.span_id.raw)
-    match (tid, sid) {
-        (.Some(t), .Some(s)) => .Some(std.log.SpanContext { trace_id: t, span_id: s, flags: sc.trace_flags.raw }),
-        _ => .None,
-    }
-}
-
-pub fn to_log_span_id(id: otel.SpanId) -> Option<std.log.SpanId> {
-    std.log.SpanId.from_u64(id.raw)
-}
-
-/// Reverse bridge from `std.log.SpanContext` -> `otel.SpanContext` for child span creation & egress injection.
-/// Uses `otel.parse_tracestate` directly without dummy `traceparent` reparsing.
-pub fn from_log_span_context(sc: std.log.SpanContext, trace_state: str = "") -> otel.SpanContext {
-    let tid = otel.TraceId.from_halves(sc.trace_id.hi(), sc.trace_id.lo())
-    let sid = otel.SpanId.from_u64(sc.span_id.as_u64())
-    let out = otel.SpanContext.new(tid, sid, otel.TraceFlags { raw: sc.flags }, false)
-    if !trace_state.is_empty() {
+priv fn to_trace_context(sc: std.log.SpanContext, trace_state: str = "") -> otel.TraceContext {
+    let ts = if !trace_state.is_empty() {
         match try otel.parse_tracestate(trace_state) {
-            .Ok(ts) => { out.trace_state = ts },
-            .Err(_) => (),
+            .Ok(parsed) => parsed,
+            .Err(_) => otel.TraceState.empty(),
         }
+    } else {
+        otel.TraceState.empty()
     }
-    out
+    otel.TraceContext { span: sc, trace_state: ts }
+}
+
+/// Builds an `Option<otel.TraceContext>` from `ctx.trace` and `ctx.trace_state`,
+/// preserving `is_remote` (local server spans have `is_remote == false`).
+pub fn trace_context_of(ctx: vein.core.Context) -> Option<otel.TraceContext> {
+    match ctx.trace {
+        .Some(sc) => .Some(to_trace_context(sc, ctx.trace_state)),
+        .None => .None,
+    }
 }
 
 priv fn is_allowlisted(key: str, allowlist: [str]) -> bool {
@@ -53,7 +44,7 @@ pub fn build_allowlisted_baggage(entries: [(str, str)], allowlist: [str]) -> ote
     for i in 0..entries.len() {
         let (k, v) = entries[i]
         if (allowlist.len() == 0u64 || is_allowlisted(k, allowlist)) && otel.is_valid_baggage_key(k) {
-            let clean = vein.log.sanitize_str(v)
+            let clean = vein.core.sanitize_str(v)
             if (try bag.insert(k, clean)).is_err() {
                 break
             }
@@ -63,23 +54,40 @@ pub fn build_allowlisted_baggage(entries: [(str, str)], allowlist: [str]) -> ote
 }
 
 /// Extracts W3C `traceparent`, `tracestate`, and allowlisted `baggage` into `ctx`.
-pub fn apply_incoming_headers(mut ctx: vein.core.Context, headers: http.ClientHeaders, config: PropagationConfig) -> otel.SpanContext {
-    let parent = otel.extract_trace_context(headers) ?? otel.SpanContext.invalid()
-    if parent.is_valid() {
-        ctx.trace_state = parent.trace_state.to_header()
-        ctx.parent_span_id = to_log_span_id(parent.span_id)
+/// Returns `Option<otel.TraceContext>` (`span.is_remote == true` when a valid remote parent is parsed).
+pub fn apply_incoming_headers(
+    mut ctx: vein.core.Context,
+    traceparent: Option<str>,
+    tracestate: Option<str>,
+    baggage: Option<otel.Baggage>,
+    config: PropagationConfig,
+) -> Option<otel.TraceContext> {
+    let parent: Option<otel.TraceContext> = match traceparent {
+        .Some(tp) => otel.extract_trace_context_from_str(tp, tracestate ?? ""),
+        .None => .None,
+    }
+    match parent {
+        .Some(p) => {
+            ctx.trace_state = p.trace_state.to_header()
+            ctx.parent_span_id = .Some(p.span.span_id)
+        },
+        .None => (),
     }
     if config.baggage_allowlist.len() > 0u64 {
-        let bag = otel.extract_baggage(headers)
-        let entries = bag.entries()
-        let kept: Vec<(str, str)> = []
-        for i in 0..entries.len() {
-            let e = entries[i]
-            if is_allowlisted(e.key, config.baggage_allowlist.view_of()) && !e.value.is_empty() {
-                kept.push((e.key.clone(), vein.log.sanitize_str(e.value)))
-            }
+        match baggage {
+            .Some(bag) => {
+                let entries = bag.entries()
+                let kept: Vec<(str, str)> = []
+                for i in 0..entries.len() {
+                    let e = entries[i]
+                    if is_allowlisted(e.key, config.baggage_allowlist.view_of()) && !e.value.is_empty() {
+                        kept.push((e.key.clone(), vein.core.sanitize_str(e.value)))
+                    }
+                }
+                ctx.baggage = kept
+            },
+            .None => (),
         }
-        ctx.baggage = kept
     }
     parent
 }

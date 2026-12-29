@@ -913,4 +913,27 @@ test "fuzz: extractors, static dotfile guard, redirect, and route compilation ne
         false,
         1_048_576u64,
     )
+
+    // 4. sanitize_url_credentials strips arbitrary userinfo credentials.
+    let _ = sanitize_url_credentials(s1)
+    let safe_user = std.bytes.Bytes.new()
+    for i in 0..s2.len() {
+        let b = s2.byte(i)
+        if b > 0x20u8 && b < 0x7fu8 && b != '@' && b != '/' && b != '?' && b != '#' && b != ':' && b != '\\' {
+            safe_user.push_byte(b)
+        }
+    }
+    let user_str = match try safe_user.to_str() {
+        .Ok(u) if !u.is_empty() => u,
+        _ => "alice",
+    }
+    let synthesized = "https://${user_str}:S3CR3T_CANARY@host.example/path?k=v"
+    let cleaned = sanitize_url_credentials(synthesized)
+    assert !cleaned.contains("S3CR3T_CANARY")
+}
+
+test "security: sanitize_url_credentials strips userinfo and preserves query @ signs" {
+    assert sanitize_url_credentials("https://alice:s3cr3t@svc.local/ok?q=1") == "https://svc.local/ok?q=1"
+    assert sanitize_url_credentials("https://svc.local/ok?a=@b") == "https://svc.local/ok?a=@b"
+    assert sanitize_url_credentials("http://p:a@s@svc.local/x") == "http://svc.local/x"
 }

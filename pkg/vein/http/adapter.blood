@@ -65,23 +65,23 @@ pub fn merge_vary_header(move res: http.Response, token: str) -> http.Response {
     }
 }
 
-priv fn copy_header_if_present(req: http.Request, mut headers: http.ClientHeaders, name: str) {
-    match req.header(name) {
-        .Some(v) => {
-            if (try headers.set(name, v)).is_err() {
-                return
-            }
-        },
-        .None => (),
+priv fn apply_req_trace_headers(mut ctx: vein.core.Context, req: http.Request, config: vein.trace.PropagationConfig) -> Option<otel.TraceContext> {
+    let bag: Option<otel.Baggage> = match req.header("baggage") {
+        .Some(raw) => .Some(otel.parse_baggage(raw)),
+        .None => .None,
     }
+    vein.trace.apply_incoming_headers(mut ctx, req.header("traceparent"), req.header("tracestate"), bag, config)
 }
 
-priv fn req_to_client_headers(req: http.Request) -> http.ClientHeaders {
-    let h = http.ClientHeaders.new()
-    copy_header_if_present(req, mut h, "traceparent")
-    copy_header_if_present(req, mut h, "tracestate")
-    copy_header_if_present(req, mut h, "baggage")
-    h
+priv fn record_root_span_outcome(mut span: otel.Span, status: u16, error_code: str) {
+    span.set_int("http.response.status_code", status.to_i64())
+    if status >= 400u16 && !error_code.is_empty() {
+        span.set_str("vein.error.code", error_code)
+    }
+    if status >= 500u16 {
+        span.set_str("error.type", error_code)
+        span.set_status(.Error("http_5xx"))
+    }
 }
 
 priv fn resolve_rid(req: http.Request, policy: vein.trace.RequestIdPolicy) -> str needs { vein.trace.Tracer } {
@@ -171,8 +171,7 @@ pub fn check_request_head(
             let rid = resolve_rid(req, config.propagation.request_id_policy)
             let ctx = vein.core.Context.new(rid, .Http)
             ctx.cancelled = meta.cancelled
-            let hdrs = req_to_client_headers(req)
-            let parent = vein.trace.apply_incoming_headers(mut ctx, hdrs, config.propagation)
+            let parent = apply_req_trace_headers(mut ctx, req, config.propagation)
             let method_name = http.method_name(req.method())
             let root_span = vein.trace.start_server_span(mut ctx, method_name, parent)
             root_span.set_str("http.request.method", method_name)
@@ -183,7 +182,7 @@ pub fn check_request_head(
             let bytes_out = res.body.len()
             let end_ns = std.sys.Clock.now()
             let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
-            root_span.set_int("http.response.status_code", status.to_i64())
+            record_root_span_outcome(mut root_span, status, "method_not_allowed")
             vein.trace.Tracer.finish_span(move root_span)
             vein.log.emit_access(ctx, vein.log.AccessRecord {
                 protocol: .Http,
@@ -228,8 +227,7 @@ pub fn check_request_head(
                     let rid = resolve_rid(req, config.propagation.request_id_policy)
                     let ctx = vein.core.Context.new(rid, .Http)
                     ctx.cancelled = meta.cancelled
-                    let hdrs = req_to_client_headers(req)
-                    let parent = vein.trace.apply_incoming_headers(mut ctx, hdrs, config.propagation)
+                    let parent = apply_req_trace_headers(mut ctx, req, config.propagation)
                     let method_name = http.method_name(req.method())
                     let root_span = vein.trace.start_server_span(mut ctx, "$method_name ${r.path}", parent)
                     root_span.set_str("http.request.method", method_name)
@@ -242,11 +240,7 @@ pub fn check_request_head(
                     let bytes_out = res.body.len()
                     let end_ns = std.sys.Clock.now()
                     let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
-                    root_span.set_int("http.response.status_code", status.to_i64())
-                    if status >= 500u16 {
-                        root_span.set_str("error.type", error_code)
-                        root_span.set_status(.Error, "http_5xx")
-                    }
+                    record_root_span_outcome(mut root_span, status, error_code)
                     vein.trace.Tracer.finish_span(move root_span)
                     vein.log.emit_access(ctx, vein.log.AccessRecord {
                         protocol: .Http,
@@ -352,11 +346,7 @@ priv fn finish_early_outcome(
     let bytes_out = res.body.len()
     let end_ns = std.sys.Clock.now()
     let duration_ms = if end_ns >= info.start_ns { (end_ns - info.start_ns) / 1_000_000u64 } else { 0u64 }
-    root_span.set_int("http.response.status_code", status.to_i64())
-    if status >= 500u16 {
-        root_span.set_str("error.type", info.error_code)
-        root_span.set_status(.Error, "http_5xx")
-    }
+    record_root_span_outcome(mut root_span, status, info.error_code)
     vein.trace.Tracer.finish_span(move root_span)
     emit_http_access(
         ctx,
@@ -391,8 +381,7 @@ pub fn execute_request_compiled(
 
     let ctx = vein.core.Context.new(rid, .Http)
     ctx.cancelled = meta.cancelled
-    let hdrs = req_to_client_headers(req)
-    let parent = vein.trace.apply_incoming_headers(mut ctx, hdrs, config.propagation)
+    let parent = apply_req_trace_headers(mut ctx, req, config.propagation)
 
     let is_method_not_allowed = meta.match_status == 405u16 || req.match_status == 405u16
     let opt_pd = compiled.find_path_by_options_id(meta.route_id)
@@ -727,11 +716,7 @@ pub fn execute_request_compiled(
     let end_ns = std.sys.Clock.now()
     let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
 
-    root_span.set_int("http.response.status_code", status.to_i64())
-    if status >= 500u16 {
-        root_span.set_str("error.type", error_code)
-        root_span.set_status(.Error, "http_5xx")
-    }
+    record_root_span_outcome(mut root_span, status, error_code)
     vein.trace.Tracer.finish_span(move root_span)
     emit_http_access(ctx, method_name, route_path, status, duration_ms, lane_name, error_code, bytes_in, bytes_out, is_probe)
     http.Outcome.Reply(move res3)

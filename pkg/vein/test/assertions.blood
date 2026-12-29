@@ -161,10 +161,10 @@ pub fn expect_request_id_chain(
     if spans.len() == 0u64 {
         fail_assert("expected at least one span in MemoryCollector")?
     }
-    let trace_id = spans[0].context.trace_id.to_hex()
+    let trace_id = spans[0].context.span.trace_id.to_hex()
     for i in 0..spans.len() {
         let sp = spans[i]
-        if sp.context.trace_id.to_hex() != trace_id {
+        if sp.context.span.trace_id.to_hex() != trace_id {
             fail_assert("span '${sp.name}' broke trace_id chain")?
         }
         let saw_rid: bool = false
@@ -197,10 +197,14 @@ pub fn expect_span_tree(spans: [otel.SpanData], parent_name: str, child_name: st
     }
     match (parent_opt, child_opt) {
         (.Some(p), .Some(c)) => {
-            if c.context.trace_id.to_hex() != p.context.trace_id.to_hex() {
+            if c.context.span.trace_id.to_hex() != p.context.span.trace_id.to_hex() {
                 fail_assert("child span '$child_name' trace_id does not match parent '$parent_name'")?
             }
-            if c.parent_span_id.to_hex() != p.context.span_id.to_hex() {
+            let pid_matches = match c.parent_span_id {
+                .Some(pid) => pid.to_hex() == p.context.span.span_id.to_hex(),
+                .None => false,
+            }
+            if !pid_matches {
                 fail_assert("child span '$child_name' parent_span_id does not match '$parent_name'")?
             }
         },

@@ -1,0 +1,88 @@
+namespace vein.trace
+
+/// Production OTLP trace export configuration (cloud-agnostic; K8s metadata flows via `OTEL_RESOURCE_ATTRIBUTES`).
+@derive(Copy)
+pub struct ExportConfig {
+    pub sample_ratio: f64 = 1.0
+}
+
+/// Returns `true` when `span_name` matches a probe path (`"/healthz"` or `"GET /healthz"`).
+pub fn is_probe_span_name(span_name: str, probe_paths: [str]) -> bool {
+    for i in 0..probe_paths.len() {
+        let p = probe_paths[i]
+        if span_name == p || span_name.ends_with(" $p") {
+            return true
+        }
+    }
+    false
+}
+
+/// Builds an OTel `Resource` from `OTEL_SERVICE_NAME` + `OTEL_RESOURCE_ATTRIBUTES`,
+/// filling in `service.name` with `fallback_service_name` if not provided by env.
+pub fn build_resource_from_env(fallback_service_name: str) -> otel.Resource needs { std.sys.Env } {
+    let res = otel.resource_from_env()
+    let has_service = for i in 0..res.attributes.len() {
+        let attr = res.attributes[i]
+        if attr.key == "service.name" {
+            match attr.value {
+                .Str(v) if !v.is_empty() => break true,
+                _ => (),
+            }
+        }
+    } else {
+        false
+    }
+    if !has_service && !fallback_service_name.is_empty() {
+        res.attributes.push(otel.Attribute.str("service.name", fallback_service_name))
+    }
+    res
+}
+
+/// Creates a CSPRNG-seeded `otel.Tracer` configured with `Sampler.parent_based(SampleRule.ratio(...))`.
+pub fn new_prod_tracer_state(config: ExportConfig) -> std.sync.Shared<std.sync.Mutex<otel.Tracer>> needs { std.sys.Random } fails { std.os.Errno } {
+    let t = otel.Tracer.new(otel.TracerConfig {
+        sampler: otel.Sampler.parent_based(otel.SampleRule.ratio(config.sample_ratio)),
+    })?
+    std.sync.Shared.new_mutex<otel.Tracer>(move t)
+}
+
+/// Options for unified `vein.trace.Tracer.Batch`.
+pub struct BatchOptions {
+    pub probe_paths: Vec<str> = []
+    pub unsample_probes: bool = false
+}
+
+/// Production `Tracer` layer backed by `otel.SharedBatchProcessor`, optionally dropping
+/// healthy `SpanKind.Server` probe spans while retaining error spans.
+pub layer Tracer.Batch(
+    processor: otel.SharedBatchProcessor,
+    tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>,
+    options: BatchOptions,
+): Tracer needs { std.sys.Clock, std.sys.Random } {
+    fn start_span(name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>) -> otel.Span {
+        let now_ns = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(tracer_state) { mut t =>
+            t.start_span(name, kind, parent, now_ns)
+        }
+    }
+    fn finish_span(move span: otel.Span) {
+        let now_ns = std.sys.Clock.now()
+        match span.finish(now_ns) {
+            .Some(data) => {
+                if options.unsample_probes
+                    && data.kind == .Server
+                    && is_probe_span_name(data.name, options.probe_paths.view_of())
+                    && !(data.status is .Error(_)) {
+                    return
+                }
+                let _ = processor.on_end(move data)
+            },
+            .None => (),
+        }
+    }
+    fn next_request_id() -> str {
+        try { generate_request_id()? } catch {
+            std.os.Errno { .. } => "req_fallback",
+        }
+    }
+}

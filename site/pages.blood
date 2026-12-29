@@ -345,16 +345,16 @@ pub fn load_pages(content_root: str) -> Vec<DocPage> needs { std.sys.Fs } {
         let read_res: Option<str> = try std.sys.Fs.read_text(path)
         let markdown = read_res ?? fallback_markdown(s)
         pages.push(DocPage {
-            slug: s.slug,
-            group: s.group,
-            title: s.title,
-            summary: s.summary,
-            badge: s.badge,
-            guide_topic: s.guide_topic,
-            fig_num: s.fig_num,
-            fig_caption: s.fig_caption,
-            fig_img_base: s.fig_img_base,
-            sig_query: s.sig_query,
+            slug: s.slug.clone(),
+            group: s.group.clone(),
+            title: s.title.clone(),
+            summary: s.summary.clone(),
+            badge: s.badge.clone(),
+            guide_topic: s.guide_topic.clone(),
+            fig_num: s.fig_num.clone(),
+            fig_caption: s.fig_caption.clone(),
+            fig_img_base: s.fig_img_base.clone(),
+            sig_query: s.sig_query.clone(),
             is_doc: s.is_doc,
             markdown,
         })

@@ -46,7 +46,7 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
         let url: str = ""
         std.url.push_with_query(mut url, endpoint, "q", query, .Percent)
         let req = http.ClientRequest.get(url)
-        let res = provide { vein.trace.ClientPropagator(ctx.clone(), ["tenant"]) } {
+        let res = provide { vein.http.ClientPropagator(ctx.clone(), ["tenant"]) } {
             try http.Client.execute(req)
         }
         match res {
