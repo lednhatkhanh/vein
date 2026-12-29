@@ -514,14 +514,21 @@ priv fn parse_scopes(raw: str) -> Vec<str> {
     out
 }
 
+priv fn header_is_present_or_malformed(req: http.Request, header_name: str) -> bool {
+    if header_name.trim().is_empty() {
+        return false
+    }
+    !(single_header_checked(req, header_name) is .Absent)
+}
+
 priv fn has_any_proxy_identity_header(req: http.Request, config: ProxyAuthConfig) -> bool {
-    if req.header(config.subject_header).is_some() {
+    if header_is_present_or_malformed(req, config.subject_header) {
         return true
     }
-    if !config.scopes_header.trim().is_empty() && req.header(config.scopes_header).is_some() {
+    if header_is_present_or_malformed(req, config.scopes_header) {
         return true
     }
-    if !config.tenant_header.trim().is_empty() && req.header(config.tenant_header).is_some() {
+    if header_is_present_or_malformed(req, config.tenant_header) {
         return true
     }
     false
@@ -529,11 +536,11 @@ priv fn has_any_proxy_identity_header(req: http.Request, config: ProxyAuthConfig
 
 /// Wrapping `Authenticator` layer extracting trusted reverse-proxy identity headers.
 /// Tri-state matrix when `proxy_secret` is configured:
-/// - wrong secret -> `.Rejected(401, UntrustedProxy)`
-/// - missing secret + any `x-auth-*` identity header present -> `.Rejected(401, UntrustedProxy)`
+/// - wrong, duplicate, or non-UTF-8 secret -> `.Rejected(401, UntrustedProxy)`
+/// - missing secret + any `x-auth-*` identity header present (including duplicate/non-UTF-8) -> `.Rejected(401, UntrustedProxy)`
 /// - missing secret + no identity headers -> delegate inward (`.Abstain` if terminal)
-/// - valid secret (or secret unset) + absent/empty subject -> delegate inward
-/// - valid secret (or secret unset) + invalid subject/tenant -> `.Rejected(401, InvalidCredentials)`
+/// - valid secret (or secret unset) + duplicate/non-UTF-8 identity header or non-empty scopes/tenant without subject -> `.Rejected(401, InvalidCredentials)`
+/// - valid secret (or secret unset) + absent/empty identity headers -> delegate inward
 /// - valid secret (or secret unset) + valid subject -> `.Authenticated(Principal)`
 pub layer ProxyAuth(config: ProxyAuthConfig): Authenticator needs { Authenticator } {
     fn authenticate(req: http.Request, hint: AuthHint) -> AuthOutcome {
@@ -549,8 +556,8 @@ pub layer ProxyAuth(config: ProxyAuthConfig): Authenticator needs { Authenticato
                         scheme_name: config.scheme_name.clone(),
                     }
                 }
-                match req.header(config.proxy_secret_header) {
-                    .Some(cand) => {
+                match single_header_checked(req, config.proxy_secret_header) {
+                    .Single(cand) => {
                         if !secret.eq_str(cand) {
                             return .Rejected {
                                 error: vein.core.unauthenticated("untrusted proxy request"),
@@ -560,7 +567,14 @@ pub layer ProxyAuth(config: ProxyAuthConfig): Authenticator needs { Authenticato
                         }
                         true
                     },
-                    .None => {
+                    .Duplicate | .InvalidUtf8 => {
+                        return .Rejected {
+                            error: vein.core.unauthenticated("untrusted proxy request"),
+                            reason: .UntrustedProxy,
+                            scheme_name: config.scheme_name.clone(),
+                        }
+                    },
+                    .Absent => {
                         if has_any_proxy_identity_header(req, config) {
                             return .Rejected {
                                 error: vein.core.unauthenticated("untrusted proxy request"),
@@ -578,54 +592,104 @@ pub layer ProxyAuth(config: ProxyAuthConfig): Authenticator needs { Authenticato
             return Authenticator.authenticate(req, hint)
         }
 
-        let raw_subject = req.header(config.subject_header)
-        match raw_subject {
-            .Some(sub) => {
+        let scopes_chk: HeaderCheck = if config.scopes_header.trim().is_empty() {
+            .Absent
+        } else {
+            single_header_checked(req, config.scopes_header)
+        }
+        let tenant_chk: HeaderCheck = if config.tenant_header.trim().is_empty() {
+            .Absent
+        } else {
+            single_header_checked(req, config.tenant_header)
+        }
+
+        let sub_opt: Option<str> = match single_header_checked(req, config.subject_header) {
+            .Single(sub) => {
                 let trimmed = sub.trim()
-                if trimmed.is_empty() {
-                    return Authenticator.authenticate(req, hint)
+                if trimmed.is_empty() { .None } else { .Some(trimmed) }
+            },
+            .Absent => .None,
+            .Duplicate | .InvalidUtf8 => {
+                return .Rejected {
+                    error: vein.core.unauthenticated("invalid proxy identity header"),
+                    reason: .InvalidCredentials,
+                    scheme_name: config.scheme_name.clone(),
                 }
-                if !is_safe_header_value(trimmed) {
+            },
+        }
+
+        let has_extra_identity = match scopes_chk {
+            .Single(v) if !v.trim().is_empty() => true,
+            .Duplicate | .InvalidUtf8 => true,
+            _ => match tenant_chk {
+                .Single(v) if !v.trim().is_empty() => true,
+                .Duplicate | .InvalidUtf8 => true,
+                _ => false,
+            },
+        }
+
+        let trimmed = match sub_opt {
+            .Some(s) => s,
+            .None => {
+                if has_extra_identity {
                     return .Rejected {
                         error: vein.core.unauthenticated("invalid proxy identity header"),
                         reason: .InvalidCredentials,
                         scheme_name: config.scheme_name.clone(),
                     }
                 }
-                let scopes: Vec<str> = match req.header(config.scopes_header) {
-                    .Some(raw_scopes) => parse_scopes(raw_scopes),
-                    .None => [],
-                }
-                let tenant_id: Option<str> = if config.tenant_header.trim().is_empty() {
-                    .None
-                } else {
-                    match req.header(config.tenant_header) {
-                        .Some(raw_t) => {
-                            let tt = raw_t.trim()
-                            if tt.is_empty() {
-                                .None
-                            } else if !is_safe_header_value(tt) {
-                                return .Rejected {
-                                    error: vein.core.unauthenticated("invalid proxy tenant header"),
-                                    reason: .InvalidCredentials,
-                                    scheme_name: config.scheme_name.clone(),
-                                }
-                            } else {
-                                .Some(tt)
-                            }
-                        },
-                        .None => .None,
-                    }
-                }
-                .Authenticated(vein.core.Principal {
-                    subject: trimmed,
-                    scopes,
-                    scheme: config.scheme_name.clone(),
-                    tenant_id,
-                })
+                return Authenticator.authenticate(req, hint)
             },
-            .None => Authenticator.authenticate(req, hint),
         }
+
+        if !is_safe_header_value(trimmed) {
+            return .Rejected {
+                error: vein.core.unauthenticated("invalid proxy identity header"),
+                reason: .InvalidCredentials,
+                scheme_name: config.scheme_name.clone(),
+            }
+        }
+        let scopes: Vec<str> = match scopes_chk {
+            .Single(raw_scopes) => parse_scopes(raw_scopes),
+            .Absent => [],
+            .Duplicate | .InvalidUtf8 => {
+                return .Rejected {
+                    error: vein.core.unauthenticated("invalid proxy scopes header"),
+                    reason: .InvalidCredentials,
+                    scheme_name: config.scheme_name.clone(),
+                }
+            },
+        }
+        let tenant_id: Option<str> = match tenant_chk {
+            .Single(raw_t) => {
+                let tt = raw_t.trim()
+                if tt.is_empty() {
+                    .None
+                } else if !is_safe_header_value(tt) {
+                    return .Rejected {
+                        error: vein.core.unauthenticated("invalid proxy tenant header"),
+                        reason: .InvalidCredentials,
+                        scheme_name: config.scheme_name.clone(),
+                    }
+                } else {
+                    .Some(tt)
+                }
+            },
+            .Absent => .None,
+            .Duplicate | .InvalidUtf8 => {
+                return .Rejected {
+                    error: vein.core.unauthenticated("invalid proxy tenant header"),
+                    reason: .InvalidCredentials,
+                    scheme_name: config.scheme_name.clone(),
+                }
+            },
+        }
+        .Authenticated(vein.core.Principal {
+            subject: trimmed,
+            scopes,
+            scheme: config.scheme_name.clone(),
+            tenant_id,
+        })
     }
 }
 

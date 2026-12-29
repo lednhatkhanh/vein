@@ -143,8 +143,10 @@ pub fn format_accept_query(accepted: [str]) -> str {
 /// Enforces RFC 10008 no-sniff `Content-Type` (`400`), unsupported media type (`415` + `Accept-Query`),
 /// and `Accept` negotiation (`406`). Returns `(content_type, negotiated_accept)`.
 pub fn validate_query_request(req: http.Request, route: RouteSpec) -> (str, str) fails { vein.core.Error } {
-    let ct = validate_content_type(req.header("content-type"), route.accepted_media_types.view_of())?
-    let acc = negotiate_accept(req.header("accept"), route.produced_media_types.view_of())?
+    let ct_hdr = checked_content_type(req)?
+    let ct = validate_content_type(ct_hdr, route.accepted_media_types.view_of())?
+    let acc_hdr = checked_accept(req)?
+    let acc = negotiate_accept(acc_hdr, route.produced_media_types.view_of())?
     (ct, acc)
 }
 

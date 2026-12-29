@@ -56,7 +56,7 @@ test "Problem Details respects Redact vs IncludeDetails policy and serializes Fi
     assert d_cur.field("detail")?.as_str()?.contains("tr_secret_42")
 
     let bad = vein.core.invalid_input("bad_fields", "invalid", [
-        vein.core.FieldViolation { path: "$.q", code: "max_length", message: "too long" },
+        vein.core.FieldViolation { path: "q", code: "max_length", message: "too long" },
     ])
     let b_txt = response_body_text(error_to_response(bad, .Redact, ctx))
     let b_cur = std.json.Cursor.new(std.bytes.of_str(b_txt).view_of())
@@ -65,7 +65,7 @@ test "Problem Details respects Redact vs IncludeDetails policy and serializes Fi
     let errs_arr = b_cur.field("errors")?
     match errs_arr.next_elem()? {
         .Some(first) => {
-            assert first.field("path")?.as_str()? == "$.q"
+            assert first.field("path")?.as_str()? == "q"
             assert first.field("code")?.as_str()? == "max_length"
         },
         .None => assert false,
@@ -1192,8 +1192,8 @@ priv layer AuthProbeDispatcher: Dispatcher needs { ServerLifecycle } {
                 let dry = qp.dry ?? false
                 let input = decode_json<ExtractInput>(req)?
                 let v = vein.core.Violations.new()
-                v.require_non_empty("$.title", input.title)
-                v.require_max_len("$.title", input.title, 32u64)
+                v.require_non_empty("title", input.title)
+                v.require_max_len("title", input.title, 32u64)
                 v.finish()?
                 http.Response.ok("$id_num:$limit:$dry:${input.title}")
             },
@@ -2699,4 +2699,430 @@ test "4xx root spans record vein.error.code with SpanStatus.Unset and OTLP failu
         }
     }
     assert saw_otlp_log
+}
+
+priv fn make_raw_wire_req(raw: [u8]) -> http.Request fails { http.Rejected } {
+    let head_end = find_head_end(raw)
+    let head = http.parse_head(raw, head_end)?
+    let body_len = if raw.len() > head_end { raw.len() - head_end } else { 0u64 }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw)
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: head_end.to_u32(), len: body_len.to_u32() } }, move rx)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct StrictDecodeInput {
+    pub title: str
+    pub count: u64 = 0u64
+}
+
+@derive(http.Query)
+priv struct StrictQueryInput {
+    pub page: u64
+    pub tag: str
+}
+
+test "multi-line tracestate/baggage, fail-closed traceparent & CORS origin, and WS header checks" {
+    let tp_hex = "4bf92f3577b34da6a3ce929d0e0e4736"
+    let tp_val = "00-$tp_hex-00f067aa0ba902b7-01"
+    let p_cfg = vein.trace.PropagationConfig { baggage_allowlist: ["tenant", "env"] }
+
+    // 1. Multi-line tracestate and multi-line baggage combine cleanly.
+    let raw_multi = std.bytes.of_str(
+        "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\ntraceparent: $tp_val\r\ntracestate: a=1\r\ntracestate: b=2\r\nbaggage: tenant=acme\r\nbaggage: env=prod, ignored=no\r\n\r\n"
+    )
+    let req_multi = make_raw_wire_req(raw_multi.view_of())?
+    let ctx_multi = vein.core.Context.new("req_m", .Http)
+    match apply_req_trace_headers(mut ctx_multi, req_multi, p_cfg) {
+        .Some(tc) => {
+            assert tc.span.trace_id.to_hex() == tp_hex
+            assert tc.trace_state.to_header() == "a=1,b=2"
+        },
+        .None => assert false,
+    }
+    assert ctx_multi.baggage_get("tenant") == .Some("acme")
+    assert ctx_multi.baggage_get("env") == .Some("prod")
+    assert ctx_multi.baggage_get("ignored").is_none()
+
+    // 2. Invalid UTF-8 tracestate is ignored as "" without discarding valid traceparent.
+    let raw_bad_ts: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_bad_ts.push_str("GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\ntraceparent: $tp_val\r\ntracestate: a=")
+    raw_bad_ts.push_byte(0xffu8)
+    raw_bad_ts.push_str("\r\n\r\n")
+    let req_bad_ts = make_raw_wire_req(raw_bad_ts.view_of())?
+    let ctx_bad_ts = vein.core.Context.new("req_bts", .Http)
+    match apply_req_trace_headers(mut ctx_bad_ts, req_bad_ts, p_cfg) {
+        .Some(tc) => {
+            assert tc.span.trace_id.to_hex() == tp_hex
+            assert tc.trace_state.is_empty()
+        },
+        .None => assert false,
+    }
+
+    // 3. Duplicate and non-UTF-8 traceparent silently fail closed (ignore traceparent, tracestate, baggage).
+    let raw_dup_tp = std.bytes.of_str(
+        "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\ntraceparent: $tp_val\r\ntraceparent: $tp_val\r\ntracestate: a=1\r\nbaggage: tenant=acme\r\n\r\n"
+    )
+    let req_dup_tp = make_raw_wire_req(raw_dup_tp.view_of())?
+    let ctx_dup_tp = vein.core.Context.new("req_dtp", .Http)
+    assert apply_req_trace_headers(mut ctx_dup_tp, req_dup_tp, p_cfg).is_none()
+    assert ctx_dup_tp.baggage.len() == 0u64
+
+    let raw_bad_tp: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_bad_tp.push_str("GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\ntraceparent: ")
+    raw_bad_tp.push_byte(0xfeu8)
+    raw_bad_tp.push_str("\r\nbaggage: tenant=acme\r\n\r\n")
+    let req_bad_tp = make_raw_wire_req(raw_bad_tp.view_of())?
+    let ctx_bad_tp = vein.core.Context.new("req_btp", .Http)
+    assert apply_req_trace_headers(mut ctx_bad_tp, req_bad_tp, p_cfg).is_none()
+    assert ctx_bad_tp.baggage.len() == 0u64
+
+    // 4. CORS Origin fails closed on duplicate or non-UTF-8 Origin headers.
+    let cors_opts = ServerOptions { cors_origins: ["https://app.example"] }
+    let raw_dup_orig = std.bytes.of_str(
+        "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.example\r\nOrigin: https://evil.example\r\n\r\n"
+    )
+    let req_dup_orig = make_raw_wire_req(raw_dup_orig.view_of())?
+    let res_dup_orig = apply_cors_to_head(req_dup_orig, http.ResponseHead.new(200u16), cors_opts)
+    assert res_dup_orig.header("access-control-allow-origin").is_none()
+
+    let raw_bad_orig: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_bad_orig.push_str("GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://app.")
+    raw_bad_orig.push_byte(0xffu8)
+    raw_bad_orig.push_str("\r\n\r\n")
+    let req_bad_orig = make_raw_wire_req(raw_bad_orig.view_of())?
+    let res_bad_orig = apply_cors_to_head(req_bad_orig, http.ResponseHead.new(200u16), cors_opts)
+    assert res_bad_orig.header("access-control-allow-origin").is_none()
+
+    // 5. WS upgrade: multi-line connection/upgrade/subprotocol accepted; duplicate/non-UTF-8 origin/version/key rejected.
+    let ws_opts = WsOptions { allowed_origins: ["https://app.example"], subprotocols: ["v1"] }
+    let ws_cid = http.ConnId { slot: 1u32, gen: 1u32 }
+    let raw_ws_ok = std.bytes.of_str(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://app.example\r\nSec-WebSocket-Protocol: other\r\nSec-WebSocket-Protocol: v1\r\n\r\n"
+    )
+    let req_ws_ok = make_raw_wire_req(raw_ws_ok.view_of())?
+    match validate_ws_upgrade(req_ws_ok, ws_cid, ws_opts) {
+        .Accepted { info, .. } => assert info.selected_subprotocol == .Some("v1"),
+        _ => assert false,
+    }
+
+    let raw_ws_dup_orig = std.bytes.of_str(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://app.example\r\nOrigin: https://app.example\r\n\r\n"
+    )
+    match validate_ws_upgrade(make_raw_wire_req(raw_ws_dup_orig.view_of())?, ws_cid, ws_opts) {
+        .Rejected(e) => {
+            assert error_status(e) == 403u16
+            assert e.code() == "forbidden"
+            assert e.message() == "ws_origin_forbidden"
+        },
+        _ => assert false,
+    }
+
+    let raw_ws_dup_ver = std.bytes.of_str(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://app.example\r\n\r\n"
+    )
+    match validate_ws_upgrade(make_raw_wire_req(raw_ws_dup_ver.view_of())?, ws_cid, ws_opts) {
+        .UpgradeRequired => (),
+        _ => assert false,
+    }
+
+    let raw_ws_dup_key = std.bytes.of_str(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://app.example\r\n\r\n"
+    )
+    match validate_ws_upgrade(make_raw_wire_req(raw_ws_dup_key.view_of())?, ws_cid, ws_opts) {
+        .Rejected(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "invalid_ws_key"
+        },
+        _ => assert false,
+    }
+
+    // Non-UTF-8 Origin, Sec-WebSocket-Version, Sec-WebSocket-Key, and Sec-WebSocket-Protocol fail closed.
+    let raw_ws_bad_orig: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_ws_bad_orig.push_str("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://app.")
+    raw_ws_bad_orig.push_byte(0xffu8)
+    raw_ws_bad_orig.push_str("\r\n\r\n")
+    match validate_ws_upgrade(make_raw_wire_req(raw_ws_bad_orig.view_of())?, ws_cid, ws_opts) {
+        .Rejected(e) => {
+            assert error_status(e) == 403u16
+            assert e.message() == "ws_origin_forbidden"
+        },
+        _ => assert false,
+    }
+
+    let raw_ws_bad_ver: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_ws_bad_ver.push_str("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 1")
+    raw_ws_bad_ver.push_byte(0xffu8)
+    raw_ws_bad_ver.push_str("\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://app.example\r\n\r\n")
+    match validate_ws_upgrade(make_raw_wire_req(raw_ws_bad_ver.view_of())?, ws_cid, ws_opts) {
+        .UpgradeRequired => (),
+        _ => assert false,
+    }
+
+    let raw_ws_bad_key: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_ws_bad_key.push_str("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: key")
+    raw_ws_bad_key.push_byte(0xffu8)
+    raw_ws_bad_key.push_str("\r\nOrigin: https://app.example\r\n\r\n")
+    match validate_ws_upgrade(make_raw_wire_req(raw_ws_bad_key.view_of())?, ws_cid, ws_opts) {
+        .Rejected(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "invalid_ws_key"
+        },
+        _ => assert false,
+    }
+
+    let raw_ws_bad_proto: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_ws_bad_proto.push_str("GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://app.example\r\nSec-WebSocket-Protocol: v")
+    raw_ws_bad_proto.push_byte(0xffu8)
+    raw_ws_bad_proto.push_str("\r\n\r\n")
+    match validate_ws_upgrade(make_raw_wire_req(raw_ws_bad_proto.view_of())?, ws_cid, ws_opts) {
+        .Rejected(e) => assert error_status(e) == 400u16,
+        _ => assert false,
+    }
+}
+
+test "multi-Accept, non-UTF-8 Accept, and duplicate/non-UTF-8 Content-Type ahead of empty-form and SSE QUERY" {
+    // 1. Multi-Accept combination succeeds when second line matches, returns 406 without echo when none match, 400 on non-UTF-8.
+    let raw_acc_ok = std.bytes.of_str(
+        "GET /items HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/xml\r\nAccept: application/json\r\n\r\n"
+    )
+    let acc_ok = checked_accept(make_raw_wire_req(raw_acc_ok.view_of())?)?
+    assert negotiate_accept(acc_ok, ["application/json"])? == "application/json"
+
+    // Multiple empty Accept lines behave as absent (default to produced[0] per RFC 9110 §5.6.1.2).
+    let raw_acc_empty = std.bytes.of_str(
+        "GET /items HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept:\r\nAccept:   \r\n\r\n"
+    )
+    assert checked_accept(make_raw_wire_req(raw_acc_empty.view_of())?)?.is_none()
+
+    let raw_acc_406 = std.bytes.of_str(
+        "GET /items HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/x-secret-probe\r\nAccept: text/xml\r\n\r\n"
+    )
+    let acc_406 = checked_accept(make_raw_wire_req(raw_acc_406.view_of())?)?
+    match try negotiate_accept(acc_406, ["application/json"]) {
+        .Err(e) => {
+            assert error_status(e) == 406u16
+            assert e.code() == "not_acceptable"
+            assert !e.message().contains("x-secret-probe")
+        },
+        .Ok(_) => assert false,
+    }
+
+    let raw_acc_bad: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_acc_bad.push_str("GET /items HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/")
+    raw_acc_bad.push_byte(0xffu8)
+    raw_acc_bad.push_str("\r\n\r\n")
+    match try checked_accept(make_raw_wire_req(raw_acc_bad.view_of())?) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "invalid_accept"
+        },
+        .Ok(_) => assert false,
+    }
+
+    // 2. Duplicate/non-UTF-8 Content-Type rejected ahead of empty-form short-circuit in check_request_head.
+    let compiled = CompiledRoutes.compile(
+        [
+            RouteSpec { id: 1u32, method: .Post, path: "/form", lane: .Worker, accepted_media_types: ["application/x-www-form-urlencoded"] },
+            RouteSpec { id: 2u32, method: .Query, path: "/feed", lane: .Inline, accepted_media_types: ["application/json"], produced_media_types: ["text/event-stream"], sse: .Some(SseOptions {}) },
+        ],
+        [],
+        "Content-Type",
+        false,
+        1_048_576u64,
+    )?
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 91u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(92u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let lc = LifecycleHandle.new()
+    defer lc.release()
+
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        ServerLifecycle.Live(lc),
+        http.SseHub.None,
+        AdapterTestDispatcher,
+    } {
+        // Content-Length: 0 empty form with duplicate Content-Type MUST reject with 400 duplicate_content_type.
+        let raw_dup_form = std.bytes.of_str(
+            "POST /form HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Type: application/json\r\n\r\n"
+        )
+        let req_dup_form = make_raw_wire_req(raw_dup_form.view_of())?
+        let head_meta = http.RequestMeta { route_id: 1u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 1u64 }
+        match check_request_head(head_meta, req_dup_form, ServerOptions {}, compiled) {
+            .Reply(res) => {
+                assert res.status == 400u16
+                assert response_body_text(res).contains("duplicate_content_type")
+            },
+            _ => assert false,
+        }
+
+        // Non-UTF-8 Content-Type on empty form MUST reject with 400 invalid_content_type.
+        let raw_bad_form: std.bytes.Bytes = std.bytes.Bytes.new()
+        raw_bad_form.push_str("POST /form HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nContent-Type: application/")
+        raw_bad_form.push_byte(0xffu8)
+        raw_bad_form.push_str("\r\n\r\n")
+        let req_bad_form = make_raw_wire_req(raw_bad_form.view_of())?
+        match check_request_head(head_meta, req_bad_form, ServerOptions {}, compiled) {
+            .Reply(res) => {
+                assert res.status == 400u16
+                assert response_body_text(res).contains("invalid_content_type")
+            },
+            _ => assert false,
+        }
+
+        // SSE QUERY with duplicate Content-Type rejects 400 duplicate_content_type.
+        let raw_sse_dup_ct = std.bytes.of_str(
+            "QUERY /feed HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+        )
+        let req_sse_dup = make_raw_wire_req(raw_sse_dup_ct.view_of())?
+        let sse_meta = http.RequestMeta { route_id: 2u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 2u64 }
+        let no_rt: Option<RealtimeHandle> = .None
+        defer RealtimeHandle.release_opt(move no_rt)
+        match execute_request_compiled(sse_meta, mut req_sse_dup, ServerOptions {}, compiled, false, no_rt) {
+            .Reply(res) => {
+                assert res.status == 400u16
+                assert response_body_text(res).contains("duplicate_content_type")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "decode_json_bytes, decode_query, and decode_form enforce unified 400/422 contract" {
+    // Root scalars succeed cleanly.
+    assert decode_json_bytes<i64>(std.bytes.of_str("42").view_of())? == 42i64
+    assert decode_json_bytes<bool>(std.bytes.of_str("true").view_of())?
+    assert decode_json_bytes<str>(std.bytes.of_str("\"ok\"").view_of())? == "ok"
+    assert decode_json_bytes<Option<i64>>(std.bytes.of_str("null").view_of())?.is_none()
+
+    // Whitespace-only -> 400 empty_body.
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("  \t\r\n ").view_of()) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "empty_body"
+        },
+        .Ok(_) => assert false,
+    }
+
+    // Syntax error / wrong root type -> 400 invalid_json.
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("{\"title\":").view_of()) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "invalid_json"
+        },
+        .Ok(_) => assert false,
+    }
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("42").view_of()) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "invalid_json"
+        },
+        .Ok(_) => assert false,
+    }
+
+    // Trailing bytes -> 400 trailing_json_bytes.
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("{\"title\":\"hi\"} extra").view_of()) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "trailing_json_bytes"
+        },
+        .Ok(_) => assert false,
+    }
+
+    // Duplicate known key -> 400 duplicate_json_key WITHOUT echoing the key name.
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("{\"title\":\"a\",\"title\":\"b\"}").view_of()) {
+        .Err(e) => {
+            assert error_status(e) == 400u16
+            assert e.code() == "duplicate_json_key"
+            assert !e.message().contains("title")
+        },
+        .Ok(_) => assert false,
+    }
+
+    // Missing required field -> 422 invalid_json_field + FieldViolation("title", "required").
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("{}").view_of()) {
+        .Err(.Unprocessable { code, fields, .. }) => {
+            assert code == "invalid_json_field"
+            assert fields.len() == 1u64
+            assert fields[0].path == "title"
+            assert fields[0].code == "required"
+        },
+        _ => assert false,
+    }
+
+    // Unknown field (deny_unknown_fields) -> 422 invalid_json_field + FieldViolation("extra", "unknown_field").
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("{\"title\":\"a\",\"extra\":1}").view_of()) {
+        .Err(.Unprocessable { code, fields, .. }) => {
+            assert code == "invalid_json_field"
+            assert fields.len() == 1u64
+            assert fields[0].path == "extra"
+            assert fields[0].code == "unknown_field"
+        },
+        _ => assert false,
+    }
+
+    // Wrong field type / negative u64 -> 422 invalid_json_field + FieldViolation("count", "invalid_value").
+    match try decode_json_bytes<StrictDecodeInput>(std.bytes.of_str("{\"title\":\"a\",\"count\":-5}").view_of()) {
+        .Err(.Unprocessable { code, fields, .. }) => {
+            assert code == "invalid_json_field"
+            assert fields.len() == 1u64
+            assert fields[0].path == "count"
+            assert fields[0].code == "invalid_value"
+        },
+        _ => assert false,
+    }
+
+    // Unified decode_query: missing -> 422 missing_query_param, duplicate -> 422 duplicate_query_param, invalid -> 422 invalid_query_param (no raw echo).
+    match try decode_query<StrictQueryInput>(make_raw_req(http.TestReq.get("/x?tag=a"))?) {
+        .Err(.Unprocessable { code, fields, .. }) => {
+            assert code == "missing_query_param"
+            assert fields.len() == 1u64 && fields[0].path == "page" && fields[0].code == "required"
+        },
+        _ => assert false,
+    }
+    match try decode_query<StrictQueryInput>(make_raw_req(http.TestReq.get("/x?page=1&page=2&tag=a"))?) {
+        .Err(.Unprocessable { code, fields, .. }) => {
+            assert code == "duplicate_query_param"
+            assert fields.len() == 1u64 && fields[0].path == "page" && fields[0].code == "duplicate_field"
+        },
+        _ => assert false,
+    }
+    match try decode_query<StrictQueryInput>(make_raw_req(http.TestReq.get("/x?page=SECRET_RAW_VAL&tag=a"))?) {
+        .Err(.Unprocessable { code, message, fields }) => {
+            assert code == "invalid_query_param"
+            assert !message.contains("SECRET_RAW_VAL")
+            assert fields.len() == 1u64 && fields[0].path == "page" && fields[0].code == "invalid_value"
+            assert !fields[0].message.contains("SECRET_RAW_VAL")
+        },
+        _ => assert false,
+    }
+
+    // Unified decode_form: invalid field -> 422 invalid_form_field without echoing raw value.
+    let bad_form = make_raw_req(
+        http.TestReq.post("/f")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body_text("page=SECRET_FORM_VAL&tag=a")
+    )?
+    match try decode_form<StrictQueryInput>(bad_form) {
+        .Err(.Unprocessable { code, message, fields }) => {
+            assert code == "invalid_form_field"
+            assert !message.contains("SECRET_FORM_VAL")
+            assert fields.len() == 1u64 && fields[0].path == "page" && fields[0].code == "invalid_value"
+            assert !fields[0].message.contains("SECRET_FORM_VAL")
+        },
+        _ => assert false,
+    }
 }

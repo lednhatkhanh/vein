@@ -108,7 +108,7 @@ test "notes-api end-to-end: QUERY RFC 10008, QueryCache, 304 ETag, POST fallback
             vein.test.expect_problem(bad_missing_ct, 400u16, "missing_content_type")?
             vein.test.expect_problem(bad_415, 415u16, "unsupported_media_type")?
             vein.test.expect_accept_query(bad_415, "application/json")?
-            vein.test.expect_problem(bad_422, 422u16, "invalid_search_query")?
+            vein.test.expect_problem(bad_422, 422u16, "invalid_json_field")?
             vein.test.expect_problem(bad_406, 406u16, "not_acceptable")?
 
             match preflight.header("access-control-allow-methods") {

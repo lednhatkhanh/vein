@@ -1,16 +1,85 @@
 namespace vein.http
 
-/// Strict JSON body extractor: validates `Content-Type: application/json` (`400`/`415`),
-/// rejects empty bodies (`400`), and decodes `T` via `@derive(std.Json)` (`422` on malformed JSON).
-pub fn decode_json<T: std.Json>(req: http.Request) -> T fails { vein.core.Error } {
-    let _ = validate_content_type(req.header("content-type"), ["application/json"])?
-    let body = req.body_bytes()
-    if body.len() == 0u64 {
+/// Sanitizes an untrusted field key for RFC 9457 `FieldViolation.path`:
+/// rejects raw keys `> 256` bytes in O(1), strips ANSI/ECMA-48/bidi/control bytes via
+/// `vein.core.sanitize_str`, trims whitespace, caps output at `<= 64` valid UTF-8 bytes,
+/// and returns `.None` if empty.
+priv fn sanitize_field_path(raw: str) -> Option<str> {
+    if raw.len() > 256u64 {
+        return .None
+    }
+    let clean = vein.core.sanitize_str(raw).trim()
+    if clean.is_empty() {
+        return .None
+    }
+    let capped = if clean.len() <= 64u64 {
+        clean
+    } else {
+        let bound = clean.floor_char_boundary(64u64)
+        clean[0..bound].trim()
+    }
+    if capped.is_empty() { .None } else { .Some(capped) }
+}
+
+priv fn map_json_bad(b: std.json.Bad) -> vein.core.Error {
+    match b.field {
+        .None => {
+            if b.expected == "the end of the input" {
+                vein.core.invalid_input("trailing_json_bytes", "unexpected trailing bytes after JSON value")
+            } else {
+                vein.core.invalid_input("invalid_json", "malformed JSON request body")
+            }
+        },
+        .Some(raw_field) => {
+            if b.expected == "a unique field" {
+                return vein.core.invalid_input("duplicate_json_key", "duplicate JSON object key is not allowed")
+            }
+            let is_syntax_tok = match b.found {
+                .Close | .CloseList | .Comma | .Colon | .End | .Other => true,
+                _ => false,
+            }
+            if is_syntax_tok {
+                return vein.core.invalid_input("invalid_json", "malformed JSON request body")
+            }
+            let path = match sanitize_field_path(raw_field) {
+                .Some(p) => p,
+                .None => return vein.core.invalid_input("invalid_json", "malformed JSON request body"),
+            }
+            let (vcode, vmsg) = if b.found is .Missing {
+                ("required", "missing required field")
+            } else if b.expected == "a known field" {
+                ("unknown_field", "unknown field is not allowed")
+            } else {
+                ("invalid_value", "invalid field value")
+            }
+            vein.core.unprocessable(
+                "invalid_json_field",
+                "request body failed field decoding",
+                [vein.core.FieldViolation { path, code: vcode, message: vmsg }],
+            )
+        },
+    }
+}
+
+/// Bytes-level JSON decoder performing whitespace-empty detection (`400 empty_body`) and
+/// single-pass `std.json.decode_bytes<T>` (`400` wire/syntax/root/duplicate errors,
+/// `422` with 1 sanitized `FieldViolation` on named field decode errors).
+/// Performs no `Content-Type` check — pair with `validate_content_type` or `QueryCache` when needed.
+pub fn decode_json_bytes<T: std.Json>(body: [u8]) -> T fails { vein.core.Error } {
+    if std.json.skip_ws(body, 0u64) >= body.len() {
         fail vein.core.invalid_input("empty_body", "JSON request body must not be empty")
     }
     try { std.json.decode_bytes<T>(body)? } catch {
-        std.json.Bad { .. } => fail vein.core.unprocessable("invalid_json", "malformed JSON request body"),
+        b => fail map_json_bad(b),
     }
+}
+
+/// Strict JSON body extractor: validates single UTF-8 `Content-Type: application/json` (`400`/`415`)
+/// and decodes `T` via `decode_json_bytes<T>` (`400`/`422` unified decoding contract).
+pub fn decode_json<T: std.Json>(req: http.Request) -> T fails { vein.core.Error } {
+    let ct = checked_content_type(req)?
+    let _ = validate_content_type(ct, ["application/json"])?
+    decode_json_bytes<T>(req.body_bytes())?
 }
 
 /// Extracts and parses a typed route parameter by index using Blood's `http.ParamValue` (`400` on missing/invalid).
@@ -26,35 +95,69 @@ pub fn path_param<T: http.ParamValue>(req: http.Request, idx: u64, name: str = "
     }
 }
 
-/// Decodes query-string parameters into `Q` using Blood's `http.Query` (`400` parse error, `422` missing required).
+priv fn map_query_error(err: http.QueryError, is_form: bool) -> vein.core.Error {
+    let (malformed_code, malformed_msg) = if is_form {
+        ("invalid_form_body", "malformed form request body")
+    } else {
+        ("invalid_query_string", "malformed query string")
+    }
+    let (path_opt, err_code, err_msg, viol_code) = match err {
+        .MissingField { name } => (
+            sanitize_field_path(name),
+            if is_form { "missing_form_field" } else { "missing_query_param" },
+            "missing required field",
+            "required",
+        ),
+        .DuplicateField { name } => (
+            sanitize_field_path(name),
+            if is_form { "duplicate_form_field" } else { "duplicate_query_param" },
+            "duplicate field is not allowed",
+            "duplicate_field",
+        ),
+        .InvalidField { name, .. } => (
+            sanitize_field_path(name),
+            if is_form { "invalid_form_field" } else { "invalid_query_param" },
+            "invalid field value",
+            "invalid_value",
+        ),
+        .MalformedQuery { .. } => return vein.core.invalid_input(malformed_code, malformed_msg),
+    }
+    match path_opt {
+        .Some(path) => vein.core.unprocessable(
+            err_code,
+            err_msg.clone(),
+            [vein.core.FieldViolation { path, code: viol_code, message: err_msg }],
+        ),
+        .None => vein.core.invalid_input(malformed_code, malformed_msg),
+    }
+}
+
+/// Decodes query-string parameters into `Q` using Blood's `http.Query`:
+/// `400` on invalid UTF-8 / malformed syntax; `422` with 1 sanitized `FieldViolation` on
+/// missing, duplicate, or invalid typed field values (never echoes raw values or `detail`).
 pub fn decode_query<Q: http.Query>(req: http.Request) -> Q fails { vein.core.Error } {
     let qs = match try std.text.from_utf8_slice(req.query()) {
         .Ok(s) => s,
-        .Err(_) => fail vein.core.invalid_input("invalid_query_utf8", "query string must be valid UTF-8"),
+        .Err(_) => fail vein.core.invalid_input("invalid_query_utf8", "request query string is not valid UTF-8"),
     }
     try { http.Query.from_query<Q>(qs)? } catch {
-        http.QueryError.MissingField { name } => fail vein.core.unprocessable("missing_query_param", "missing required query parameter '$name'"),
-        http.QueryError.DuplicateField { name } => fail vein.core.invalid_input("duplicate_query_param", "duplicate query parameter '$name'"),
-        http.QueryError.InvalidField { name, .. } => fail vein.core.invalid_input("invalid_query_param", "invalid query parameter '$name'"),
-        http.QueryError.MalformedQuery { .. } => fail vein.core.invalid_input("invalid_query_param", "malformed query string"),
+        e => fail map_query_error(e, false),
     }
 }
 
 /// Decodes `application/x-www-form-urlencoded` body into `Q` using Blood's `http.Form.parse` + `http.Query`.
-/// Returns `415` on wrong `Content-Type`, `400` on invalid UTF-8 / typed parse error, and `422` on missing required.
-/// Duplicate-key semantics and pair counts follow Blood's `http.Form.parse` / `http.Query` directly.
+/// Returns `400` on duplicate/invalid `Content-Type`, invalid UTF-8, or malformed syntax; `415` on wrong
+/// `Content-Type`; `422` with 1 sanitized `FieldViolation` on missing, duplicate, or invalid typed fields.
 pub fn decode_form<Q: http.Query>(req: http.Request) -> Q fails { vein.core.Error } {
-    let _ = validate_content_type(req.header("content-type"), ["application/x-www-form-urlencoded"])?
+    let ct = checked_content_type(req)?
+    let _ = validate_content_type(ct, ["application/x-www-form-urlencoded"])?
     let body_str = match try std.text.from_utf8_slice(req.body_bytes()) {
         .Ok(s) => s,
-        .Err(_) => fail vein.core.invalid_input("invalid_form_utf8", "form body must be valid UTF-8"),
+        .Err(_) => fail vein.core.invalid_input("invalid_form_utf8", "request form body is not valid UTF-8"),
     }
     let pairs = http.Form.parse(body_str)
     try { http.Query.from_query_pairs<Q>(pairs.view_of())? } catch {
-        http.QueryError.MissingField { name } => fail vein.core.unprocessable("missing_form_field", "missing required form field '$name'"),
-        http.QueryError.DuplicateField { name } => fail vein.core.invalid_input("duplicate_form_field", "duplicate form field '$name'"),
-        http.QueryError.InvalidField { name, .. } => fail vein.core.invalid_input("invalid_form_field", "invalid form field '$name'"),
-        http.QueryError.MalformedQuery { .. } => fail vein.core.invalid_input("invalid_form_body", "malformed form body"),
+        e => fail map_query_error(e, true),
     }
 }
 

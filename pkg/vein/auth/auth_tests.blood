@@ -758,3 +758,72 @@ test "PasswordHasher parallelism > 1, clamping, ctx.trace None, and multi-worker
         assert std.sync.Shared.with_mutex(h_clamp.active) { mut c => c } == 0u64
     }
 }
+
+priv fn auth_make_raw_bytes(raw: [u8]) -> http.Request fails { http.Rejected } {
+    let head = http.parse_head(raw, raw.len())?
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_bytes(raw)
+    http.Request.from_wire(http.WireRequest { head, body: std.bytes.Span { off: raw.len().to_u32(), len: 0u32 } }, move rx)
+}
+
+test "JwtAuth handles case-insensitive Bearer, rejects whitespace/empty/duplicate/non-UTF-8 Authorization" {
+    let s = make_test_secret("11111111111111111111111111111111")?
+    let hint = vein.http.AuthHint { allowed_schemes: ["bearer"], is_inline: false }
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.Log.Null } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
+        let cfg = JwtConfig.init(JwtConfig {
+            issuer: "vein-api",
+            accepted_audiences: ["vein-api"],
+            default_audience: "vein-api",
+            signing_key: .Some(.Hs256 { kid: "k1", secret: s.clone() }),
+            verify_keys: [.Hs256 { kid: "k1", secret: s }],
+        }, .Test)?
+        let tok = sign_jwt(cfg, JwtClaims { sub: "alice", scopes: ["read"], exp: 1_700_000_900i64 })?
+
+        provide { vein.http.Authenticator.None, JwtAuth(cfg) } {
+            // Case-insensitive "bEaReR " prefix with surrounding spaces succeeds.
+            let r_ci = auth_make_req(http.TestReq.get("/me").header("Authorization", "bEaReR  $tok  "))?
+            match vein.http.Authenticator.authenticate(r_ci, hint) {
+                .Authenticated(p) => assert p.subject == "alice",
+                _ => assert false,
+            }
+
+            // Empty token after "Bearer " fails closed with invalid_token challenge.
+            let r_empty = auth_make_req(http.TestReq.get("/me").header("Authorization", "Bearer   "))?
+            match vein.http.Authenticator.authenticate(r_empty, hint) {
+                .Rejected { error, reason, .. } => {
+                    assert reason == .InvalidCredentials
+                    assert vein.http.error_status(error) == 401u16
+                },
+                _ => assert false,
+            }
+
+            // Internal whitespace inside token fails closed.
+            let r_ws = auth_make_req(http.TestReq.get("/me").header("Authorization", "Bearer $tok extra"))?
+            match vein.http.Authenticator.authenticate(r_ws, hint) {
+                .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+                _ => assert false,
+            }
+
+            // Duplicate Authorization headers fail closed even when one is valid.
+            let raw_dup = std.bytes.of_str("GET /me HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer $tok\r\nAuthorization: Bearer $tok\r\n\r\n")
+            let r_dup = auth_make_raw_bytes(raw_dup.view_of())?
+            match vein.http.Authenticator.authenticate(r_dup, hint) {
+                .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+                _ => assert false,
+            }
+
+            // Non-UTF-8 Authorization header fails closed.
+            let raw_bad: std.bytes.Bytes = std.bytes.Bytes.new()
+            raw_bad.push_str("GET /me HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ")
+            raw_bad.push_byte(0xffu8)
+            raw_bad.push_str("\r\n\r\n")
+            let r_bad = auth_make_raw_bytes(raw_bad.view_of())?
+            match vein.http.Authenticator.authenticate(r_bad, hint) {
+                .Rejected { reason, .. } => assert reason == .InvalidCredentials,
+                _ => assert false,
+            }
+        }
+    }
+}

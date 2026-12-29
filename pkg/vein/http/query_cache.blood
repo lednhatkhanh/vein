@@ -48,7 +48,7 @@ pub fn compute_weak_etag(status: u16, content_type: str, body: [u8]) -> str {
 pub fn canonicalize_json(raw: [u8]) -> Vec<u8> fails { vein.core.Error } {
     let start = std.json.skip_ws(raw, 0u64)
     if start >= raw.len() {
-        fail vein.core.invalid_input("invalid_json", "request body is empty")
+        fail vein.core.invalid_input("empty_body", "JSON request body must not be empty")
     }
     try {
         std.json.check_depth_at(raw, start, 0u64)?
@@ -150,7 +150,7 @@ priv fn push_canonical_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes, dept
                 if i > 0u64 {
                     let (prev_k, _) = entries[i - 1u64]
                     if k == prev_k {
-                        fail vein.core.invalid_input("duplicate_json_key", "duplicate object key '$k'")
+                        fail vein.core.invalid_input("duplicate_json_key", "duplicate JSON object key is not allowed")
                     }
                     out.push_byte(',')
                 }
@@ -234,6 +234,22 @@ pub fn QueryCache.invalidate_route(c: QueryCache, route_id: u32) fails { vein.co
     }
 }
 
+priv fn is_json_media_type(ct: str) -> bool {
+    let mt = parse_media_type(ct)
+    if mt == "application/json" {
+        return true
+    }
+    match try mt.find("/") {
+        .Ok(slash) if slash > 0u64 => {
+            if (try mt.find_from("/", slash + 1u64)).is_ok() {
+                return false
+            }
+            mt.ends_with("+json") && mt.len() > slash + 6u64
+        },
+        _ => false,
+    }
+}
+
 pub fn QueryCache.compute_key(
     c: QueryCache,
     route_id: u32,
@@ -245,7 +261,7 @@ pub fn QueryCache.compute_key(
 ) -> QueryCacheKey fails { vein.core.Error } {
     let payload: Vec<u8> = if no_transform {
         raw_body.to_vec()
-    } else if parse_media_type(content_type) == "application/json" {
+    } else if is_json_media_type(content_type) {
         canonicalize_json(raw_body)?
     } else {
         raw_body.to_vec()

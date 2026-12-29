@@ -129,30 +129,6 @@ pub fn CsrfPolicy.from_cors_origins(
     CsrfPolicy { profile, cookie_names: cookie_names.clone(), trusted_origins: out }
 }
 
-priv fn trim_ascii_ws(raw: [u8]) -> [u8] {
-    let lo: u64 = 0u64
-    let hi: u64 = raw.len()
-    while lo < hi && (raw[lo] == ' ' || raw[lo] == '\t' || raw[lo] == '\r') {
-        lo += 1u64
-    }
-    while hi > lo && (raw[hi - 1u64] == ' ' || raw[hi - 1u64] == '\t' || raw[hi - 1u64] == '\r') {
-        hi -= 1u64
-    }
-    raw[lo..hi]
-}
-
-priv fn slice_eq_ascii_ci(a: [u8], target_lower: str) -> bool {
-    if a.len() != target_lower.len() {
-        return false
-    }
-    for i in 0..a.len() {
-        if std.text.ascii_lower(a[i]) != target_lower.byte(i) {
-            return false
-        }
-    }
-    true
-}
-
 pub fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
     if s.len() < prefix_lower.len() {
         return false
@@ -163,53 +139,6 @@ pub fn has_ascii_prefix_ci(s: str, prefix_lower: str) -> bool {
         }
     }
     true
-}
-
-/// Scans raw header bytes line-by-line so non-UTF-8 `obs-text` in unrelated headers
-/// never suppresses matching `Origin` / `Sec-Fetch-Site` / `Cookie` / `Authorization` headers.
-/// Returns `.Err(())` if a matching header's value fails UTF-8 decoding (fail-closed rejection).
-pub fn collect_header_values(req: http.Request, target_lower: str) -> Result<Vec<str>, ()> {
-    let out: Vec<str> = []
-    let raw_buf = req.rx.view_of()
-    let sp = req.head.headers
-    let start = sp.off.to_u64()
-    let end = start + sp.len.to_u64()
-    if end > raw_buf.len() || start >= end {
-        return .Ok(out)
-    }
-    let pos: u64 = start
-    while pos < end {
-        let line_end: u64 = pos
-        while line_end < end && raw_buf[line_end] != '\n' {
-            line_end += 1u64
-        }
-        let line = trim_ascii_ws(raw_buf[pos..line_end])
-        pos = if line_end < end { line_end + 1u64 } else { end }
-        if line.len() == 0u64 {
-            continue
-        }
-        let colon: Option<u64> = for k in 0..line.len() {
-            if line[k] == ':' {
-                break .Some(k)
-            }
-        } else {
-            .None
-        }
-        match colon {
-            .Some(c) => {
-                let name = trim_ascii_ws(line[0u64..c])
-                if slice_eq_ascii_ci(name, target_lower) {
-                    let val_bytes = trim_ascii_ws(line[(c + 1u64)..line.len()])
-                    match try std.text.from_utf8_slice(val_bytes) {
-                        .Ok(v) => out.push(v),
-                        .Err(_) => return .Err(()),
-                    }
-                }
-            },
-            .None => (),
-        }
-    }
-    .Ok(out)
 }
 
 /// Parses an Origin URL into `(scheme_lower, normalized_authority)`.

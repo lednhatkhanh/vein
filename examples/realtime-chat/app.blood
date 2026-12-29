@@ -46,8 +46,8 @@ pub layer ChatDispatcher(hub: vein.http.WsHub): vein.http.Dispatcher needs { vei
             ROUTE_POST_MESSAGE => {
                 let input = vein.http.decode_json<PostMessageInput>(req)?
                 let v = vein.core.Violations.new()
-                v.require_non_empty("$.room", input.room)
-                v.require_non_empty("$.text", input.text)
+                v.require_non_empty("room", input.room)
+                v.require_non_empty("text", input.text)
                 v.finish("empty_message", "room and text must not be empty")?
                 let msg = ChatMessage { room: input.room.trim(), text: input.text }
                 fanout_message(hub, msg)
@@ -65,9 +65,7 @@ pub layer ChatDispatcher(hub: vein.http.WsHub): vein.http.Dispatcher needs { vei
                     .with_frame(vein.http.sse_json_frame<ChatMessage>("welcome", lid, ChatMessage { room: CHAT_DEFAULT_ROOM, text: "connected" }))
             },
             ROUTE_SSE_QUERY => {
-                let filter = try { std.json.decode_bytes<FeedFilterInput>(req.body_bytes())? } catch {
-                    std.json.Bad { .. } => fail vein.core.unprocessable("invalid_filter", "expected JSON object with room"),
-                }
+                let filter = vein.http.decode_json_bytes<FeedFilterInput>(req.body_bytes())?
                 let room = if filter.room.trim().is_empty() { CHAT_DEFAULT_ROOM } else { filter.room.trim() }
                 vein.http.SseStart {}
                     .with_topic(room)
