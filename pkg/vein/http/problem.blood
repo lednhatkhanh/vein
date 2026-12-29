@@ -12,19 +12,19 @@ priv struct ProblemBody {
 /// Exhaustive HTTP status mapping for all 13 `vein.core.Error` variants.
 pub fn error_status(err: vein.core.Error) -> u16 {
     match err {
-        .InvalidInput { .. } => 400u16,
-        .UnsupportedMediaType { .. } => 415u16,
-        .Unprocessable { .. } => 422u16,
-        .NotAcceptable { .. } => 406u16,
-        .Unauthenticated { .. } => 401u16,
-        .Forbidden { .. } => 403u16,
-        .NotFound { .. } => 404u16,
-        .Conflict { .. } => 409u16,
-        .PreconditionFailed { .. } => 412u16,
-        .RateLimited { .. } => 429u16,
-        .Timeout { .. } => 504u16,
-        .Unavailable { .. } => 503u16,
-        .Internal { .. } => 500u16,
+        .InvalidInput => 400u16,
+        .UnsupportedMediaType => 415u16,
+        .Unprocessable => 422u16,
+        .NotAcceptable => 406u16,
+        .Unauthenticated => 401u16,
+        .Forbidden => 403u16,
+        .NotFound => 404u16,
+        .Conflict => 409u16,
+        .PreconditionFailed => 412u16,
+        .RateLimited => 429u16,
+        .Timeout => 504u16,
+        .Unavailable => 503u16,
+        .Internal => 500u16,
     }
 }
 
@@ -44,7 +44,7 @@ pub fn error_to_response(
     let code = err.code()
     let expose = policy.exposes_details()
     let detail: str = match err {
-        .Internal { .. } if !expose => "an unexpected error occurred",
+        .Internal if !expose => "an unexpected error occurred",
         .Internal { trace_id, .. } => "internal error (trace_id=$trace_id)",
         _ => err.message(),
     }

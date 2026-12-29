@@ -719,7 +719,7 @@ test "PasswordHasher parallelism > 1, clamping, ctx.trace None, and multi-worker
                 let _ = try start_ch.recv()
                 match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
                     .Ok(v) => v,
-                    .Err(.Unavailable { .. }) => true,
+                    .Err(.Unavailable) => true,
                     .Err(_) => false,
                 }
             }
@@ -727,7 +727,7 @@ test "PasswordHasher parallelism > 1, clamping, ctx.trace None, and multi-worker
                 let _ = try start_ch.recv()
                 match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
                     .Ok(v) => v,
-                    .Err(.Unavailable { .. }) => true,
+                    .Err(.Unavailable) => true,
                     .Err(_) => false,
                 }
             }
@@ -735,7 +735,7 @@ test "PasswordHasher parallelism > 1, clamping, ctx.trace None, and multi-worker
                 let _ = try start_ch.recv()
                 match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
                     .Ok(v) => v,
-                    .Err(.Unavailable { .. }) => true,
+                    .Err(.Unavailable) => true,
                     .Err(_) => false,
                 }
             }
@@ -743,7 +743,7 @@ test "PasswordHasher parallelism > 1, clamping, ctx.trace None, and multi-worker
                 let _ = try start_ch.recv()
                 match try verify_optional(h_clamp, ctx_none, "pw-parallel", .Some(phc.clone())) {
                     .Ok(v) => v,
-                    .Err(.Unavailable { .. }) => true,
+                    .Err(.Unavailable) => true,
                     .Err(_) => false,
                 }
             }

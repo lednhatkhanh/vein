@@ -27,16 +27,6 @@ impl config.Value for CommaList {
     }
 }
 
-priv fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
-    if a == 0u64 || b == 0u64 {
-        return .Some(0u64)
-    }
-    if a > std.u64.MAX / b {
-        return .None
-    }
-    .Some(a * b)
-}
-
 priv fn split_num_unit(raw: str) -> (str, str) {
     let trimmed = raw.trim()
     let n = trimmed.len()
@@ -78,9 +68,9 @@ pub fn DurationMs.parse(raw: str) -> Option<DurationMs> {
     } else {
         return .None
     }
-    match checked_mul_u64(val, mult) {
-        .Some(ms) => .Some(DurationMs { ms }),
-        .None => .None,
+    match try std.u64.checked_mul(val, mult) {
+        .Ok(ms) => .Some(DurationMs { ms }),
+        .Err(_) => .None,
     }
 }
 
@@ -126,9 +116,9 @@ pub fn ByteSize.parse(raw: str) -> Option<ByteSize> {
     } else {
         return .None
     }
-    match checked_mul_u64(val, mult) {
-        .Some(bytes) => .Some(ByteSize { bytes }),
-        .None => .None,
+    match try std.u64.checked_mul(val, mult) {
+        .Ok(bytes) => .Some(ByteSize { bytes }),
+        .Err(_) => .None,
     }
 }
 

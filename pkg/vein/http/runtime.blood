@@ -202,17 +202,17 @@ priv fn log_otlp_export_failure(
 ) needs { std.Log } {
     let detail = bound_otlp_error_detail(raw_detail)
     let fields: Vec<std.log.Field> = [
-        std.log.Field.Str("error_kind", error_kind),
-        std.log.Field.Bool("retryable", retryable),
-        std.log.Field.Uint("dropped", stats.dropped),
-        std.log.Field.Uint("export_errors", stats.export_errors),
+        .Str("error_kind", error_kind),
+        .Bool("retryable", retryable),
+        .Uint("dropped", stats.dropped),
+        .Uint("export_errors", stats.export_errors),
     ]
     match http_status {
-        .Some(st) => fields.push(std.log.Field.Uint("http_status", st.to_u64())),
+        .Some(st) => fields.push(.Uint("http_status", st.to_u64())),
         .None => (),
     }
     if !detail.is_empty() {
-        fields.push(std.log.Field.Str("error_detail", detail))
+        fields.push(.Str("error_detail", detail))
     }
     std.Log.warn("vein.trace.otlp_export_failed", fields.view_of())
 }
@@ -590,9 +590,9 @@ priv fn log_drain_drops_if_any(rt: ServiceRuntime, stage: str) needs { std.Log }
     let st = rt.log_writer.stats()
     if st.dropped_total > 0u64 || st.write_errors > 0u64 {
         std.Log.warn("vein.log.async_drops", [
-            std.log.Field.Str("stage", stage),
-            std.log.Field.Uint("dropped_total", st.dropped_total),
-            std.log.Field.Uint("write_errors", st.write_errors),
+            .Str("stage", stage),
+            .Uint("dropped_total", st.dropped_total),
+            .Uint("write_errors", st.write_errors),
         ])
     }
 }
@@ -708,10 +708,10 @@ priv fn serve_otlp_core(
                 let report = flush_traces_bounded(clamped, proc_flush, deadline_ns)
                 if !report.export_ok || report.dropped_on_timeout > 0u64 || report.stats.dropped > 0u64 || report.stats.export_errors > 0u64 {
                     std.Log.warn("vein.trace.otlp_flush_failed", [
-                        std.log.Field.Bool("export_ok", report.export_ok),
-                        std.log.Field.Uint("dropped_on_timeout", report.dropped_on_timeout),
-                        std.log.Field.Uint("dropped", report.stats.dropped),
-                        std.log.Field.Uint("export_errors", report.stats.export_errors),
+                        .Bool("export_ok", report.export_ok),
+                        .Uint("dropped_on_timeout", report.dropped_on_timeout),
+                        .Uint("dropped", report.stats.dropped),
+                        .Uint("export_errors", report.stats.export_errors),
                     ])
                 }
             },

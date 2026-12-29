@@ -360,7 +360,7 @@ priv fn finish_early_outcome(
         bytes_out,
         info.is_probe,
     )
-    http.Outcome.Reply(move res)
+    .Reply(move res)
 }
 
 /// Shared execution envelope used by `AdapterExchangeCompiled`, `AdapterWorkerCompiled`, and `vein.test.TestExchange`.
@@ -549,7 +549,7 @@ pub fn execute_request_compiled(
                         vein.trace.Tracer.finish_span(move root_span)
                         emit_http_access(ctx, method_name, route_path, start.status, duration_ms, lane_name, "", bytes_in, 0u64, is_probe)
                         let http_sse_cfg = start.config ?? sse_opts.to_http_config()
-                        return http.Outcome.Sse {
+                        return .Sse {
                             head,
                             config: http_sse_cfg,
                             flight: http.FlightId.new(meta.request_id),
@@ -651,7 +651,7 @@ pub fn execute_request_compiled(
                         root_span.set_str("vein.stream.kind", "websocket")
                         vein.trace.Tracer.finish_span(move root_span)
                         emit_http_access(ctx, method_name, route_path, 101u16, duration_ms, "inline", "", bytes_in, 0u64, is_probe)
-                        return http.Outcome.Upgrade {
+                        return .Upgrade {
                             head,
                             flight: http.FlightId.new(flight_id),
                         }
@@ -719,7 +719,7 @@ pub fn execute_request_compiled(
     record_root_span_outcome(mut root_span, status, error_code)
     vein.trace.Tracer.finish_span(move root_span)
     emit_http_access(ctx, method_name, route_path, status, duration_ms, lane_name, error_code, bytes_in, bytes_out, is_probe)
-    http.Outcome.Reply(move res3)
+    .Reply(move res3)
 }
 
 /// Isolated `http.Exchange` adapter using precompiled `CompiledRoutes`:

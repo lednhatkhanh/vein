@@ -125,12 +125,12 @@ pub layer SessionAuth(config: SessionConfig): vein.http.Authenticator needs { ve
                 reason: .InvalidCredentials,
                 scheme_name: config.scheme_name.clone(),
             },
-            .Err(vein.core.Error.Unavailable { .. }) | .Err(vein.core.Error.Timeout { .. }) => .Rejected {
+            .Err(.Unavailable) | .Err(.Timeout) => .Rejected {
                 error: vein.core.unavailable("session resolver unavailable"),
                 reason: .BackendUnavailable,
                 scheme_name: config.scheme_name.clone(),
             },
-            .Err(vein.core.Error.Unauthenticated { .. }) => .Rejected {
+            .Err(.Unauthenticated) => .Rejected {
                 error: vein.core.unauthenticated("invalid session"),
                 reason: .InvalidCredentials,
                 scheme_name: config.scheme_name.clone(),

@@ -307,7 +307,7 @@ priv fn write_operation(
                             }
                         } else {
                             for m in 0..hb.accepted_media_types.len() {
-                                cw.field_object(ascii_lower_str(hb.accepted_media_types[m].trim())) { mut mw =>
+                                cw.field_object(std.text.ascii_lower_str(hb.accepted_media_types[m].trim())) { mut mw =>
                                     mw.field_object("schema") { mut sw =>
                                         sw.field_str("$$ref", "#/components/schemas/$in_t")
                                     }
@@ -395,7 +395,7 @@ priv fn write_operation(
                     } else {
                         okw.field_object("content") { mut cw =>
                             for pm in 0..hb.produced_media_types.len() {
-                                cw.field_object(ascii_lower_str(hb.produced_media_types[pm].trim())) { mut mw =>
+                                cw.field_object(std.text.ascii_lower_str(hb.produced_media_types[pm].trim())) { mut mw =>
                                     mw.field_object("schema") { mut sw =>
                                         sw.field_str("$$ref", "#/components/schemas/${op.output_type}")
                                     }

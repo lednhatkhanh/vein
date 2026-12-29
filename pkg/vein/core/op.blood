@@ -190,15 +190,6 @@ priv fn is_redirect_status(status: u16) -> bool {
     status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16
 }
 
-priv fn ascii_lower_str(s: str) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
-    }
-    out.to_str() ?? s.clone()
-}
-
 pub fn Registry.validate(reg: Registry) fails { Error } {
     for i in 0..reg.types.len() {
         let t = reg.types[i]
@@ -223,7 +214,7 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
             }
         }
         match s.kind {
-            .HttpBearer { .. } => (),
+            .HttpBearer => (),
             .ApiKeyHeader { header_name } => {
                 let h = header_name.trim()
                 if h.is_empty() || h.contains("\r") || h.contains("\n") || h.contains("\"") {
@@ -277,9 +268,9 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                     .None => fail invalid_input("unknown_input_type", "operation '${op.name}' references unknown input type '$in_name'"),
                     .Some(td) => {
                         match td.kind {
-                            .OutputObject { .. } => fail invalid_input("output_used_as_input", "operation '${op.name}' uses OutputObject '$in_name' as input"),
-                            .InputObject { .. } => (),
-                            .Enum { .. } => (),
+                            .OutputObject => fail invalid_input("output_used_as_input", "operation '${op.name}' uses OutputObject '$in_name' as input"),
+                            .InputObject => (),
+                            .Enum => (),
                         }
                     },
                 }
@@ -290,9 +281,9 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
             .None => fail invalid_input("unknown_output_type", "operation '${op.name}' references unknown output type '${op.output_type}'"),
             .Some(td) => {
                 match td.kind {
-                    .InputObject { .. } => fail invalid_input("input_used_as_output", "operation '${op.name}' uses InputObject '${op.output_type}' as output"),
-                    .OutputObject { .. } => (),
-                    .Enum { .. } => (),
+                    .InputObject => fail invalid_input("input_used_as_output", "operation '${op.name}' uses InputObject '${op.output_type}' as output"),
+                    .OutputObject => (),
+                    .Enum => (),
                 }
             },
         }
@@ -317,13 +308,13 @@ pub fn Registry.validate(reg: Registry) fails { Error } {
                     fail invalid_input("empty_produced_media_types", "operation '${op.name}' must declare at least one produced media type")
                 }
                 for m in 0..hb.accepted_media_types.len() {
-                    let mt = ascii_lower_str(hb.accepted_media_types[m].trim())
+                    let mt = std.text.ascii_lower_str(hb.accepted_media_types[m].trim())
                     if !mt.contains("/") || mt.contains("q=") {
                         fail invalid_input("invalid_accepted_media_type", "operation '${op.name}' has invalid accepted media type '$mt'")
                     }
                 }
                 for m in 0..hb.produced_media_types.len() {
-                    let mt = ascii_lower_str(hb.produced_media_types[m].trim())
+                    let mt = std.text.ascii_lower_str(hb.produced_media_types[m].trim())
                     if !mt.contains("/") || mt.contains("q=") {
                         fail invalid_input("invalid_produced_media_type", "operation '${op.name}' has invalid produced media type '$mt'")
                     }
@@ -433,9 +424,5 @@ pub fn Registry.from_json(raw: str) -> Registry fails { std.json.Bad } {
 
 /// Pure deterministic pretty-printed JSON introspection for `vein map` and `vein openapi`.
 pub fn describe_json(reg: Registry) -> str {
-    let compact = std.json.encode<Registry>(reg)
-    let pretty = try { std.json.format_pretty(compact)? } catch {
-        std.json.Bad { .. } => compact,
-    }
-    "$pretty\n"
+    "${std.json.encode_pretty<Registry>(reg)}\n"
 }

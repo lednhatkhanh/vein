@@ -79,22 +79,22 @@ priv fn build_redacted_fields(fields: [std.log.Field], config: RedactConfig, kep
         let f = fields[i]
         let key = f.key()
         if is_sensitive_key(key.to_owned(), config.extra_sensitive_keys.view_of()) {
-            out.push(std.log.Field.Str(key, "[REDACTED]"))
+            out.push(.Str(key, "[REDACTED]"))
         } else if !config.log_query_bodies && is_query_body_key(key.to_owned()) {
-            out.push(std.log.Field.Str(key, "[OMITTED_QUERY_BODY]"))
+            out.push(.Str(key, "[OMITTED_QUERY_BODY]"))
         } else {
             match (f, indices[i]) {
                 (.Str(k, v), .Some(idx)) => {
                     match kept.get_view(idx) {
-                        .Some(cv) => out.push(std.log.Field.Str(k, cv)),
-                        .None => out.push(std.log.Field.Str(k, v)),
+                        .Some(cv) => out.push(.Str(k, cv)),
+                        .None => out.push(.Str(k, v)),
                     }
                 },
-                (.Str(k, v), .None) => out.push(std.log.Field.Str(k, v)),
-                (.Int(k, v), _) => out.push(std.log.Field.Int(k, v)),
-                (.Uint(k, v), _) => out.push(std.log.Field.Uint(k, v)),
-                (.Float(k, v), _) => out.push(std.log.Field.Float(k, v)),
-                (.Bool(k, v), _) => out.push(std.log.Field.Bool(k, v)),
+                (.Str(k, v), .None) => out.push(.Str(k, v)),
+                (.Int(k, v), _) => out.push(.Int(k, v)),
+                (.Uint(k, v), _) => out.push(.Uint(k, v)),
+                (.Float(k, v), _) => out.push(.Float(k, v)),
+                (.Bool(k, v), _) => out.push(.Bool(k, v)),
             }
         }
     }

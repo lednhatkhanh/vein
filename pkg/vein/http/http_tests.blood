@@ -40,7 +40,7 @@ priv fn response_body_text(res: http.Response) -> str {
         .Text(s) => s.clone(),
         .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? "",
         .Empty => "",
-        .SizedEmpty { .. } => "",
+        .SizedEmpty => "",
     }
 }
 
@@ -291,7 +291,7 @@ test "routes_from_registry binds 1-to-1 by op_name and rejects drift and invalid
     assert req_fallback.id == 2u32
     assert (try require_route(routes.view_of(), 999u32)).is_err()
     match try require_route(routes.view_of(), 999u32) {
-        .Err(vein.core.Error.InvalidInput { code, message }) => {
+        .Err(.InvalidInput { code, message }) => {
             assert code == "missing_route"
             assert message.contains("999")
         },
@@ -457,9 +457,9 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
         http.SseHub.None,
         http.WorkerLane.None,
     } {
-        let sig = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+        let sig = std.sys.Signals.open([.Int, .Term])?
         defer std.sys.Signals.close(move sig)?
-        assert std.sys.Signals.Test.is_watching(std.sys.Signal.Term)
+        assert std.sys.Signals.Test.is_watching(.Term)
         let (srv, h) = http.BoundServer.bind(http.ServerConfig { addr: http.LOOPBACK, port: 0u16, drain_ms: 100u64 })?
         defer h.release()
         std.sys.Signals.Test.inject(.Term)
@@ -2498,7 +2498,7 @@ test "vein.http.ClientPropagator, inject_trace_headers, build_otlp_config_from_e
             .Some(c) => c,
             .None => assert false,
         }
-        assert ok_cfg.compression == otel.Compression.Identity
+        assert ok_cfg.compression == .Identity
         assert ok_cfg.url(.Traces) == "http://collector.local:4318/v1/traces"
     }
 

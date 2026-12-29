@@ -100,7 +100,7 @@ pub struct LogConfig {
     @config.Config(key: "log.level", env: "VEIN_LOG")
     pub level: str = "info"
     @config.Config(key: "log.format", env: "VEIN_LOG_FORMAT")
-    pub format: LogFormat = LogFormat.Auto
+    pub format: LogFormat = .Auto
     @config.Config(key: "log.max_line_bytes", env: "VEIN_LOG_MAX_LINE_BYTES")
     pub max_line_bytes: ByteSize = ByteSize { bytes: 14_336u64 }
     @config.Config(key: "log.async_capacity", env: "VEIN_LOG_ASYNC_CAPACITY")
@@ -112,7 +112,7 @@ pub struct LogConfig {
 @derive(config.Config)
 pub struct TraceConfig {
     @config.Config(key: "trace.request_id_policy", env: "VEIN_REQUEST_ID_POLICY")
-    pub request_id_policy: RequestIdPolicy = RequestIdPolicy.TrustIncoming
+    pub request_id_policy: RequestIdPolicy = .TrustIncoming
     @config.Config(key: "trace.baggage_allowlist", env: "VEIN_BAGGAGE_ALLOWLIST")
     pub baggage_allowlist: CommaList = CommaList {}
     @config.Config(key: "trace.expose_traceparent", env: "VEIN_EXPOSE_TRACEPARENT")

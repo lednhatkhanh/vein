@@ -30,10 +30,10 @@ priv fn duration_from_ms_clamped(ms: u64) -> std.time.Duration {
 // STOP-GAP(blood): delete when otel.http.Config.from_env rejects explicitly set empty/whitespace OTLP endpoints.
 priv fn build_otlp_config_from_env() -> otel.http.Config needs { std.sys.Env } fails { otel.Error, otel.http.Error } {
     match std.sys.Env.var("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") {
-        .Some(v) if v.trim().is_empty() => fail otel.http.Error.InvalidEndpoint { endpoint: v },
+        .Some(v) if v.trim().is_empty() => fail .InvalidEndpoint { endpoint: v },
         .Some(_) => (),
         .None => match std.sys.Env.var("OTEL_EXPORTER_OTLP_ENDPOINT") {
-            .Some(v) if v.trim().is_empty() => fail otel.http.Error.InvalidEndpoint { endpoint: v },
+            .Some(v) if v.trim().is_empty() => fail .InvalidEndpoint { endpoint: v },
             _ => (),
         },
     }

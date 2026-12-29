@@ -98,7 +98,7 @@ priv fn sec_body_text(res: http.Response) -> str {
         .Text(s) => s.clone(),
         .Bytes(bs) => std.text.from_utf8_slice(bs.view_of()) ?? "",
         .Empty => "",
-        .SizedEmpty { .. } => "",
+        .SizedEmpty => "",
     }
 }
 
