@@ -1,30 +1,43 @@
-Add only the Vein packages your service actually needs. Every package targets **Vein `v0.2.0`** on **Blood `v0.0.23`** with explicit capability ceilings.
+Add only the Vein packages your service actually needs. Every package targets **Vein `v0.3.0`** on **Blood `v0.0.26`** with explicit capability ceilings.
 
 ## Package Picker
 
 | Package | When to Add It | `caps` Ceiling | What You Get |
 |---|---|---|---|
-| `vein.core` | Always (pure contract layer) | `[]` | `Registry`, `add_probes`, `ParamDef`, `Context`, 13-variant `Error`, `Violations`, OpenAPI `3.2.0` |
+| `vein.core` | Always (pure contract layer) | `[]` | `Registry`, `add_probes`, `OpDef.output_type: Option<str>`, `ParamDef`, `Context`, `sanitize_str`, 13-variant `Error`, `Violations`, OpenAPI `3.2.0` |
 | `vein.config` | Custom config or `env_secret` (also pulled in by `vein.http`) | `Env, Fs` | `.env`/TOML/env precedence, `env_secret`, `DurationMs`/`ByteSize`/`NonEmptySecret`, `explain_sources` |
 | `vein.log` | Custom logging pipelines | `Stdio, Fs, Env, Clock, Scheduler` | Redacted JSONL (`<= 14 KiB`), dev pretty logs, async writer, `AccessRecord` |
-| `vein.trace` | Direct span / propagation helpers | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | W3C `traceparent`/`tracestate`/`baggage`, `in_span*`, `ClientPropagator`, CSPRNG `new_prod_tracer_state`, opt-in OTLP |
-| `vein.http` | Any HTTP, `QUERY`, SSE, or WebSocket service | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `ServiceRuntime`, `routes_from_registry`, `.Inline`/`.Worker` lanes, `path_param<T>`/`decode_query<Q>`/`decode_form<Q>`/`redirect`/`serve_static`, `QueryCache`, SSE/WS, `AuthLayer`/`ProxyAuth`, `CookiePolicy`/`CsrfPolicy` |
+| `vein.trace` | Direct span / propagation helpers | `Clock, Random, Env` | W3C `traceparent`/`tracestate`/`baggage`, `in_span*`, CSPRNG `new_prod_tracer_state`, batch collector |
+| `vein.http` | Any HTTP, `QUERY`, SSE, or WebSocket service | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | `ServiceRuntime`, `routes_from_registry`, `.Inline`/`.Worker` lanes, `decode_json`/`decode_json_bytes`/`path_param<T>`/`decode_query<Q>`/`decode_form<Q>`/`redirect`/`serve_static`, pre-buffering `413`, `QueryCache`, SSE/WS, `ClientPropagator`, opt-in OTLP (`otel.http`), `AuthLayer`/`ProxyAuth`, `CookiePolicy`/`CsrfPolicy` |
 | `vein.auth` | Opt-in in-app sessions, passwords, or JWTs | `Clock, Random, Env, Net, Fs, Process, Stdio, Scheduler` | Pre-audit `SessionAuth` (`SessionResolver`, linear `SessionToken`), `PasswordHasher.verify_optional`, `JwtAuth` (`JwtSigningKey`/`JwtVerifyKey`, multi-audience) |
-| `vein.test` | `test_deps` only | full (tests) | `Harness`, `with_app`, `StaticAuth`, typed JSON helpers, live loopback SSE/WS test helpers |
-| `vein-cli` | Local dev & CI | `Fs, Env, Stdio, Process, Clock` | `vein new`, `map`, `openapi --check`, `doctor --strict`, `guide`, `completion` |
+| `vein.test` | `test_deps` only | full (tests) | `Harness` (`max_body_bytes`), `with_app`, `StaticAuth`, typed JSON helpers, live loopback SSE/WS test helpers |
+| `vein-cli` | Local dev & CI | `Fs, Env, Stdio, Clock` | `vein new`, `map`, `openapi --check`, `doctor --strict`, `guide`, `completion` |
 
 ## Minimal `package.blood` Snippet
 
 ```blood
+toolchain: "0.0.26"
 deps: [
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/core" } }
-    Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+    Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
+    Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/core" } }
+    Dep { name: "vein.config", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/config" }, caps: [.Env, .Fs] }
+    Dep { name: "vein.log", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/log" }, caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
+    Dep { name: "vein.trace", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/trace" }, caps: [.Clock, .Env, .Random] }
+    Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     // Opt-in only if you need in-app sessions, password hashing, or JWTs:
-    // Dep { name: "vein.auth", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/auth" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    // Dep { name: "vein.auth", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/auth" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
 ]
 test_deps: [
-    Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+]
+grants: [
+    Grant { via: ["http", "schedule"], caps: [.Clock] }
+    Grant { via: ["http", "tls"], caps: [.Fs] }
+    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    Grant { via: ["vein.config", "config"], caps: [.Env, .Fs] }
+    Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
 ]
 ```
 

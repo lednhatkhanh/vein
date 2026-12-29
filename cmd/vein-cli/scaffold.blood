@@ -1,13 +1,5 @@
 namespace vein.cli
 
-priv fn is_git_url(preset: str) -> bool {
-    preset.starts_with("https://")
-        || preset.starts_with("http://")
-        || preset.starts_with("ssh://")
-        || preset.starts_with("git@")
-        || preset.starts_with("file://")
-}
-
 priv struct ScaffoldFile {
     pub rel_path: str
     pub content: str
@@ -16,7 +8,7 @@ priv struct ScaffoldFile {
 priv fn build_minimal_files(name: str, ns: str, prod_proxy: bool) -> Vec<ScaffoldFile> {
     let vein_git = "https://github.com/lednhatkhanh/vein.git"
     let vein_tag = "v$VEIN_VERSION"
-    let pkg_content = "Package {\n    toolchain: \"0.0.23\"\n    name: \"$name\"\n    entry: \"$ns.main\"\n    caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    deps: [\n        Dep { name: \"http\", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Dep { name: \"log\", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n        Dep { name: \"otel\", source: .Blood, caps: [.Clock, .Env, .Random] }\n        Dep { name: \"vein.core\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/core\" } }\n        Dep { name: \"vein.config\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/config\" }, caps: [.Env, .Fs] }\n        Dep { name: \"vein.log\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/log\" }, caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }\n        Dep { name: \"vein.trace\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/trace\" }, caps: [.Clock, .Env, .Random] }\n        Dep { name: \"vein.http\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/http\" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n    test_deps: [\n        Dep { name: \"vein.test\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/test\" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n    grants: [\n        Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }\n        Grant { via: [\"http\", \"tls\"], caps: [.Fs] }\n        Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }\n        Grant { via: [\"vein.config\", \"config\"], caps: [.Env, .Fs] }\n        Grant { via: [\"vein.http\", \"otel.http\"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }\n    ]\n}\n"
+    let pkg_content = "Package {\n    toolchain: \"0.0.26\"\n    name: \"$name\"\n    entry: \"$ns.main\"\n    caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]\n    deps: [\n        Dep { name: \"http\", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Dep { name: \"log\", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }\n        Dep { name: \"otel\", source: .Blood, caps: [.Clock, .Env, .Random] }\n        Dep { name: \"vein.core\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/core\" } }\n        Dep { name: \"vein.config\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/config\" }, caps: [.Env, .Fs] }\n        Dep { name: \"vein.log\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/log\" }, caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }\n        Dep { name: \"vein.trace\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/trace\" }, caps: [.Clock, .Env, .Random] }\n        Dep { name: \"vein.http\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/http\" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n    test_deps: [\n        Dep { name: \"vein.test\", source: .Git { url: \"$vein_git\", tag: \"$vein_tag\", path: \"pkg/vein/test\" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }\n    ]\n    grants: [\n        Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }\n        Grant { via: [\"http\", \"tls\"], caps: [.Fs] }\n        Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }\n        Grant { via: [\"vein.config\", \"config\"], caps: [.Env, .Fs] }\n        Grant { via: [\"vein.http\", \"otel.http\"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }\n    ]\n}\n"
     let lint_content = "{\n  \"lexicon\": true\n}\n"
     let env_example = "# Vein runtime environment configuration (copy to .env for local dev; never commit .env)\nVEIN_ENV=development\nVEIN_HOST=127.0.0.1\nVEIN_PORT=8080\nVEIN_WORKERS=4\nVEIN_MAX_IN_FLIGHT=128\nVEIN_DRAIN_MS=5s\nVEIN_PRE_STOP_MS=0ms\nVEIN_LOG=info\nVEIN_LOG_FORMAT=auto\nOTEL_SERVICE_NAME=$name\n# OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318\n# VEIN_UNIX_SOCKET=/run/vein/app.sock\n# VEIN_CORS_ORIGINS=https://app.example.com\n"
     let gitignore = ".env\n.env.local\n.env.*.local\ntarget/\n*.sock\n"
@@ -55,44 +47,16 @@ priv fn cmd_new_parsed(
     show_diff: bool,
     force: bool,
     as_json: bool,
-) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if name.is_empty() {
         return emit_result(Envelope {
             ok: false,
             command: "new",
-            diagnostics: [Diagnostic { severity: "error", code: "missing_name", message: "usage: vein new <name> [--dir <path>] [--preset minimal|production-proxy|<git-url>] [--dry-run] [--diff] [--force] [--json]" }],
+            diagnostics: [Diagnostic { severity: "error", code: "missing_name", message: "usage: vein new <name> [--dir <path>] [--preset minimal|production-proxy] [--dry-run] [--diff] [--force] [--json]" }],
         }, as_json, EXIT_USAGE_OR_DRIFT)
     }
 
     let dir = dir_opt ?? name.clone()
-
-    if is_git_url(preset) {
-        let plan: Vec<str> = ["git clone --depth 1 $preset $dir"]
-        if dry_run || show_diff {
-            return emit_result(Envelope {
-                ok: true,
-                command: "new",
-                dry_run: true,
-                plan,
-            }, as_json, EXIT_OK)
-        }
-        let cmd = std.sys.command("git")
-        cmd.args = ["clone", "--depth", "1", preset.clone(), dir.clone()]
-        let run_res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-        match run_res {
-            .Some(_) => return emit_result(Envelope {
-                ok: true,
-                command: "new",
-                plan,
-                artifacts: [dir],
-            }, as_json, EXIT_OK),
-            .None => return emit_result(Envelope {
-                ok: false,
-                command: "new",
-                diagnostics: [Diagnostic { severity: "error", code: "git_clone_failed", message: "failed to clone template '$preset'", path: dir }],
-            }, as_json, EXIT_ERROR),
-        }
-    }
 
     let prod_proxy = match preset {
         "minimal" => false,
@@ -101,7 +65,7 @@ priv fn cmd_new_parsed(
         _ => return emit_result(Envelope {
             ok: false,
             command: "new",
-            diagnostics: [Diagnostic { severity: "error", code: "unknown_preset", message: "unknown preset '$preset'; expected minimal, production-proxy, or a git URL" }],
+            diagnostics: [Diagnostic { severity: "error", code: "unknown_preset", message: "unknown preset '$preset'; expected minimal or production-proxy" }],
         }, as_json, EXIT_USAGE_OR_DRIFT),
     }
 

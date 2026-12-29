@@ -1,6 +1,6 @@
 namespace vein.cli
 
-pub const VEIN_VERSION: str = "0.2.0"
+pub const VEIN_VERSION: str = "0.3.0"
 
 @derive(Copy)
 priv struct CliCmds {
@@ -25,7 +25,7 @@ priv fn flag_attrs(long: str, help: str) -> cli.Attrs {
     }
 }
 
-priv fn opt_attrs(long: str, value_name: str, help: str, default_val: Option<str> = .None) -> cli.Attrs {
+priv fn opt_attrs(long: str, value_name: str, help: str, default_val: Option<str> = .None, choices: Vec<str> = []) -> cli.Attrs {
     cli.Attrs {
         role: .Option { long: long.clone(), value_name: value_name.clone(), default: default_val.clone() },
         help: help.clone(),
@@ -34,7 +34,7 @@ priv fn opt_attrs(long: str, value_name: str, help: str, default_val: Option<str
         hidden: false,
         short_help: true,
         complete: "",
-        choices: [],
+        choices: choices.clone(),
     }
 }
 
@@ -64,7 +64,7 @@ priv fn build_cli_spec(as_json_errors: bool) -> (cli.Spec, CliCmds) {
     let new_id = cli.sub(mut spec3, cli.ROOT_CMD, "new", "Scaffold a runnable Vein HTTP workspace")
     let _ = cli.arg(mut spec3, new_id, "name", .Maybe, pos_attrs("NAME", "Project package name"))
     let _ = cli.arg(mut spec3, new_id, "dir", .Maybe, opt_attrs("dir", "PATH", "Target output directory"))
-    let _ = cli.arg(mut spec3, new_id, "preset", .Maybe, opt_attrs("preset", "PRESET", "Template preset: minimal, production-proxy, or git URL", .Some("minimal")))
+    let _ = cli.arg(mut spec3, new_id, "preset", .Maybe, opt_attrs("preset", "PRESET", "Template preset: minimal or production-proxy", .Some("minimal"), ["minimal", "production-proxy"]))
     let _ = cli.arg(mut spec3, new_id, "dry_run", .Flag, flag_attrs("dry-run", "Show planned actions without writing files"))
     let _ = cli.arg(mut spec3, new_id, "diff", .Flag, flag_attrs("diff", "Show unified diff preview without writing files"))
     let _ = cli.arg(mut spec3, new_id, "force", .Flag, flag_attrs("force", "Overwrite existing scaffold files"))
@@ -187,7 +187,7 @@ priv fn cmd_completion_parsed(sh_name: str, spec: cli.Spec, as_json: bool) -> u8
 
 /// Testable in-process CLI entry point powered by `std.cli` (`cli.matches` + `cli.report`).
 /// Tested under `MemFs` + `Stdio.Capture`.
-pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let json_err_mode = wants_json_errors(args.view_of())
     let (spec, ids) = build_cli_spec(json_err_mode)
 
@@ -254,7 +254,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }, as_json, EXIT_USAGE_OR_DRIFT)
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     // Note: in Blood, std.os.args()[0] is the FIRST argument (not program name).
     run_cli(std.os.args())
 }

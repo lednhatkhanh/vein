@@ -1,7 +1,7 @@
 # Vein v0.3.0 — Blood 0.0.26 Upgrade, Unified Request Decoding, Core HTTP/OpenAPI Fixes & Governance
 
 *   **Author:** Khanh Le
-*   **Status:** Accepted
+*   **Status:** Implemented
 *   **Date:** 2026-12-29
 *   **Linked Milestone / Issues:** `v0.3.0 — Blood 0.0.26 Upgrade, Unified Request Decoding, Core HTTP/OpenAPI Fixes & Governance` (`#53`, `#54`, `#55`, `#56`, `#57`, `#58`; supersedes `vein-v030-blood-024-decoding.md` and `vein-v030-web-files.md`)
 

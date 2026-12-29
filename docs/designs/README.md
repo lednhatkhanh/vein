@@ -31,6 +31,4 @@ Name files `docs/designs/<slug>.md` (lowercase kebab-case, e.g. `vein-grpc.md`).
 | [vein-auth.md](./vein-auth.md) | `Implemented` | `v0.1.1 — Docs Polish & Post-Launch` | `#17`, `#18`, `#19` |
 | [vein-v020-boundary.md](./vein-v020-boundary.md) | `Implemented` | `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` | `#25`, `#26`, `#27`, `#28`, `#29` |
 | [vein-v020-stabilization.md](./vein-v020-stabilization.md) | `Implemented` | `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` | `#38`, `#39`, `#40`, `#41` |
-| [vein-v030-web-files.md](./vein-v030-web-files.md) | `Draft` | `v0.3.0 — Per-Route Body-Limit Isolation, Safe File Downloads & SSR/htmx Reference App` | — |
-| [vein-v030-blood-024-decoding.md](./vein-v030-blood-024-decoding.md) | `Draft` | `v0.3.0 — Blood 0.0.24 Upgrade & Unified Request-Decoding Error Contract` | — |
-| [vein-v030-roadmap.md](./vein-v030-roadmap.md) | `Accepted` | `v0.3.0 — Blood 0.0.26 Upgrade, Unified Request Decoding, Core HTTP/OpenAPI Fixes & Governance` | `#53`, `#54`, `#55`, `#56`, `#57`, `#58` |
+| [vein-v030-roadmap.md](./vein-v030-roadmap.md) | `Implemented` | `v0.3.0 — Blood 0.0.26 Upgrade, Unified Request Decoding, Core HTTP/OpenAPI Fixes & Governance` | `#53`, `#54`, `#55`, `#56`, `#57`, `#58` |

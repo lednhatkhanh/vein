@@ -56,9 +56,7 @@ fn dispatch_sse(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Reques
                 .with_frame(vein.http.sse_json_frame<ChatMessage>("welcome", lid, ChatMessage { room: "general", text: "connected" }))
         },
         ROUTE_SSE_QUERY => {
-            let filter = try { std.json.decode_bytes<FeedFilterInput>(req.body_bytes())? } catch {
-                std.json.Bad { .. } => fail vein.core.unprocessable("invalid_filter", "expected JSON object with room"),
-            }
+            let filter = vein.http.decode_json_bytes<FeedFilterInput>(req.body_bytes())?
             let room = if filter.room.trim().is_empty() { "general" } else { filter.room.trim() }
             vein.http.SseStart {}
                 .with_topic(room)

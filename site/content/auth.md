@@ -50,7 +50,7 @@ reg.add_op(vein.core.OpDef {
     kind: .Query,
     doc: "Tenant-scoped RFC 10008 QUERY endpoint",
     input_type: .Some("SearchItemsInput"),
-    output_type: "SearchItemsOutput",
+    output_type: .Some("SearchItemsOutput"),
     idempotent: true,
     http: .Some(vein.core.HttpBinding { method: "QUERY", path: "/items/search", lane: .Worker }),
     security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },
@@ -95,7 +95,7 @@ provide {
 }
 ```
 
-Always configure your proxy to **strip** client-supplied `X-Auth-Subject`, `X-Auth-Scopes`, `X-Auth-Tenant`, and `X-Vein-Proxy-Secret` before setting trusted values. See [Production Security & Proxies](/docs/security) for Caddy configs.
+Always configure your proxy to **strip** client-supplied `X-Auth-Subject`, `X-Auth-Scopes`, `X-Auth-Tenant`, and `X-Vein-Proxy-Secret` before setting trusted values. `ProxyAuth` fails closed on duplicate or non-UTF-8 auth headers. See [Production Security & Proxies](/docs/security) for Caddy, nginx, and Envoy configs.
 
 ## 3. Cookie Sessions & Passwords (`vein.auth`)
 
@@ -120,7 +120,7 @@ pub layer SessionResolverSqlite(
 
 ### Hash & Verify Passwords Safely
 
-`PasswordHasher` enforces concurrency caps so login bursts cannot exhaust server RAM, and `verify_optional` executes a dummy PHC check when an email does not exist so timing does not leak account existence:
+`PasswordHasher` enforces concurrency caps so login bursts cannot exhaust server RAM, and `verify_optional` executes a dummy PHC check when an email does not exist so timing does not leak account existence (malformed stored PHC strings log `argon2_phc_rejected` correlated with `ctx.trace` when active):
 
 ```blood
 let hasher = vein.auth.PasswordHasher.new(
@@ -210,7 +210,9 @@ let token = vein.auth.sign_jwt(jwt_cfg, vein.auth.JwtClaims {
 })?
 ```
 
-Prefer asymmetric keys? Use `JwtSigningKey.Ed25519Seed { kid, seed_b64url }` with a raw 32-byte seed encoded as unpadded base64url (43 chars). `JwtVerifyKey.Ed25519Seed` derives its public key automatically, or pass `JwtVerifyKey.Ed25519Public` to verifier-only services. Duplicate `Authorization` headers are rejected with `401`.
+Prefer asymmetric keys? Use `JwtSigningKey.Ed25519Seed { kid, seed_b64url }` with a raw 32-byte seed encoded as unpadded base64url (43 chars). `JwtVerifyKey.Ed25519Seed` derives its public key automatically, or pass `JwtVerifyKey.Ed25519Public` to verifier-only services. Duplicate or non-UTF-8 `Authorization` headers are rejected with `401`.
+
+> **`401 WWW-Authenticate` is opt-in:** Vein omits `WWW-Authenticate` on `401 Unauthorized` responses by default so multi-scheme APIs and browser sessions don't trigger unwanted browser basic-auth prompts or leak scheme details. Attach a `WWW-Authenticate` header explicitly in a wrapping layer or handler if your clients expect an RFC 9110 §15.5.2 challenge.
 
 Stack `SessionAuth` and `JwtAuth` together inside `provide`:
 

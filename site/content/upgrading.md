@@ -1,100 +1,115 @@
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.23`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.26`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-Vein `v0.2.0` tightens the everyday HTTP surface, makes `QUERY` caching ready for multi-pod deployments, turns OTLP export into an explicit opt-in, and simplifies in-app authentication so Vein never owns your database schema.
+Vein `v0.3.0` upgrades to **Blood `0.0.26`**, shrinks `vein.trace` to 3 capabilities, unifies HTTP header/JSON/query/form decoding with zero raw header echo, enforces pre-buffering `413 Content Too Large`, makes `OpDef.output_type` symmetric (`Option<str>`), hardens Layer 0 reverse-proxy templates, and prunes unused pre-alpha surfaces.
 
-## What's New in `v0.2.0`
+## What's New in `v0.3.0`
 
-- **Standard-web helpers** — `path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, safe same-origin `redirect`, dotfile-guarded `serve_static`, unconditional `X-Content-Type-Options: nosniff` (including SSE `200` and WebSocket `101`), and `merge_vary_header`. See [Forms, Params & Static Files](/docs/web).
-- **Multi-pod `QUERY` caching & binary payloads** — pod-local `QueryCache.invalidate_route`, deterministic cross-pod `std.hash.Xxh64` weak `ETag`s (`304` parity), and binary `QUERY` bodies via `http.Body.Bytes`. See [RFC 10008 HTTP `QUERY`](/docs/http-query).
-- **1-to-1 route binding** — `Registry.add_probes()` + `routes_from_registry(reg, entries)?` + `require_route(routes, id)?` keep your schema and router strictly aligned at startup.
-- **Explicit opt-in OTLP** — `svc.serve()` no longer requires `http.Client.Host` or spawns background OTLP work unless you set `enable_otlp: true` and call `svc.serve_with_otlp()`.
-- **Pre-`.Public` CSRF protection** — `AuthLayer` now enforces `CsrfMode` (`.Auto`, `.RequireBrowserOrigin`, `.Exempt`) even on `.Public` routes like `POST /login/form`.
-- **Schema-less `vein.auth`** — replace the old session store abstraction with a 1-method `SessionResolver`, linear `SessionToken`, timing-safe `PasswordHasher.verify_optional`, and split `JwtSigningKey` / `JwtVerifyKey` with multi-audience support. See [Auth, Sessions & JWTs](/docs/auth).
-- **Secrets from the environment** — `vein.config.env_secret("NAME")` reads secrets directly from `std.sys.Env`, bypassing `.env` and TOML files.
-- **New runtime knobs** — `VEIN_MAX_BODY_BYTES`, `VEIN_QUERY_CACHE_MAX_BYTES`, and `VEIN_OTLP_SHUTDOWN_TIMEOUT_MS`.
+- **Blood `0.0.26` toolchain & idioms** — upgraded lockfile, stdlib primitives (`std.text.ascii_lower`, `Bytes.push_u64_be`/`push_u16_be`, `std.json.encode_pretty`), and Blood `0.0.26` syntax across the entire repository.
+- **3-cap `vein.trace`** — splitting OTLP HTTP transport into `pkg/vein/http` (`otel.http`) shrinks `vein.trace` to `[.Clock, .Random, .Env]` and moves `ClientPropagator`, `inject_trace_headers`, and `sanitize_url_credentials` to `vein.http`.
+- **Fail-closed header checks & unified decoding** — multi-header parsing (`traceparent`, `tracestate`, `baggage`, `Origin`, WS upgrade, `Authorization`, `ProxyAuth`, `Content-Type`, multi-`Accept`), `vein.http.decode_json_bytes<T>`, plain `Violations` paths (replacing `"$.*"`), `400`/`422`/`406` parity, and zero raw header/key/value echo.
+- **Pre-buffering `413 Content Too Large`** — rejects oversized `Content-Length` before buffering via `Exchange.check_head` with RFC 9457 `413 payload_too_large`, `X-Request-Id`, `AccessRecord (bytes_in: 0)`, root span size attributes, and `HarnessConfig.max_body_bytes` for tests.
+- **Symmetric `OpDef.output_type: Option<str> = .None`** — `204 No Content` and bodyless `3xx` redirects omit OpenAPI `content` cleanly instead of requiring placeholder structs like `EmptyOutput`.
+- **Hardened Layer 0 proxies & `vein doctor --strict`** — 1 MiB body caps in Caddy/nginx, header-stripping fixes in nginx/Envoy, and expanded `vein doctor --strict` bans for unaudited crypto, TLS, QUIC, and native `pkg/http` TLS APIs.
+- **Pre-alpha pruning** — removed unused `Context.deadline_ns` and `vein new --preset <git-url>` (dropping `.Process` from `vein-cli`).
 
-## Breaking Changes: Before & After
+## Breaking Changes: Before & After (`v0.2.0` → `v0.3.0`)
 
-| Area | Before (`v0.1.x`) | Now (`v0.2.0`) |
+| Area | Before (`v0.2.0`) | Now (`v0.3.0`) |
 |---|---|---|
-| Route binding | `RouteSpec.from_op(...)` + `verify_registry_routes` | `reg.add_probes()` + `routes_from_registry(reg, entries)?` + `require_route` |
-| Extractors | `path_str` / `path_u64` / `query_*` | `path_param<T>`, `decode_query<Q>`, `decode_form<Q>` |
-| `QueryCache` | `QueryCache.new(sip_key, max_entries, ttl_ns, stale_ns)` | `QueryCache.new(sip_key, svc.query_cache_config())` |
-| OTLP tracing | Ambient `OTEL_EXPORTER_OTLP_ENDPOINT` + `Tracer.BatchWithProbes` | `svc.serve()` (no `http.Client.Host`) or `enable_otlp: true` + `svc.serve_with_otlp()`; use `Tracer.Batch` |
-| Sessions | `SessionStore` / `StoredSession` / `create_session` / `rotate_session` / `revoke_session` | 1-method `SessionResolver` + `mint_session_token()` / `SessionToken` |
-| Passwords | `PasswordHasher.verify_password` | `vein.auth.verify_optional(hasher, ctx, password, stored_phc)?` |
-| JWT keys | `JwtKey` (64-hex Ed25519) + single `audience` | `JwtSigningKey` / `JwtVerifyKey` (32-byte base64url-no-pad Ed25519) + `accepted_audiences` / `default_audience` |
-| Route tests | Recompiled routes on every request | `TestExchange(config, compiled)` compiles once per `with_app` (automatic via `vein.test.with_app`) |
+| Toolchain & grants | `toolchain: "0.0.23"`, `vein.trace` 8 caps | `toolchain: "0.0.26"`, `vein.trace` 3 caps `[.Clock, .Env, .Random]`, standalone `Grant { via: ["vein.http", "otel.http"], ... }` |
+| String sanitizer | `vein.log.sanitize_str` | `vein.core.sanitize_str` (pure `caps: []`; strips Unicode bidi controls and bare `ESC`) |
+| ASCII lowercase helper | `vein.http.ascii_lower_byte` | `std.text.ascii_lower` |
+| Outbound trace propagation | `vein.trace.{ClientPropagator, inject_http, sanitize_url_credentials}` | `vein.http.{ClientPropagator, inject_trace_headers, sanitize_url_credentials}` |
+| Span status, shims & dropped metric | `otel.SpanStatus { code, description }` struct; `dropped_spans_total`; `to_log_span_context`/`to_log_span_id`/`from_log_span_context` | `otel.SpanStatus` enum (`.Unset \| .Ok \| .Error(str)`); use `proc.stats().dropped`; shims removed |
+| OTLP export helpers & compression | Public `vein.trace` OTLP export helpers; gzip default | Internal to `vein.http` (`ServiceRuntime.serve_with_otlp`); `.Identity` default (`OTEL_EXPORTER_OTLP_COMPRESSION=gzip` to opt in) |
+| `OpDef.output_type` | `output_type: str` (required placeholder structs on `204`/`303`) | `output_type: Option<str> = .None` (`.Some("Type")` for body-bearing ops; `.None` for `204`/bodyless redirects) |
+| Validation & JSON decoding | `"$.field"` `Violations` paths; raw `std.json.decode_bytes` | Plain `"field"` paths; `vein.http.decode_json_bytes<T>` with unified `400`/`422` mapping |
+| `Context` | `ctx.deadline_ns: u64` | Removed (unused) |
+| `vein new --preset` | `minimal \| production-proxy \| <git-url>` | `minimal \| production-proxy` only (`vein-cli` drops `.Process`) |
+| `Copy`-enum `as_str` | `as_str() -> str` | **Unchanged** (passes Blood `0.0.26` lexicon lint with 0 warnings) |
 
-## Step-by-Step Migration Checklist
+## Step-by-Step Migration Checklist (`v0.2.0` → `v0.3.0`)
 
-### 1. Bind Routes 1-to-1 with `routes_from_registry`
+### 1. Upgrade to Blood `0.0.26` & Update `package.blood`
 
-```blood
-// In schema.blood
-reg.add_probes()
-
-// In app.blood
-let routes = vein.http.routes_from_registry(api_registry(), [
-    vein.http.RouteEntry { op_name: "list_tasks", id: ROUTE_LIST_TASKS },
-    vein.http.RouteEntry { op_name: "search_tasks", id: ROUTE_SEARCH_TASKS },
-])?
-let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_TASKS)?
-```
-
-> **Tip:** `routes_from_registry` rejects missing operations, duplicate route IDs, and path parameter mismatches at startup before your server opens a socket.
-
-### 2. Switch to Standard-Web Extractors
+Pin `toolchain: "0.0.26"`, update Vein tags to `v0.3.0`, narrow `vein.trace` to `[.Clock, .Env, .Random]`, and add the `otel.http` grant on standalone packages:
 
 ```blood
-// Before
-let id = vein.http.path_u64(req, 0u64)?
-let done = vein.http.query_bool(req, "done")?
-
-// After
-let id = vein.http.path_param<u64>(req, 0u64, "id")?
-let filter = vein.http.decode_query<ListTasksQuery>(req)?
-```
-
-### 3. Construct `QueryCache` After `ServiceRuntime.init`
-
-```blood
-let qc = vein.http.QueryCache.new(sip_key, svc.query_cache_config())?
-defer { qc.close(); qc.release() }
-```
-
-Use `VEIN_QUERY_CACHE_MAX_BYTES` (for example `33554432` for 32 MiB) to size the pod-local cache. On local writes that invalidate cached queries, call `qc.invalidate_route(ROUTE_SEARCH_TASKS)?`.
-
-### 4. Opt Into OTLP Explicitly
-
-If your service does **not** export OTLP spans, drop `http.Client.Host` from your `main.blood` `provide` block and keep calling `svc.serve()`. If you **do** export OTLP spans:
-
-```blood
-let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
-    name: "my-api",
-    registry: .Some(api_registry()),
-    enable_otlp: true,
-}) {
-    .Run(s) => s,
-    .Exit(code) => return code,
+Package {
+    toolchain: "0.0.26"
+    // ...
+    deps: [
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
+        Dep { name: "vein.trace", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/trace" }, caps: [.Clock, .Env, .Random] }
+        Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
 }
-// ...
-svc.serve_with_otlp()
 ```
 
-### 5. Update `vein.auth` Call Sites
+### 2. Update Moved Tracing, Sanitizer & Helper Symbols
 
-- Read signing secrets with `vein.config.env_secret("JWT_SIGNING_KEY")`.
-- Pass `JwtSigningKey.Ed25519Seed { kid, seed_b64url }` (or `Hs256`/`Hs384`/`Hs512`) and `JwtVerifyKey.Ed25519Public` / `Ed25519Seed` / `Hs*`.
-- Set both `accepted_audiences` and `default_audience` on `JwtConfig`.
-- Implement the 1-method `vein.auth.SessionResolver` against your own database table and mint tokens with `vein.auth.mint_session_token()?`.
-- Use `vein.auth.verify_optional(hasher, ctx, password, stored_phc)?` so unknown emails perform the same dummy password check as known emails.
-- Set `csrf_mode: .RequireBrowserOrigin` on HTML form login `RouteEntry` items.
+```blood
+// Before (v0.2.0)
+let clean = vein.log.sanitize_str(raw)
+let res = provide { vein.trace.ClientPropagator(ctx.clone(), ["tenant"]) } {
+    try http.Client.execute(req)
+}
 
-### 6. Verify Your Upgrade
+// After (v0.3.0)
+let clean = vein.core.sanitize_str(raw)
+let res = provide { vein.http.ClientPropagator(ctx.clone(), ["tenant"]) } {
+    try http.Client.execute(req)
+}
+```
+
+If you construct `otel.SpanStatus` directly, update call sites to Blood `0.0.26`'s enum variants (`.Unset`, `.Ok`, `.Error(msg)`), and read dropped batch spans via `proc.stats().dropped`. If your OTLP collector requires gzip payloads, set `OTEL_EXPORTER_OTLP_COMPRESSION=gzip` explicitly.
+
+### 3. Update `OpDef.output_type` & Regenerate `openapi.json`
+
+Wrap body-bearing `output_type` strings in `.Some(...)` and use `.None` (default) for `204 No Content` and bodyless `3xx` redirects:
+
+```blood
+reg.add_op(vein.core.OpDef {
+    name: "create_task",
+    kind: .Mutation,
+    doc: "Create a task",
+    input_type: .Some("CreateTaskInput"),
+    output_type: .Some("Task"),
+    http: .Some(vein.core.HttpBinding { method: "POST", path: "/tasks", lane: .Worker, success_status: 201u16 }),
+})
+reg.add_op(vein.core.OpDef {
+    name: "delete_task",
+    kind: .Mutation,
+    doc: "Delete a task",
+    // output_type defaults to .None for 204 No Content
+    http: .Some(vein.core.HttpBinding { method: "DELETE", path: "/tasks/{id}", lane: .Worker, success_status: 204u16, produced_media_types: [] }),
+})
+```
+
+### 4. Switch `Violations` Paths & Byte JSON Decoding
+
+Replace `"$.field"` paths with plain `"field"` paths so `Violations`, `decode_json<T>`, `decode_query<Q>`, and `decode_form<Q>` emit consistent field names, and use `vein.http.decode_json_bytes<T>(raw_body)` inside `QueryCache` callbacks and SSE `QUERY` handlers:
+
+```blood
+let input = vein.http.decode_json_bytes<SearchInput>(raw_body)?
+let v = vein.core.Violations.new()
+v.require_non_empty("title", input.title)
+v.finish("empty_title", "title must not be empty")?
+```
+
+### 5. Verify Your Upgrade
 
 ```sh
 blood check && blood lint && blood test
 vein openapi --check --json
 vein doctor --strict --json
 ```
+
+---
+
+## Previous Release Highlights (`v0.2.0`)
+
+Upgrading from `v0.1.x`? First adopt `v0.2.0`'s standard-web extractors (`path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`, `serve_static`), `routes_from_registry` + `Registry.add_probes()`, pod-local `QueryCache.new(sip_key, svc.query_cache_config())`, explicit opt-in `svc.serve_with_otlp()`, `vein.config.env_secret`, and schema-less `vein.auth` (`SessionResolver`, `mint_session_token`, `verify_optional`, split `JwtSigningKey`/`JwtVerifyKey`), then apply the `v0.3.0` checklist above.

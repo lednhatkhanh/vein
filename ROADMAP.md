@@ -2,16 +2,16 @@
 
 > **Strategic Roadmap & Milestone Index:** Authoritative high-level roadmap and completed `v0.1.0` archive. **Post-`v0.1.0` live task tracking lives in [GitHub Issues](https://github.com/lednhatkhanh/vein/issues) and [Milestones](https://github.com/lednhatkhanh/vein/milestones)** (see [.agents/workflow.md](./.agents/workflow.md)). Do not create shadow `TODO.md` files.
 >
-> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-024`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
+> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-025`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [AGENTS.md](./AGENTS.md) (rules & work-loop).
 
 ## Current Status
 
 | Field | Value |
 |---|---|
-| **Toolchain** | `blood 0.0.23` (`#d1b78d0b`, store vintage `#ce5d0f30`) |
-| **Latest Release** | **`v0.2.0`** — pre-alpha release ready to tag ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
-| **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `Backlog — Future Tracks`) |
-| **Active Milestone** | **`v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics`** ([`#25`](https://github.com/lednhatkhanh/vein/issues/25)–[`#29`](https://github.com/lednhatkhanh/vein/issues/29) & stabilization [`#38`](https://github.com/lednhatkhanh/vein/issues/38)–[`#41`](https://github.com/lednhatkhanh/vein/issues/41); [`docs/designs/vein-v020-boundary.md`](./docs/designs/vein-v020-boundary.md), [`docs/designs/vein-v020-stabilization.md`](./docs/designs/vein-v020-stabilization.md)) |
+| **Toolchain** | `blood 0.0.26` (`#26b18274`, store vintage `#33f2e756`) |
+| **Latest Release** | **`v0.3.0`** — pre-alpha release ready to tag ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
+| **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `v0.3.0`, `Backlog — Future Tracks`) |
+| **Active Milestone** | **`v0.3.0 — Blood 0.0.26 Upgrade, Unified Request Decoding, Core HTTP/OpenAPI Fixes & Governance`** ([`#53`](https://github.com/lednhatkhanh/vein/issues/53)–[`#58`](https://github.com/lednhatkhanh/vein/issues/58); [`docs/designs/vein-v030-roadmap.md`](./docs/designs/vein-v030-roadmap.md), `ADR-025`) |
 | **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh [pr|deep]` — enforced in GitHub Actions CI across `linux-x86_64`, `linux-arm64`, and `macos-arm64` |
 
@@ -243,6 +243,7 @@ Tracked in [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog —
 ## Continuous Latest-Blood Upgrade Playbook
 
 1. **Bump:** `blood update`, then read `~/.blood/toolchains/<new>/share/migrations/UPGRADE.md` and `api-diff.txt`.
-2. **Refactor directly:** update `pkg/vein/http/adapter.blood` and affected callers with zero shims or `#cfg` branches.
-3. **Sync docs:** update `## Current Status` here plus `README.md`, `PLAN.md`, `docs/DECISIONS.md`, `AGENTS.md`, `skills/vein/SKILL.md`, and `vein guide`.
-4. **Verify:** `./scripts/regen.sh && ./scripts/check.sh`.
+2. **Audit `STOP-GAP(blood)` workarounds:** run `grep -rn 'STOP-GAP(blood)' pkg/ cmd/` and delete every temporary Layer 2 workaround whose upstream Blood primitive has landed (`ADR-025`).
+3. **Refactor directly:** update `pkg/vein/http/adapter.blood`, `blood rewrite --pass`, `blood lint --fix`, and affected callers with zero shims or `#cfg` branches.
+4. **Sync docs:** update `## Current Status` here plus `README.md`, `PLAN.md`, `docs/DECISIONS.md`, `AGENTS.md`, `skills/vein/SKILL.md`, `site/`, and `vein guide`.
+5. **Verify:** `./scripts/regen.sh && ./scripts/check.sh && ./scripts/security-check.sh pr`.

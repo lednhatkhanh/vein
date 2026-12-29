@@ -403,7 +403,6 @@ test "Context.with_principal preserves correlation envelope" {
     }
     ctx.trace_state = "vendor=1"
     ctx.baggage.push(("tenant", "acme"))
-    ctx.deadline_ns = 999u64
     ctx.cancelled = true
 
     let authed = ctx.with_principal(Principal { subject: "alice", scopes: ["read"] })
@@ -411,7 +410,6 @@ test "Context.with_principal preserves correlation envelope" {
     assert authed.protocol == .Loopback
     assert authed.trace_state == "vendor=1"
     assert authed.baggage_get("tenant") == .Some("acme")
-    assert authed.deadline_ns == 999u64
     assert authed.cancelled
     assert authed.is_sampled()
     match authed.principal {

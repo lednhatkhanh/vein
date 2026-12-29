@@ -1,9 +1,9 @@
-Focused, task-oriented guides for **Vein `v0.2.0`** on **Blood `v0.0.23`**. Every guide is also available as raw Markdown under `/docs/<slug>.md`, and core topics are mirrored offline via `vein guide <topic>`.
+Focused, task-oriented guides for **Vein `v0.3.0`** on **Blood `v0.0.26`**. Every guide is also available as raw Markdown under `/docs/<slug>.md`, and core topics are mirrored offline via `vein guide <topic>`.
 
 ## Getting Started
 
 - [Quickstart](/docs/quickstart) — scaffold a service with `vein new`, wire `ServiceRuntime`, and run it in five minutes
-- [What's New & Upgrading](/docs/upgrading) — `v0.2.0` highlights and Before/After migration checklist
+- [What's New & Upgrading](/docs/upgrading) — `v0.3.0` highlights and Before/After migration checklist
 - [How Vein Works](/docs/architecture) — request pipeline, packages, and why explicit Blood capabilities matter
 - [AI Agents & `SKILL.md`](/docs/agent-setup) — live signatures, `/llms.txt`, and deterministic agent workflows
 

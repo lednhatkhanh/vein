@@ -3,6 +3,30 @@
 All notable changes to Vein are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-29
+
+Pre-alpha release upgrading directly to **Blood `v0.0.26`** (`#26b18274`, store vintage `#33f2e756`), splitting `otel`/`otel.http` to narrow `vein.trace` to 3 capabilities, hardening header checks and unified `400`/`422`/`406` decoding, adding pre-buffering `413 Content Too Large`, making `OpDef.output_type` optional, hardening Layer 0 proxy templates, pruning pre-alpha dead weight, and recording **`ADR-025`** (`docs/designs/vein-v030-roadmap.md`, Issues `#53`–`#58`).
+
+### Added
+- **Blood `0.0.26` `otel`/`otel.http` split & observability fields:** `vein.http.{ClientPropagator, inject_trace_headers, sanitize_url_credentials}` over `otel.http`, `vein.core.sanitize_str` (ANSI/ECMA-48/bidi/C0/C1), `vein.error.code` on `4xx`/`5xx` root spans (`SpanStatus.Unset` on `4xx`), structured OTLP export/flush failure fields (`error_kind`, `http_status`, `retryable`, `dropped`, `export_errors`, sanitized `error_detail`), `ctx.trace` + `request_id` on `argon2_phc_rejected`, and TOML `#6562` array-replacement test coverage.
+- **Fail-closed header checks & unified `400`/`422`/`406` decoding:** `pkg/vein/http/headers.blood` (`// STOP-GAP(blood)`) wired across `traceparent`/`tracestate`/`baggage` (`otel.Baggage.Parser`), CORS `apply_cors_to_head`, WebSocket upgrade validation, `JwtAuth`, `ProxyAuth`, `Content-Type`, and RFC 9110 §5.3 multi-`Accept` combination; `vein.http.decode_json_bytes<T>` with O(1) `> 256B` reject and `<= 64B` UTF-8-safe `sanitize_field_path`; `*+json` canonicalization in `QueryCache`; and `@tag("fuzz")` target covering `decode_json_bytes` & `sanitize_field_path`.
+- **Pre-buffering `413` & `HarnessConfig.max_body_bytes`:** `CompiledRoutes.default_max_body` and `resolve_route_max_body` normalizing zero-body/WS limits and rejecting conflicts; pre-buffering RFC 9457 `413 payload_too_large` in `check_request_head` (`bytes_in == 0`, clamped `vein.http.max_body_bytes`/`http.request.body.size`/`vein.error.code` span attributes); `HarnessConfig.max_body_bytes` threaded through `with_app` into `CompiledRoutes.compile` and `http.TestServer`.
+- **Symmetric `OpDef.output_type: Option<str> = .None`:** full `Registry.validate` matrix (`missing_output_type`, `unexpected_output_type`, `unexpected_produced_media_types` on `204`, bodyless vs. body-bearing redirects, `BidiStream`, non-HTTP ops); OpenAPI `3.2.0` omits response `content` on `.None`; removed `EmptyOutput` from `examples/auth-api`.
+- **Layer 0 proxy hardening & expanded `vein doctor --strict`:** `request_body { max_size 1MiB }` in `templates/production-proxy/Caddyfile` (byte-identical with `vein new --preset production-proxy`), `client_max_body_size 1m;` + repeated per-`location` auth-header clearing in `nginx.conf`, `envoy.filters.http.header_mutation` first in `envoy.yaml` (without `buffer`), and expanded `vein doctor --strict` bans across `deps` & `test_deps` for `crypto*`/`tls*`/`http.tls`/`http.h3`/`quic*`/`jwt`/`bls`/`kzg`/`merkle`/`secp256k1`, native `pkg/http` TLS hooks, `std.hash.Blake3`, and `Secret.ed25519_*`.
+- **Governance:** version-independent `docs/PHILOSOPHY.md` with binary Wait-for-Upstream & `// STOP-GAP(blood)` rules, `ADR-025`, and `STOP-GAP(blood)` audit step in `ROADMAP.md`.
+
+### Changed
+- Upgraded workspace, CI (`setup-blood`), and `vein new` scaffolds to **Blood `0.0.26`** (`#26b18274`, store vintage `#33f2e756`); migrated to unified `std.log.SpanContext`, `SpanContext.child`, `Option<otel.TraceContext>`, `otel.SpanStatus`, Blood `0.0.26`'s `.Identity` OTLP default, and 9 Blood `0.0.26` stdlib primitives (`Bytes.push_u64_be`, `Bytes.push_u16_be`, `Bytes.consume`, `std.text.fmt_hex_u64`, `std.text.ascii_lower`, `std.text.ascii_lower_str`, `std.enc.hex_nibble`, `std.u64.checked_mul`, `std.json.encode_pretty`) plus automated `blood rewrite --pass` & `blood lint --fix`.
+- Narrowed `pkg/vein/trace` to `caps: [.Clock, .Random, .Env]` (dropping `http` and `vein.log` deps) and narrowed `cmd/vein-cli` to `caps: [.Fs, .Env, .Stdio, .Clock]` (`.Process`-free).
+- Aligned `Violations` paths across examples, benchmarks, and tests from `"$.<field>"` to plain `"<field>"`, removed raw header/key/field-value echo from `codec.blood`, `extract.blood`, and `query_cache.blood`, and removed `"in v0.2.0"` from `.Spool`/`.Pipe` route errors.
+
+### Removed
+- Deleted `vein.log.sanitize_str` (moved to `vein.core.sanitize_str`), `vein.http.ascii_lower_byte` (replaced by `std.text.ascii_lower`), `vein.trace.dropped_spans_total` (use `proc.stats().dropped`), `vein.trace.{to_log_span_context, to_log_span_id, from_log_span_context}` shims, `Context.deadline_ns`, `examples/auth-api` `EmptyOutput`, `vein new --preset <git-url>` cloning, and superseded draft specs `docs/designs/vein-v030-{blood-024-decoding,web-files}.md`.
+
+### Fixed
+- Fixed `vein.core.sanitize_str` bare-`ESC` slicing before multi-byte UTF-8 (`\x1bé -> "é"`), blocked `\x1b\x1b[...` escape smuggling, and stripped all 12 Unicode bidi controls (`U+061C`, `U+200E..=U+200F`, `U+202A..=U+202E`, `U+2066..=U+2069`) without replacement bytes.
+- Fixed `register_compiled_routes` to pass `max_bytes: .None` on default-capped routes so `Exchange.check_head` emits RFC 9457 `413 payload_too_large` + telemetry before Layer 1's bare `413`, while `http.Config.max_body` enforces the identical cap on chunked bodies.
+
 ## [0.2.0] - 2026-12-27
 
 Pre-alpha release consolidating `v0.1.1` work (`pkg/vein/auth`, `site/`), framework boundary cleanup, multi-pod caching, standard-web ergonomics (`ADR-024`, `docs/designs/vein-v020-boundary.md`), POSIX platform matrix, CI/test hardening, and runtime fixes (`docs/designs/vein-v020-stabilization.md`).

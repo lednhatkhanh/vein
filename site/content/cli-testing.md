@@ -28,7 +28,7 @@ provide {
                 .header("X-Auth-Subject", "alice")
                 .header("X-Auth-Scopes", "tasks:read tasks:write")
                 .header("Content-Type", "application/json")
-                .body_json("{\"title\":\"Ship Vein v0.2.0\"}")
+                .body_json("{\"title\":\"Ship Vein v0.3.0\"}")
         )
         let created = vein.test.expect_json<Task>(created_res, 201u16)?
         assert created.owner == "alice"
@@ -73,7 +73,7 @@ provide {
 }
 ```
 
-`vein.test.App` also provides `put_json`, `patch_json`, `delete`, and typed `put_json_of<T>`, `patch_json_of<T>`, and `query_json_of<T>`.
+`vein.test.App` also provides `put_json`, `patch_json`, `delete`, and typed `put_json_of<T>`, `patch_json_of<T>`, and `query_json_of<T>`. Set `HarnessConfig { max_body_bytes: limit }` to test pre-buffering `413 Content Too Large` responses deterministically.
 
 > **Tip:** `Harness.Runtime` already supplies a no-op `http.SseHub` — don't nest `http.SseHub.MemoryWithKey` in the same `provide` block.
 
@@ -114,7 +114,7 @@ vein --version
 
 | Command | Key Flags | Exit Codes |
 |---|---|---|
-| `vein new <name>` | `--dir`, `--preset minimal\|production-proxy\|<git-url>`, `--dry-run`, `--diff`, `--force`, `--json` | `0` ok / `3` refused |
+| `vein new <name>` | `--dir`, `--preset minimal\|production-proxy`, `--dry-run`, `--diff`, `--force`, `--json` | `0` ok / `2` usage / `3` refused |
 | `vein map` | `--registry-json`, `--filter`, `--json` | `0` ok / `1` I/O error |
 | `vein openapi` | `--registry-json`, `--out`, `--check`, `--dry-run`, `--json` | `0` ok / `2` drift |
 | `vein doctor` | `--root`, `--strict`, `--json` | `0` ok / `2` strict security failure |

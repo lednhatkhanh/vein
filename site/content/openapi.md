@@ -3,20 +3,21 @@ Hand-maintained OpenAPI YAML goes stale the afternoon you ship it. In Vein, **Op
 ## What Vein Exports Automatically
 
 - **Typed path & query parameters** from `vein.core.ParamDef` (e.g., `.Int64` → `"type": "integer"`)
+- **Symmetric optional output (`OpDef.output_type: Option<str> = .None`)** — `204 No Content` and bodyless `3xx` redirects omit `content` cleanly without dummy `EmptyOutput` structs
 - **HTTP `QUERY` methods** plus opt-in legacy `POST` aliases (`<op>_post_compat`) with `deprecated: true`
 - **HTML forms & HTML responses** (`application/x-www-form-urlencoded` request bodies, `text/html` responses)
 - **Server-Sent Events** (`text/event-stream` with `itemSchema`)
 - **WebSockets** (`101 Switching Protocols` with `Sec-WebSocket-Accept`)
 - **Security schemes & per-operation requirements** matching `AuthLayer` exactly
 
-## Declare Typed `path_params` & `query_params`
+## Declare Typed `path_params`, `query_params` & `output_type`
 
 ```blood
 reg.add_op(vein.core.OpDef {
     name: "list_tasks",
     kind: .Query,
     doc: "List tasks belonging to the authenticated principal",
-    output_type: "TaskListOutput",
+    output_type: .Some("TaskListOutput"),
     idempotent: true,
     http: .Some(vein.core.HttpBinding {
         method: "GET",
@@ -31,12 +32,28 @@ reg.add_op(vein.core.OpDef {
     name: "get_task",
     kind: .Query,
     doc: "Fetch a single task by ID",
-    output_type: "Task",
+    output_type: .Some("Task"),
     idempotent: true,
     http: .Some(vein.core.HttpBinding {
         method: "GET",
         path: "/tasks/{id}",
         lane: .Worker,
+        path_params: [
+            vein.core.ParamDef { name: "id", kind: .Int64, required: true, doc: "Task ID" },
+        ],
+    }),
+})
+reg.add_op(vein.core.OpDef {
+    name: "delete_task",
+    kind: .Mutation,
+    doc: "Delete a task (204 No Content omits response content in OpenAPI)",
+    // output_type defaults to .None
+    http: .Some(vein.core.HttpBinding {
+        method: "DELETE",
+        path: "/tasks/{id}",
+        lane: .Worker,
+        success_status: 204u16,
+        produced_media_types: [],
         path_params: [
             vein.core.ParamDef { name: "id", kind: .Int64, required: true, doc: "Task ID" },
         ],

@@ -12,7 +12,7 @@ reg.add_op(vein.core.OpDef {
     kind: .Query,
     doc: "Search tasks belonging to the authenticated principal via RFC 10008 QUERY",
     input_type: .Some("SearchTasksInput"),
-    output_type: "TaskListOutput",
+    output_type: .Some("TaskListOutput"),
     idempotent: true,
     http: .Some(vein.core.HttpBinding {
         method: "QUERY",
@@ -103,10 +103,11 @@ sequenceDiagram
 
 | Status | Trigger | Key Response Headers |
 |---|---|---|
-| `400` | Missing or malformed `Content-Type` (no sniffing) | `Content-Type: application/problem+json` |
-| `415` | Unsupported request media type | `Accept-Query: application/json` (RFC 9651) |
-| `406` | Unsatisfiable `Accept` negotiation | `Content-Type: application/problem+json` |
-| `422` | Duplicate JSON keys, depth overflow, trailing bytes, or `Violations` | `Content-Type: application/problem+json` |
+| `400` | Missing/malformed `Content-Type` (no sniffing), duplicate JSON keys, depth overflow, or trailing bytes | `Content-Type: application/problem+json` |
+| `413` | `Content-Length` exceeds route cap (rejected before buffering) | `Content-Type: application/problem+json` |
+| `415` | Unsupported request media type (`application/json` and `*+json` supported) | `Accept-Query: application/json` (RFC 9651) |
+| `406` | Unsatisfiable multi-`Accept` negotiation | `Content-Type: application/problem+json` |
+| `422` | Missing/unknown/wrong-type JSON field (`decode_json_bytes<T>`) or `Violations` | `Content-Type: application/problem+json` |
 | `304` | Weak or list `If-None-Match` match (cross-pod `Xxh64`) | `ETag`, merged `Vary: Accept`, `Cache-Control`, `Deprecation`/`Sunset` |
 | `200` | Successful query (binary-safe, `scope_key`-isolated) | `Cache-Control: private`, merged `Vary: Accept`, `ETag`, `X-Request-Id` |
 | `200` (`POST`) | Opt-in `compat_post_fallback` via `classify_route_id` | `Deprecation: @<epoch>` (RFC 9745), `Sunset` (RFC 8594) |

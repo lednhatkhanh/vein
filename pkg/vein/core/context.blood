@@ -46,7 +46,6 @@ pub struct Context {
     pub parent_span_id: Option<std.log.SpanId> = .None
     pub trace_state: str = ""
     pub baggage: Vec<(str, str)> = []
-    pub deadline_ns: u64 = 0u64
     pub cancelled: bool = false
 }
 
@@ -101,7 +100,6 @@ pub fn Context.with_principal(move ctx: Context, move principal: Principal) -> C
         parent_span_id: ctx.parent_span_id,
         trace_state: ctx.trace_state,
         baggage: ctx.baggage,
-        deadline_ns: ctx.deadline_ns,
         cancelled: ctx.cancelled,
     }
 }

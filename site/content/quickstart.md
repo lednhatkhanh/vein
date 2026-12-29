@@ -1,8 +1,8 @@
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.23`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.26`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-Go from an empty directory to a running, tested **Vein `v0.2.0`** API with OpenAPI `3.2.0`, strict JSON validation, and graceful shutdown in about five minutes.
+Go from an empty directory to a running, tested **Vein `v0.3.0`** API with OpenAPI `3.2.0`, strict JSON validation, and graceful shutdown in about five minutes.
 
-> **Supported Platforms (Blood `v0.0.23`):** POSIX only — `linux-x86_64` (Ubuntu 24.04+, `x86-64-v3`), `linux-arm64` (Ubuntu 24.04+, `Armv8.2+dotprod`; release CLI built with `BLOOD_CPU=generic`), and `macos-arm64` (macOS 15+ Apple Silicon). Windows and `macos-x86_64` are not supported.
+> **Supported Platforms (Blood `v0.0.26`):** POSIX only — `linux-x86_64` (Ubuntu 24.04+, `x86-64-v3`), `linux-arm64` (Ubuntu 24.04+, `Armv8.2+dotprod`; release CLI built with `BLOOD_CPU=generic`), and `macos-arm64` (macOS 15+ Apple Silicon). Windows and `macos-x86_64` are not supported.
 
 ## 1. Scaffold a New Service
 
@@ -22,17 +22,30 @@ Every Vein app spells out which OS capabilities it is allowed to use and pins th
 
 ```blood
 Package {
+    toolchain: "0.0.26"
     name: "my-api"
     entry: "my_api.main"
     caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]
     test_caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/core" } }
-        Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
+        Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/core" } }
+        Dep { name: "vein.config", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/config" }, caps: [.Env, .Fs] }
+        Dep { name: "vein.log", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/log" }, caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
+        Dep { name: "vein.trace", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/trace" }, caps: [.Clock, .Env, .Random] }
+        Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     ]
     test_deps: [
-        Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.2.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+        Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["vein.config", "config"], caps: [.Env, .Fs] }
+        Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]
 }
 ```
@@ -45,7 +58,7 @@ Your `Registry` drives both startup route validation and OpenAPI `3.2.0` generat
 namespace my_api
 
 pub fn api_registry() -> vein.core.Registry {
-    let reg = vein.core.Registry.new("my-api", "0.2.0")
+    let reg = vein.core.Registry.new("my-api", "0.3.0")
     reg.add_probes() // registers /healthz and /readyz
     reg.add_type(vein.core.TypeDef.input("CreateNoteInput", [
         vein.core.FieldDef.str("title"),
@@ -59,7 +72,7 @@ pub fn api_registry() -> vein.core.Registry {
         kind: .Mutation,
         doc: "Create a note",
         input_type: .Some("CreateNoteInput"),
-        output_type: "Note",
+        output_type: .Some("Note"),
         http: .Some(vein.core.HttpBinding { method: "POST", path: "/notes", lane: .Worker, success_status: 201u16 }),
     })
     reg
@@ -100,7 +113,7 @@ pub layer ApiDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle 
             ROUTE_CREATE_NOTE => {
                 let input = vein.http.decode_json<CreateNoteInput>(req)?
                 let v = vein.core.Violations.new()
-                v.require_non_empty("$.title", input.title)
+                v.require_non_empty("title", input.title)
                 v.finish("empty_title", "title must not be empty")?
                 http.Response.json<Note>(201u16, Note { id: 1i64, title: input.title })
             },
@@ -158,7 +171,7 @@ curl -i -X POST http://127.0.0.1:8080/notes \
 
 ## Next Steps
 
-- [What's New & Upgrading](/docs/upgrading) — coming from `v0.1.x`?
+- [What's New & Upgrading](/docs/upgrading) — coming from `v0.2.0`?
 - [Forms, Params & Static Files](/docs/web) — everyday HTTP helpers
 - [RFC 10008 HTTP `QUERY`](/docs/http-query) — safe, cacheable body-bearing queries
 - [Auth, Sessions & JWTs](/docs/auth) — protect HTTP, SSE, and WebSockets in one place

@@ -4,10 +4,11 @@ When something slows down in production, you want one `request_id` and `trace_id
 
 In development (`VEIN_ENV=development`), Vein emits human-readable pretty logs. In production (`VEIN_ENV=production`), it switches to flat, redacted JSONL (`<= 14 KiB` per line) via an async background writer so logging never stalls request handlers.
 
-- **Control characters stripped** so untrusted headers can't forge log lines.
+- **Control & bidi characters stripped** (`vein.core.sanitize_str`) so untrusted headers can't forge log lines, inject terminal escapes, or spoof text direction.
 - **Secret keys redacted** automatically (`authorization`, `cookie`, tokens, secrets).
 - **Bodies omitted by default** — `QUERY`, SSE, and WebSocket payloads are never logged.
 - **Health probe noise reduced** — `2xx` `/healthz` and `/readyz` checks are demoted out of `INFO` logs.
+- **Error attribution** — `4xx` and `5xx` responses record `vein.error.code` on the root span, and OTLP export failures emit structured `error_kind` / `retryable` / `http_status` fields.
 
 Add structured fields from any handler with `std.Log`:
 
@@ -41,9 +42,9 @@ let created = vein.trace.in_span(mut ctx, "notes.store.create", .Internal) { mut
 }
 ```
 
-## 3. Propagate Traces to Outbound HTTP Calls (`ClientPropagator`)
+## 3. Propagate Traces to Outbound HTTP Calls (`vein.http.ClientPropagator`)
 
-Wrap outgoing `http.Client.execute` calls with `ClientPropagator` so downstream services inherit `X-Request-Id`, `traceparent`, `tracestate`, and your allowlisted W3C `baggage` keys. Always percent-encode query parameters with `std.url.push_with_query`:
+`vein.trace` stays narrow at **3 capabilities (`Clock, Random, Env`)** — all HTTP client propagation and OTLP HTTP transport live in `vein.http`. Wrap outgoing `http.Client.execute` calls with `vein.http.ClientPropagator` (or call `vein.http.inject_trace_headers` directly, and scrub credentials with `vein.http.sanitize_url_credentials`) so downstream services inherit `X-Request-Id`, `traceparent`, `tracestate`, and your allowlisted W3C `baggage` keys. Always percent-encode query parameters with `std.url.push_with_query`:
 
 ```blood
 pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace.Tracer } {
@@ -51,7 +52,7 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
         let url: str = ""
         std.url.push_with_query(mut url, endpoint, "q", query, .Percent)
         let req = http.ClientRequest.get(url)
-        let res = provide { vein.trace.ClientPropagator(ctx.clone(), ["tenant"]) } {
+        let res = provide { vein.http.ClientPropagator(ctx.clone(), ["tenant"]) } {
             try http.Client.execute(req)
         }
         match res {
@@ -65,12 +66,14 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
 }
 ```
 
+Use `otel.SpanStatus` directly when setting custom span statuses.
+
 ## 4. Enable Opt-In OTLP Export
 
-Starting in `v0.2.0`, OTLP export is **explicitly opt-in**:
+OTLP export is **explicitly opt-in** and runs over Blood's `otel.http` inside `vein.http`:
 
 - **Default (`enable_otlp: false`):** `svc.serve()` compiles without `http.Client.Host`, spawns no background exporter task, and logs a warning if `OTEL_EXPORTER_OTLP_ENDPOINT` happens to be set in the environment.
-- **Opt-in (`enable_otlp: true`):** set `enable_otlp: true` in `ServiceOptions`, provide `http.Client.Host`, and call `svc.serve_with_otlp()`:
+- **Opt-in (`enable_otlp: true`):** set `enable_otlp: true` in `ServiceOptions`, provide `http.Client.Host`, and call `svc.serve_with_otlp()`. Compression defaults to `.Identity` (uncompressed protobuf over HTTP); set `OTEL_EXPORTER_OTLP_COMPRESSION=gzip` if your collector expects gzip:
 
 ```blood
 let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
