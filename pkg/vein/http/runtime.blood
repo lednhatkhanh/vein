@@ -180,7 +180,6 @@ priv fn clamp_otlp_exporter_config(cfg: otel.http.Config, timeout_ms: u64) -> ot
     if out.timeout.ns <= 0i64 || out.timeout.ns > cap_dur.ns {
         out.timeout = cap_dur
     }
-    out.max_retries = 0u32
     out
 }
 
@@ -396,10 +395,17 @@ pub fn ServiceRuntime.init(
             otel.Error.Shutdown => .Err("OTLP shutdown"),
         }
         match env_res {
-            .Ok(cfg) if !otlp_endpoint_str(cfg.endpoint).trim().is_empty() => {
-                .Some(clamp_otlp_exporter_config(cfg, runtime_cfg.trace.otlp_shutdown_timeout_ms))
+            .Ok(cfg) => {
+                let ep = otlp_endpoint_str(cfg.endpoint).trim()
+                if ep.is_empty() {
+                    .None
+                } else if has_ascii_prefix_ci(ep, "https://") {
+                    std.sys.Stdio.eprintln("${options.name}: invalid OTLP configuration: https:// OTLP endpoints are unsupported under tls.Disabled (ADR-009/ADR-026); use a local http:// collector or Layer 0 proxy")
+                    return .Exit(1u8)
+                } else {
+                    .Some(clamp_otlp_exporter_config(cfg, runtime_cfg.trace.otlp_shutdown_timeout_ms))
+                }
             },
-            .Ok(_) => .None,
             .Err(err_msg) => {
                 std.sys.Stdio.eprintln("${options.name}: invalid OTLP configuration: $err_msg")
                 return .Exit(1u8)
@@ -659,7 +665,7 @@ priv fn serve_otlp_core(
     let otlp_cfg_ch = std.sync.Channel.new<otel.http.Config>(1u64)
     let has_otlp = match rt.otlp_config {
         .Some(cfg) => {
-            let _ = otlp_cfg_ch.try_send(clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms))
+            let _ = otlp_cfg_ch.try_send(clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms / 2u64))
             true
         },
         .None => false,
@@ -693,9 +699,10 @@ priv fn serve_otlp_core(
         let srv_rc = run_service_transport(sock_path, srv_cfg, lc_srv, move notify_port)
 
         // Stage 5a (ADR-016 order): bounded OTLP flush while AsyncDrain is still live.
-        // Note: `Task.join_ok` has no timeout parameter; bounding relies on clamping
-        // `http.Client` timeout (`<= otlp_shutdown_timeout_ms`, `max_retries = 0`) on both
-        // background and flush exporters and re-clamping remaining `deadline_ns` after join.
+        // Note: `Task.join_ok` has no timeout parameter; bounding relies on clamping the
+        // steady-state background exporter's total retry timeout (`<= otlp_shutdown_timeout_ms / 2`)
+        // while `rt.otlp_config` retains full `otlp_shutdown_timeout_ms` for `flush_traces_bounded`
+        // (which enforces `max_retries = 0` and re-clamps per-batch timeout against `deadline_ns`).
         let deadline_ns = std.sys.Clock.now() + rt.otlp_shutdown_timeout_ms * 1_000_000u64
         otlp_stop.cancel()
         match move otlp_task_opt {
@@ -704,8 +711,7 @@ priv fn serve_otlp_core(
         }
         match rt.otlp_config {
             .Some(cfg) => {
-                let clamped = clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms)
-                let report = flush_traces_bounded(clamped, proc_flush, deadline_ns)
+                let report = flush_traces_bounded(cfg, proc_flush, deadline_ns)
                 if !report.export_ok || report.dropped_on_timeout > 0u64 || report.stats.dropped > 0u64 || report.stats.export_errors > 0u64 {
                     std.Log.warn("vein.trace.otlp_flush_failed", [
                         .Bool("export_ok", report.export_ok),

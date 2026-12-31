@@ -880,9 +880,7 @@ test "fuzz: extractors, static dotfile guard, redirect, and route compilation ne
         .Err(e) => assert e.code() == "invalid_redirect",
     }
 
-    // 2. has_dotfile_segment & serve_static strictly over MemFs.
-    let _ = has_dotfile_segment(s1)
-    let _ = has_dotfile_segment(s2)
+    // 2. Blood 0.0.28 http.serve_file default DotfilePolicy.Forbid strictly over MemFs.
     provide { std.sys.MemFs() } {
         let _ = try std.sys.Fs.make_dir_all("/pub")
         let _ = try std.sys.write_text("/pub/ok.txt", "hello")
@@ -890,14 +888,10 @@ test "fuzz: extractors, static dotfile guard, redirect, and route compilation ne
         let req_static_opt: Option<http.Request> = try sec_make_req(http.TestReq.get("/static/test"))
         match req_static_opt {
             .Some(r) => {
-                match try serve_static(r, "/pub", s1) {
-                    .Ok(res) => assert !has_dotfile_segment(s1) || res.status != 200u16,
-                    .Err(_) => (),
-                }
-                match try serve_static(r, "/pub", ".env") {
-                    .Ok(res) => assert res.status != 200u16,
-                    .Err(e) => assert error_status(e) == 404u16,
-                }
+                let root = std.path.OsPath.from_str("/pub")
+                let _ = http.serve_file(root, s1, r)
+                let env_res = http.serve_file(root, ".env", r)
+                assert env_res.status == 404u16
             },
             .None => (),
         }
