@@ -185,10 +185,11 @@ Exit codes: `0` ok / zero drift · `1` runtime error · `2` usage / drift / `--s
 <details>
 <summary><strong>Post-<code>v0.4.0</code> roadmap (future extensions)</strong></summary>
 
-Tracked canonically in [ROADMAP.md](./ROADMAP.md):
-- **Phase 4 · `M4.1` `vein.grpc`:** Proto3 generation & dual HTTP/gRPC trace propagation over `pkg/grpc`.
-- **Phase 4 · `M4.2` `vein.gql`:** Code-first GraphQL, `BatchFetcher`, `graphql-sse`/`graphql-ws`, and `std.meta` migration.
-- **Optional Multi-Replica Redis Track:** Optional Redis backing for `QueryHandleStore` and distributed rate limiting (SQL apps use Blood's `pkg/sql` directly; `.sql`-file codegen is deferred outside Vein).
+Tracked canonically in [ROADMAP.md](./ROADMAP.md) and [GitHub Milestones](https://github.com/lednhatkhanh/vein/milestones):
+- **`v0.5.0` — Everyday HTTP, Startup DX & `/readyz` Checks:** Pluggable `/readyz` dependency checks (`#79`), fail-loud startup errors, `Context` correlation helpers, GET `ETag`/`304`, and pooled `pkg/pool` + `pkg/sql` recipes (`#81`).
+- **`v0.6.0` — Outbound HTTP Safety & BFF Client Ergonomics:** Thin `decode_client_json<T>`, response-byte caps, and safe-default BFF error translation over `http.Client` & `ClientPropagator` (`#80`).
+- **`v0.7.0` — Background Workers, Scheduled Jobs & Shared Runtime:** Graceful cron/interval workers over `pkg/schedule` wired into 5-stage `SIGTERM` drain (`#78`).
+- **Backlog — Future Tracks:** `vein.grpc` (`#2`–`#4`), code-first `vein.gql` (`#5`–`#9`), and optional multi-replica Redis (`#10`; SQL apps use Blood's `pkg/sql` directly).
 
 </details>
 
