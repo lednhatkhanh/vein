@@ -10,8 +10,9 @@
 |---|---|
 | **Toolchain** | `blood 0.0.28` (`#43475fb3`, store vintage `#b6a0044a`) |
 | **Latest Release** | **`v0.4.0`** — latest tagged pre-alpha release ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)); Blood `0.0.28`, `ADR-026` three-tier security boundary, and stopgap retirement (`#69`–`#72`) |
-| **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `v0.3.0`, `v0.4.0`, `Backlog — Future Tracks`) |
-| **Next Up (Backlog)** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
+| **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`–`v0.4.0` shipped; `v0.5.0`, `v0.6.0`, `v0.7.0`, `Backlog — Future Tracks`) |
+| **Next Up (Planned)** | **`v0.5.0`** Everyday HTTP, Startup DX & `/readyz` Checks ([`#79`](https://github.com/lednhatkhanh/vein/issues/79), [`#81`](https://github.com/lednhatkhanh/vein/issues/81)) -> **`v0.6.0`** Outbound HTTP Safety & BFF Client Ergonomics ([`#80`](https://github.com/lednhatkhanh/vein/issues/80)) -> **`v0.7.0`** Background Workers, Scheduled Jobs & Shared Runtime ([`#78`](https://github.com/lednhatkhanh/vein/issues/78)) |
+| **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh [pr|deep]` — enforced in GitHub Actions CI across `linux-x86_64`, `linux-arm64`, and `macos-arm64` |
 
 **Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
@@ -30,10 +31,13 @@ flowchart LR
     M33 --> M34["M3.4: Agent-First Simplification, Runtime, Auth & Packaging"]
     M34 --> M35["M3.5: Security, 2x3 Benchmarks, SQL Example & v0.1.0"]
     M35 --> M36["M3.6: Static-First Docs Site & /llms.txt"]
-    M36 --> R010(("v0.1.0 Release"))
-    R010 --> M41["M4.1: vein.grpc (v0.2+)"]
-    R010 --> M42["M4.2: vein.gql (v0.2+)"]
-    R010 -.-> DEFERRED["Post-v0.1.0: Optional Redis"]
+    M36 --> R010(("v0.1.0–v0.4.0 Shipped"))
+    R010 --> V050["v0.5.0: Everyday HTTP, Startup DX & /readyz Checks"]
+    V050 --> V060["v0.6.0: Outbound HTTP Safety & BFF Client"]
+    V060 --> V070["v0.7.0: Background Workers, pkg/schedule & Shared Runtime"]
+    V070 -.-> M41["Backlog: vein.grpc"]
+    V070 -.-> M42["Backlog: vein.gql"]
+    V070 -.-> DEFERRED["Backlog: Optional Redis"]
 ```
 
 ### Milestone Summary
@@ -57,9 +61,12 @@ flowchart LR
 | **Phase 3** | **M3.4** | **Done** | `4/4` | **Agent-first ergonomics & simplification (`ADR-018`, `ADR-019`):** pruned `v0.2+` dead seams/duplicates, OpenAPI `{param}` & `RouteSpec.from_op`, zero-closure `ServiceRuntime` (`.env`/`AsyncDrain`/OTLP), all-4-hook `ProxyAuth`, typed handler/test helpers & standalone `.Git` packaging | M3.3 | `67/67` tests, `0` dead, `.env`/`AsyncDrain`/OTLP e2e, all-hook auth/helper tests, zero-FP `doctor` & out-of-repo `vein new` pass |
 | **Phase 3** | **M3.5** | **Done** | `4/4` | **`v0.1.0` Release Gate (`ADR-018`, `ADR-019`):** adversarial security suite, right-sized 2×3 benchmarks (Go `net/http` + Rust Axum), authenticated `pkg/sql` CRUD example (`tasks-api`) & release hygiene | M3.4 | Security/ASan/UBSan/fuzz suite, reproducible 2×3 benchmarks (`docs/benchmarks.md`), all 3 examples, `LICENSE`/`SECURITY.md`/`CHANGELOG.md`/`--version`, out-of-repo `vein new` & `./scripts/check.sh` pass |
 | **Phase 3** | **M3.6** | **Done** | `3/3` | Static-first pure-Blood docs & benchmarks site (`site/`), `--export-static --base-path`, `pkg/mermaid`, `/llms.txt`, `/llms-full.txt` & GitHub Pages (`ADR-022`, superseding `ADR-020`) | M3.5 | Live at GitHub Pages; `P3-16` completed in [`#1`](https://github.com/lednhatkhanh/vein/issues/1) |
-| **Phase 4** | **M4.1** | Backlog | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | `v0.2.0` | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`Backlog — Future Tracks`, `needs-spec`) |
-| **Phase 4** | **M4.2** | Backlog | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws`, `std.meta` | `v0.2.0` | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`Backlog — Future Tracks`, `needs-spec` / `blocked`) |
-| **Later** | **Redis** | Backlog | — | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | `v0.2.0` | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`) |
+| **Post-`v0.4.0`** | **`v0.5.0`** | Planned | `0/2` | Everyday HTTP, Startup DX & `/readyz` Checks (`ReadinessCheck`, fail-loud boot errors, `Context` helpers, GET `ETag`/`304`, pooled `pkg/pool` + `pkg/sql` recipe) | `v0.4.0` | [`#79`](https://github.com/lednhatkhanh/vein/issues/79), [`#81`](https://github.com/lednhatkhanh/vein/issues/81) (`needs-spec`) |
+| **Post-`v0.4.0`** | **`v0.6.0`** | Planned | `0/1` | Outbound HTTP Safety & BFF Client Ergonomics (`decode_client_json<T>`, response byte caps, safe BFF error mapping over `http.Client`) | `v0.5.0` | [`#80`](https://github.com/lednhatkhanh/vein/issues/80) (`needs-spec`) |
+| **Post-`v0.4.0`** | **`v0.7.0`** | Planned | `0/1` | Background Workers, Scheduled Jobs & Shared Runtime (`pkg/schedule` cron/interval workers, `SIGTERM` drain, lean transport-neutral runtime seam) | `v0.6.0` | [`#78`](https://github.com/lednhatkhanh/vein/issues/78) (`needs-spec`) |
+| **Backlog** | **M4.1** | Backlog | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | `v0.7.0` | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`Backlog — Future Tracks`, `needs-spec`) |
+| **Backlog** | **M4.2** | Backlog | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws`, `std.meta` | `v0.7.0` | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`Backlog — Future Tracks`, `needs-spec` / `blocked`) |
+| **Later** | **Redis** | Backlog | — | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | `v0.7.0` | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`) |
 
 ---
 
@@ -210,6 +217,16 @@ Uses pure-Blood **`site/`** (`vein-docs`) built on `md`/`html`/`syntax`/`mermaid
 - **`v0.1.1` Auth (`ADR-023`)** — Blood `v0.0.23` auth/crypto spike (`#17`), crypto-free core seams (`AuthLayer`, `Authenticator`, OpenAPI `3.2.0` security, `cors_allow_credentials`, `#18`), and cookies/CSRF + quarantined opt-in `pkg/vein/auth/` + `examples/auth-api` (`#19`).
 
 **`v0.1.0` Release Status:** Tagged and published at [`v0.1.0`](https://github.com/lednhatkhanh/vein/releases/tag/v0.1.0).
+
+---
+
+## Planned Post-`v0.4.0` Milestones (`v0.5.0`–`v0.7.0`)
+
+Focused on everyday backend capabilities built strictly on non-`(early)` Blood `0.0.28` primitives (`pkg/schedule`, `pkg/pool`, `pkg/http`, `pkg/sql`, per `ADR-025`) before taking on multi-protocol transports. Live tracking lives in [GitHub Milestones](https://github.com/lednhatkhanh/vein/milestones):
+
+- **`v0.5.0` — Everyday HTTP, Startup DX & `/readyz` Checks:** Pluggable `/readyz` dependency health checks (`ReadinessCheck`, [`#79`](https://github.com/lednhatkhanh/vein/issues/79)) plus fail-loud startup error reporting, `Context.correlation_id()` / `internal_error()`, reusable GET `ETag`/`304`, and a pooled `pkg/pool` + `pkg/sql` migration recipe ([`#81`](https://github.com/lednhatkhanh/vein/issues/81), preserving `ADR-002`'s zero-SQL-deps boundary inside `vein.*`).
+- **`v0.6.0` — Outbound HTTP Safety & BFF Client Ergonomics:** Thin `decode_client_json<T>`, explicit response-byte caps, and safe-default BFF error mapping over `http.Client` & `ClientPropagator` ([`#80`](https://github.com/lednhatkhanh/vein/issues/80), without duplicating Blood's `Retry`/`Decompress`/`Redirects`/`BaseUrl` layers per `ADR-024`).
+- **`v0.7.0` — Background Workers, Scheduled Jobs & Shared Runtime:** Graceful cron/interval background workers over `pkg/schedule` wired into 5-stage `SIGTERM` drain, plus evaluating a lean transport-neutral runtime seam ahead of future transports ([`#78`](https://github.com/lednhatkhanh/vein/issues/78)).
 
 ---
 
