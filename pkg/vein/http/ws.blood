@@ -421,7 +421,7 @@ priv fn write_blocking_best_effort(
     mut poller: std.sys.Poller,
     data: [u8],
     timeout_ms: u64,
-) -> (http.Duplex, u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+) -> (http.Duplex, u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let off: u64 = 0u64
     let start_ns = std.sys.Clock.now()
     let max_ns = timeout_ms * 1_000_000u64
@@ -489,7 +489,7 @@ priv fn run_ws_loop(
     pending: PendingWsUpgrade,
     sender: WsSender,
     shutdown_src: std.tasks.CancelSource,
-) -> (http.Duplex, WsCloseSummary) needs { Dispatcher, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+) -> (http.Duplex, WsCloseSummary) needs { Dispatcher, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let opts = pending.options
     let rx: std.bytes.Bytes = std.bytes.Bytes.new()
     let tx: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -916,70 +916,72 @@ pub fn run_ws_session(
     rt: RealtimeHandle,
     lc: LifecycleHandle,
 ) needs { Dispatcher, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let WsHandover { pending, detached } = move handover
-    let session_id = pending.flight_id
-    let d = http.Duplex.from_detached(move detached)
-    let fd = d.fd()
-    let poller = match try std.sys.Poll.open() {
-        .Ok(p) => p,
-        .Err(_) => {
-            d.close()
-            rt.release_ws_permit()
-            return
-        },
+    provide { tls.Disabled } {
+        let WsHandover { pending, detached } = move handover
+        let session_id = pending.flight_id
+        let d = http.Duplex.from_detached(move detached)
+        let fd = d.fd()
+        let poller = match try std.sys.Poll.open() {
+            .Ok(p) => p,
+            .Err(_) => {
+                d.close()
+                rt.release_ws_permit()
+                return
+            },
+        }
+        match try std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable)) {
+            .Ok(()) => (),
+            .Err(_) => {
+                poll_close_quiet(mut poller)
+                d.close()
+                rt.release_ws_permit()
+                return
+            },
+        }
+        let waker = match try poller.waker(std.sys.Token { raw: 2u64 }) {
+            .Ok(w) => w,
+            .Err(_) => {
+                poll_deregister_quiet(mut poller, fd)
+                poll_close_quiet(mut poller)
+                d.close()
+                rt.release_ws_permit()
+                return
+            },
+        }
+
+        let out_cap = if pending.options.max_outbound_queue == 0u64 { 64u64 } else { pending.options.max_outbound_queue }
+        let out_ch = std.sync.Channel.new<WsOutbound>(out_cap)
+        let evicted = std.sync.Shared.new_atomic<bool>(false)
+        let sender = WsSender {
+            conn_id: pending.session.conn_id,
+            sink: out_ch.sink(),
+            waker: waker.share(),
+            evicted,
+        }
+        rt.register_ws_waker(session_id, waker.share())
+        let shutdown_src = lc.shutdown_source()
+
+        let route_id = pending.route_id
+        let ctx_close = pending.ctx.clone()
+        let sess_close = pending.session.clone()
+
+        Dispatcher.on_ws_open(route_id, pending.ctx, pending.session, sender)
+        let (closed_d, summary) = run_ws_loop(move d, mut poller, out_ch, pending, sender, shutdown_src)
+
+        poll_deregister_quiet(mut poller, fd)
+        poll_close_quiet(mut poller)
+
+        rt.unregister_ws_waker(session_id)
+        shutdown_src.close()
+        sender.release()
+        waker.release()
+        std.sync.Channel.close_drain(move out_ch) { move _ => () }
+        rt.release_ws_permit()
+        // Release the socket only after the permit is returned so clients observing
+        // TCP EOF can immediately reconnect against bounded connection caps.
+        closed_d.close()
+
+        Dispatcher.on_ws_close(route_id, ctx_close, sess_close, summary)
+        emit_ws_close_log(ctx_close, sess_close.route_path, summary)
     }
-    match try std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable)) {
-        .Ok(()) => (),
-        .Err(_) => {
-            poll_close_quiet(mut poller)
-            d.close()
-            rt.release_ws_permit()
-            return
-        },
-    }
-    let waker = match try poller.waker(std.sys.Token { raw: 2u64 }) {
-        .Ok(w) => w,
-        .Err(_) => {
-            poll_deregister_quiet(mut poller, fd)
-            poll_close_quiet(mut poller)
-            d.close()
-            rt.release_ws_permit()
-            return
-        },
-    }
-
-    let out_cap = if pending.options.max_outbound_queue == 0u64 { 64u64 } else { pending.options.max_outbound_queue }
-    let out_ch = std.sync.Channel.new<WsOutbound>(out_cap)
-    let evicted = std.sync.Shared.new_atomic<bool>(false)
-    let sender = WsSender {
-        conn_id: pending.session.conn_id,
-        sink: out_ch.sink(),
-        waker: waker.share(),
-        evicted,
-    }
-    rt.register_ws_waker(session_id, waker.share())
-    let shutdown_src = lc.shutdown_source()
-
-    let route_id = pending.route_id
-    let ctx_close = pending.ctx.clone()
-    let sess_close = pending.session.clone()
-
-    Dispatcher.on_ws_open(route_id, pending.ctx, pending.session, sender)
-    let (closed_d, summary) = run_ws_loop(move d, mut poller, out_ch, pending, sender, shutdown_src)
-
-    poll_deregister_quiet(mut poller, fd)
-    poll_close_quiet(mut poller)
-
-    rt.unregister_ws_waker(session_id)
-    shutdown_src.close()
-    sender.release()
-    waker.release()
-    std.sync.Channel.close_drain(move out_ch) { move _ => () }
-    rt.release_ws_permit()
-    // Release the socket only after the permit is returned so clients observing
-    // TCP EOF can immediately reconnect against bounded connection caps.
-    closed_d.close()
-
-    Dispatcher.on_ws_close(route_id, ctx_close, sess_close, summary)
-    emit_ws_close_log(ctx_close, sess_close.route_path, summary)
 }

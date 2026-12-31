@@ -100,9 +100,10 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
         assert std.sys.Fs.exists("/ws/demo/schema.blood")?
         assert std.sys.Fs.exists("/ws/demo/app_tests.blood")?
         let pkg_src = std.sys.Fs.read_text("/ws/demo/package.blood")?
-        assert pkg_src.contains("toolchain: \"0.0.26\"")
+        assert pkg_src.contains("toolchain: \"0.0.28\"")
         assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\", tag: \"v0.3.0\"")
         assert pkg_src.contains("Dep { name: \"otel\"")
+        assert pkg_src.contains("Grant { via: [\"http\", \"tls\"], source: .Blood, caps: [.Fs] }")
         let schema_src = std.sys.Fs.read_text("/ws/demo/schema.blood")?
         assert schema_src.contains("routes_from_registry")
         assert schema_src.contains("add_probes()")
@@ -208,7 +209,7 @@ test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto 
         std.sys.Stdio.Capture.clear_stdout()
 
         std.sys.Fs.make_dir_all("/bad")?
-        std.sys.write_text("/bad/package.blood", "Package { name: \"bad\", deps: [Dep { name: \"tls\", source: .Blood }] }\n")?
+        std.sys.write_text("/bad/package.blood", "Package { name: \"bad\", deps: [Dep { name: \"tls.awslc\", source: .Blood }] }\n")?
         std.sys.write_text("/bad/main.blood", "let kp = std.crypto.ed25519_keygen()?\n")?
         assert run_cli(["doctor", "--root", "/bad", "--json"]) == EXIT_OK
         let warn_out = std.sys.Stdio.Capture.stdout_text()?
@@ -245,9 +246,10 @@ test "vein doctor end-to-end audits blood-lint.json, caps, and unaudited crypto 
         assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "let c = PasswordHasherConfig.for_tests()\n", "error").len() == 0u64
         assert scan_unaudited_crypto("pkg/vein/auth/password.blood", "pub fn PasswordHasherConfig.for_tests() -> PasswordHasherConfig\n", "error").len() == 0u64
 
-        // Vein's own pkg/vein/auth/package.blood exempts only "jwt", never "tls".
-        assert scan_unaudited_crypto("pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", deps: [Dep { name: \"jwt\", source: .Blood }] }\n", "error").len() == 0u64
-        assert scan_unaudited_crypto("pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", deps: [Dep { name: \"tls\", source: .Blood }] }\n", "error").len() == 1u64
+        // Vein's own pkg/vein/auth/package.blood allows "jwt" and "crypto" silently, while banning "tls.awslc" and "bls".
+        assert scan_unaudited_crypto("pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", deps: [Dep { name: \"jwt\", source: .Blood }, Dep { name: \"crypto\", source: .Blood }] }\n", "error").len() == 0u64
+        assert scan_unaudited_crypto("pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", deps: [Dep { name: \"tls.awslc\", source: .Blood }] }\n", "error").len() == 1u64
+        assert scan_unaudited_crypto("pkg/vein/auth/package.blood", "Package { name: \"vein.auth\", deps: [Dep { name: \"bls\", source: .Blood }] }\n", "error").len() == 1u64
 
         // Absolute --root path still exempts root-relative pkg/vein/auth when manifest is "vein.auth".
         std.sys.Fs.make_dir_all("/abs-repo/pkg/vein/auth")?
@@ -411,10 +413,10 @@ test "vein doctor bans SQL/Redis deps in pkg/vein/* and cmd/vein-cli deps only (
     }
 }
 
-test "vein doctor --strict bans Blood 0.0.26 crypto/TLS/QUIC deps, native http TLS, Blake3, and Secret.ed25519" {
+test "vein doctor --strict enforces ADR-026 three-tier security boundary across deps, grants, AWS-LC, rename, and custom layers" {
     provide { std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
-        // 1. Banned packages in deps and test_deps fail with exit 2.
-        let banned_pkgs: [str] = ["crypto", "crypto.openssl", "tls.openssl", "quic", "http.h3"]
+        // 1. Banned packages in deps and test_deps fail with exit 2 (including AWS-LC rationale).
+        let banned_pkgs: [str] = ["crypto.awslc", "tls.awslc", "crypto.openssl", "tls.openssl", "quic", "http.h3", "http.tls"]
         for i in 0..banned_pkgs.len() {
             let dep = banned_pkgs[i]
             let dir_d = "/ban_d_${i}"
@@ -422,7 +424,12 @@ test "vein doctor --strict bans Blood 0.0.26 crypto/TLS/QUIC deps, native http T
             std.sys.write_text("${dir_d}/blood-lint.json", "{\"lexicon\": true}\n")?
             std.sys.write_text("${dir_d}/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: [\n        Dep { name: \"${dep}\", source: .Blood }\n    ]\n}\n")?
             assert run_cli(["doctor", "--root", dir_d, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
-            assert std.sys.Stdio.Capture.stdout_text()?.contains("unaudited_dep")
+            let out_d = std.sys.Stdio.Capture.stdout_text()?
+            assert out_d.contains("unaudited_dep")
+            if dep == "crypto.awslc" || dep == "tls.awslc" {
+                assert out_d.contains("AWS-LC")
+                assert out_d.contains("linux-*-musl")
+            }
             std.sys.Stdio.Capture.clear_stdout()
 
             let dir_t = "/ban_t_${i}"
@@ -434,18 +441,107 @@ test "vein doctor --strict bans Blood 0.0.26 crypto/TLS/QUIC deps, native http T
             std.sys.Stdio.Capture.clear_stdout()
         }
 
-        // 2. Package.name = "crypto.demo" and test_deps = [sql.sqlite] are NOT false positives.
+        // 2. Tier 1 clean: exact "tls" + tls.Tls / tls.Disabled / tls.Error + cfg.tls.enabled + char literal `b == '"'`.
+        std.sys.Fs.make_dir_all("/ok_tls")?
+        std.sys.write_text("/ok_tls/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/ok_tls/package.blood", "Package {\n    name: \"ok-tls\"\n    caps: [.Fs]\n    deps: [\n        Dep { name: \"tls\", source: .Blood, caps: [.Fs] }\n    ]\n    grants: [\n        Grant { via: [\"sql.pg\", \"tls\"], source: .Blood, caps: [.Fs] }\n        Grant { via: [\"http\", \"tls.io\"], source: .Blood, caps: [.Fs, .Net] }\n    ]\n}\n")?
+        std.sys.write_text("/ok_tls/main.blood", "namespace ok_tls\nfn run(cfg: Cfg) needs { tls.Tls } fails { tls.Error } {\n    let q = b == '\"'\n    let _ = cfg.tls.enabled\n    provide { tls.Disabled } { () }\n}\n")?
+        assert run_cli(["doctor", "--root", "/ok_tls", "--strict", "--json"]) == EXIT_OK
+        let ok_tls_out = std.sys.Stdio.Capture.stdout_text()?
+        assert ok_tls_out.contains("\"diagnostics\":[]")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // 3. Tier 2 advisory: non-core exact Dep { name: "crypto" } + crypto.Unaudited exits 0 with one pre_audit_blood_crypto warning.
+        std.sys.Fs.make_dir_all("/ok_crypto")?
+        std.sys.write_text("/ok_crypto/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/ok_crypto/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: [\n        Dep { name: \"crypto\", source: .Blood }\n    ]\n}\n")?
+        std.sys.write_text("/ok_crypto/main.blood", "namespace app\nlayer AppDisp(x: str): vein.http.Dispatcher needs { crypto.Crypto } {\n    fn f() fails { crypto.Error } { () }\n}\npub fn main() { provide { crypto.Unaudited } { () } }\n")?
+        assert run_cli(["doctor", "--root", "/ok_crypto", "--strict", "--json"]) == EXIT_OK
+        let ok_c_out = std.sys.Stdio.Capture.stdout_text()?
+        assert ok_c_out.contains("pre_audit_blood_crypto")
+        assert ok_c_out.contains("\"severity\":\"warning\"")
+        assert ok_c_out.contains("--strict exits 0")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // 4. Core package "crypto" dep or crypto.Unaudited fails with exit 2.
+        std.sys.Fs.make_dir_all("/core_crypto/pkg/vein/demo")?
+        std.sys.write_text("/core_crypto/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/core_crypto/pkg/vein/demo/package.blood", "Package { name: \"vein.demo\", caps: [], deps: [Dep { name: \"crypto\", source: .Blood }] }\n")?
+        std.sys.write_text("/core_crypto/pkg/vein/demo/mod.blood", "fn f() { provide { crypto.Unaudited } { () } }\n")?
+        assert run_cli(["doctor", "--root", "/core_crypto", "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+        let core_c_out = std.sys.Stdio.Capture.stdout_text()?
+        assert core_c_out.contains("unaudited_dep")
+        assert core_c_out.contains("unaudited_crypto")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // 5. `rename:` aliasing on tls / crypto / http fails with exit 2 regardless of field order.
+        let rename_deps: [str] = [
+            "Dep { rename: \"t\", name: \"tls\", source: .Blood }",
+            "Dep { name: \"crypto\", rename: \"c\", source: .Blood }",
+            "Dep { rename: \"h\", name: \"http\", source: .Blood }",
+        ]
+        for i in 0..rename_deps.len() {
+            let dir_r = "/ban_ren_${i}"
+            std.sys.Fs.make_dir_all(dir_r)?
+            std.sys.write_text("${dir_r}/blood-lint.json", "{\"lexicon\": true}\n")?
+            std.sys.write_text("${dir_r}/package.blood", "Package { name: \"app\", caps: [], deps: [${rename_deps[i]}] }\n")?
+            assert run_cli(["doctor", "--root", dir_r, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("unaudited_dep")
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+
+        // 6. Banned `grants:` in both workspace.blood and standalone package.blood fail with exit 2.
+        let bad_grants: [str] = [
+            "Grant { via: [\"http\", \"tls.awslc\"], source: .Blood, caps: [.Fs] }",
+            "Grant { via: [\"jwt\", \"crypto.awslc\"], source: .Blood }",
+            "Grant { via: [\"http\", \"tls\"], source: .Blood, allow_ffi: true, caps: [.Fs] }",
+            "Grant { via: [\"app\", \"jwt\"], source: .Blood }",
+            "Grant { via: [\"http\", \"tls.extra\"], source: .Blood }",
+        ]
+        for i in 0..bad_grants.len() {
+            let dir_wg = "/ban_wg_${i}"
+            std.sys.Fs.make_dir_all(dir_wg)?
+            std.sys.write_text("${dir_wg}/blood-lint.json", "{\"lexicon\": true}\n")?
+            std.sys.write_text("${dir_wg}/workspace.blood", "Workspace {\n    toolchain: \"0.0.28\"\n    grants: [\n        ${bad_grants[i]}\n    ]\n}\n")?
+            assert run_cli(["doctor", "--root", dir_wg, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("unaudited_dep")
+            std.sys.Stdio.Capture.clear_stdout()
+
+            let dir_pg = "/ban_pg_${i}"
+            std.sys.Fs.make_dir_all(dir_pg)?
+            std.sys.write_text("${dir_pg}/blood-lint.json", "{\"lexicon\": true}\n")?
+            std.sys.write_text("${dir_pg}/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    grants: [\n        ${bad_grants[i]}\n    ]\n}\n")?
+            assert run_cli(["doctor", "--root", dir_pg, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
+            assert std.sys.Stdio.Capture.stdout_text()?.contains("unaudited_dep")
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+
+        // 7. Package.name = "crypto.demo" and test_deps = [sql.sqlite] are NOT false positives.
         std.sys.Fs.make_dir_all("/ok_name/pkg/vein/demo")?
         std.sys.write_text("/ok_name/blood-lint.json", "{\"lexicon\": true}\n")?
         std.sys.write_text("/ok_name/pkg/vein/demo/package.blood", "Package {\n    name: \"crypto.demo\"\n    caps: []\n    deps: []\n    test_deps: [\n        Dep { name: \"sql.sqlite\", source: .Blood }\n    ]\n}\n")?
         assert run_cli(["doctor", "--root", "/ok_name", "--strict", "--json"]) == EXIT_OK
         std.sys.Stdio.Capture.clear_stdout()
 
-        // 3. Native pkg/http TLS hooks, std.hash.Blake3, Secret.ed25519_* (qualified & method call), and same-line SipKey + banned std.crypto.*.
+        // 8. Native pkg/http TLS hooks, disallowed tls.*/crypto.*, AWS-LC bindings, custom layers, Blake3, Secret.ed25519_*.
         let bad_sources: [(str, str)] = [
-            ("let _ = http.Client.ReactorWithTls", "unaudited_tls"),
+            ("let _ = tls.Unaudited", "unaudited_tls"),
+            ("let _ = tls.Tls.open_server(cfg, s)", "unaudited_tls"),
+            ("let _ = tls.Server.accept(s)", "unaudited_tls"),
+            ("let _ = tls.awslc.Live", "unaudited_tls"),
+            ("let _ = 'é'; let _ = tls.Unaudited", "unaudited_tls"),
+            ("let _ = '\\x1b'; let _ = tls.Unaudited", "unaudited_tls"),
+            ("let _ = crypto.awslc.Live", "unaudited_crypto"),
+            ("let _ = crypto.Crypto.ed25519_sign(seed, msg)", "unaudited_crypto"),
+            ("let _ = crypto.aes_gcm.Key.seal(k, n, a, p)", "unaudited_crypto"),
+            ("layer EvilTls(x: str): tls.Tls { }", "unaudited_tls"),
+            ("layer EvilGenTls<T: Eq>(needs: str): tls.Tls { }", "unaudited_tls"),
+            ("layer MultiTls(x: str):\n    tls.Tls { }", "unaudited_tls"),
+            ("layer EvilCrypto(): crypto.Crypto { }", "unaudited_crypto"),
+            ("layer EvilGenCrypto<T: Eq>(needs: str): crypto.Crypto { }", "unaudited_crypto"),
             ("let _ = http.accept_tls(s)", "unaudited_tls"),
             ("let _ = http.Socket.from_tls(t)", "unaudited_tls"),
+            ("let _ = http.Socket.handshake(t)", "unaudited_tls"),
             ("let _ = std.hash.Blake3.new()", "unaudited_blake3"),
             ("let _ = std.crypto.Secret.ed25519_keygen()", "unaudited_crypto"),
             ("let _ = s.ed25519_sign_bytes(msg)", "unaudited_crypto"),
@@ -458,10 +554,21 @@ test "vein doctor --strict bans Blood 0.0.26 crypto/TLS/QUIC deps, native http T
             std.sys.Fs.make_dir_all(dir_s)?
             std.sys.write_text("${dir_s}/blood-lint.json", "{\"lexicon\": true}\n")?
             std.sys.write_text("${dir_s}/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: []\n}\n")?
-            std.sys.write_text("${dir_s}/main.blood", "namespace app\nfn f() {\n    ${snippet}\n}\n")?
+            std.sys.write_text("${dir_s}/main.blood", "namespace app\n${snippet}\n")?
             assert run_cli(["doctor", "--root", dir_s, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
-            assert std.sys.Stdio.Capture.stdout_text()?.contains(expected_code)
+            let out_s = std.sys.Stdio.Capture.stdout_text()?
+            assert out_s.contains(expected_code)
+            if snippet.contains("awslc") {
+                assert out_s.contains("AWS-LC")
+            }
             std.sys.Stdio.Capture.clear_stdout()
         }
+
+        // 9. Custom `: crypto.Crypto` layer exemption applies strictly to `pkg/vein/auth/*_tests.blood`
+        // (never non-test `pkg/vein/auth/*.blood`, never other `*_tests.blood`, and never `: tls.Tls`).
+        assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "priv layer FailingCrypto: crypto.Crypto { }\n", "error").len() == 0u64
+        assert scan_unaudited_crypto("pkg/vein/auth/jwt.blood", "priv layer FailingCrypto: crypto.Crypto { }\n", "error").len() == 1u64
+        assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "priv layer FailingTls: tls.Tls { }\n", "error").len() == 1u64
+        assert scan_unaudited_crypto("examples/auth-api/auth_tests.blood", "priv layer FailingCrypto: crypto.Crypto { }\n", "error").len() == 1u64
     }
 }

@@ -41,7 +41,7 @@ priv fn wait_for_sse_and_ws(ws_hub: vein.http.WsHub, topic: str, want: u64) -> b
     }
 }
 
-priv fn run_chat_tcp_client(p: u16, ws_hub: vein.http.WsHub) -> bool needs { http.Tls, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals.TestControl } {
+priv fn run_chat_tcp_client(p: u16, ws_hub: vein.http.WsHub) -> bool needs { http.Tls, tls.Tls, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals.TestControl } {
     let s_get = match try vein.test.open_sse_tcp(p, "/events/feed", .Some("10")) {
         .Ok(s) => s,
         .Err(_) => return false,
@@ -116,6 +116,7 @@ test "realtime-chat end-to-end TCP SSE/QUERY/WS fan-out and SIGTERM 1001 drain" 
         std.sys.Signals.Test,
         std.tasks.PoolTasks,
         http.TlsNone,
+        tls.Disabled,
         vein.test.Harness.Runtime(h),
     } {
         provide {

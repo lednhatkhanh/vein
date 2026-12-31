@@ -40,7 +40,7 @@ pub fn main() -> u8 {
         let csrf = vein.http.CsrfPolicy.from_cors_origins(svc.config.options.cors_origins.view_of(), svc.profile)
         let cookie_pol = vein.http.CookiePolicy { base_name: "sid", profile: svc.profile }
 
-        provide { vein.http.ServiceRuntime.Runtime(svc) } {
+        provide { vein.http.ServiceRuntime.Runtime(svc), crypto.Unaudited } {
             let jwt_cfg = match try vein.auth.JwtConfig.init(vein.auth.JwtConfig {
                 issuer: "auth-api",
                 accepted_audiences: ["auth-api"],

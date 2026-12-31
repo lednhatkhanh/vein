@@ -44,7 +44,7 @@ test "auth-api end-to-end: register, JSON + form login (303), CSRF 403, SessionR
         let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
         defer h.close()
 
-        provide { std.sys.Clock.Test, std.sys.Random.Live, vein.test.Harness.Runtime(h) } {
+        provide { std.sys.Clock.Test, std.sys.Random.Live, crypto.Unaudited, vein.test.Harness.Runtime(h) } {
             std.sys.Clock.Test.reset()
             std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
             let jwt_cfg = vein.auth.JwtConfig.init(vein.auth.JwtConfig {
@@ -198,7 +198,7 @@ test "auth-api failure modes: duplicate email 409, wrong password 401, malformed
         let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
         defer h.close()
 
-        provide { std.sys.Clock.Test, std.sys.Random.Live, vein.test.Harness.Runtime(h) } {
+        provide { std.sys.Clock.Test, std.sys.Random.Live, crypto.Unaudited, vein.test.Harness.Runtime(h) } {
             std.sys.Clock.Test.reset()
             std.sys.Clock.Test.advance(std.time.millis(1_700_000_000_000i64))
             let jwt_cfg = vein.auth.JwtConfig.init(vein.auth.JwtConfig {

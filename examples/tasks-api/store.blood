@@ -83,7 +83,7 @@ priv fn migrations() -> Vec<sql.Migration> {
 
 /// Initializes the SQLite database file and applies schema migrations.
 /// Lives strictly in the example app — `pkg/vein/*` carries zero SQL dependencies (`ADR-002`).
-pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock } fails { vein.core.Error } {
+pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
     let migs = migrations()
     let open_res: Result<(), vein.core.Error> = try {
         provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
@@ -112,7 +112,7 @@ pub shareable service TaskStore {
 pub layer TaskStore.Sqlite(
     db_path: str,
     db_lock: std.sync.Shared<std.sync.Mutex<bool>>,
-): TaskStore needs { std.sys.Fs, std.sys.Clock } {
+): TaskStore needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn list(owner: str, done_filter: Option<bool>, trace_id: str) -> Vec<Task> fails { vein.core.Error } {
         std.sync.Shared.with_mutex(db_lock) { mut _guard =>
             let res: Result<Vec<Task>, vein.core.Error> = try {

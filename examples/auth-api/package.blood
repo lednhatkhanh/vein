@@ -9,7 +9,8 @@ Package {
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "vein.core" }
         Dep { name: "vein.config", caps: [.Env, .Fs] }
         Dep { name: "vein.log", caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }

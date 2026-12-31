@@ -76,7 +76,7 @@ pub layer AuthApiDispatcher(
     hasher: vein.auth.PasswordHasher,
     jwt_cfg: vein.auth.JwtConfig,
     session_cfg: vein.auth.SessionConfig,
-): vein.http.Dispatcher needs { UserStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.Log, std.sys.Clock, std.sys.Random } {
+): vein.http.Dispatcher needs { UserStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.Log, std.sys.Clock, std.sys.Random, crypto.Crypto } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         auth_routes()?
     }

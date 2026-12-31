@@ -18,22 +18,23 @@ pub fn is_probe_span_name(span_name: str, probe_paths: [str]) -> bool {
 }
 
 /// Builds an OTel `Resource` from `OTEL_SERVICE_NAME` + `OTEL_RESOURCE_ATTRIBUTES`,
-/// filling in `service.name` with `fallback_service_name` if not provided by env.
+/// filling in `service.name` with `fallback_service_name` when unset, whitespace-only, or
+/// Blood's default `"unknown_service"`.
 pub fn build_resource_from_env(fallback_service_name: str) -> otel.Resource needs { std.sys.Env } {
     let res = otel.resource_from_env()
     let has_service = for i in 0..res.attributes.len() {
         let attr = res.attributes[i]
         if attr.key == "service.name" {
             match attr.value {
-                .Str(v) if !v.is_empty() => break true,
+                .Str(v) if !v.trim().is_empty() && v != "unknown_service" => break true,
                 _ => (),
             }
         }
     } else {
         false
     }
-    if !has_service && !fallback_service_name.is_empty() {
-        res.attributes.push(otel.Attribute.str("service.name", fallback_service_name))
+    if !has_service && !fallback_service_name.trim().is_empty() {
+        return otel.Resource.merge(res, otel.Resource.new([otel.Attribute.str("service.name", fallback_service_name)]))
     }
     res
 }

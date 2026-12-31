@@ -2452,12 +2452,12 @@ test "vein.http.ClientPropagator, inject_trace_headers, build_otlp_config_from_e
     assert spans.len() == 6u64
     assert spans[0].status is .Unset
     assert spans[0].name == "GET"
-    assert !spans[0].parent_is_remote
+    assert spans[0].parent_locality == .Local
     assert spans[1].status is .Error(_)
     assert spans[2].status is .Error(_)
     assert spans[3].status is .Error(_)
     assert spans[4].status is .Error(_)
-    assert spans[5].parent_is_remote
+    assert spans[5].parent_locality == .Remote
 
     // 2. build_otlp_config_from_env rejects grpc, userinfo, empty endpoint, and timeout<=0, and defaults to .Identity.
     provide { std.sys.Env.Test } {

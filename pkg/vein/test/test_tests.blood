@@ -308,7 +308,7 @@ priv layer LoopbackRealtimeDispatcher: vein.http.Dispatcher {
     }
 }
 
-priv fn run_tcp_realtime_checks(p: u16) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn run_tcp_realtime_checks(p: u16) -> bool needs { http.Tls, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let ok_get = match try open_sse_tcp(p, "/events", .Some("7")) {
         .Ok(s) => {
             let parser = http.SseParser.new()
@@ -347,7 +347,7 @@ priv fn run_tcp_realtime_checks(p: u16) -> bool needs { http.Tls, std.sys.Net, s
     ok_get && ok_qry && ok_ws
 }
 
-priv fn run_unix_realtime_checks(sock_path: str) -> bool needs { http.Tls, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn run_unix_realtime_checks(sock_path: str) -> bool needs { http.Tls, tls.Tls, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let ok_get = match try open_sse_unix(sock_path, "/events", .Some("9")) {
         .Ok(s) => {
             let parser = http.SseParser.new()
@@ -395,6 +395,7 @@ test "vein.test loopback TCP and Unix SSE/WS helpers via with_live_tcp and with_
         std.sys.Signals.Test,
         std.tasks.PoolTasks,
         http.TlsNone,
+        tls.Disabled,
         Harness.Runtime(h),
     } {
         provide {
@@ -413,6 +414,7 @@ test "vein.test loopback TCP and Unix SSE/WS helpers via with_live_tcp and with_
             std.sys.Signals.Test,
             std.tasks.PoolTasks,
             http.TlsNone,
+            tls.Disabled,
             Harness.Runtime(h),
         } {
             provide {
