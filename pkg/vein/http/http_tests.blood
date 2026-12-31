@@ -1993,7 +1993,7 @@ priv layer FailingRoutesDispatcher: Dispatcher {
     }
 }
 
-test "redirect allowlist, serve_static dotfile guard, BodyPlan.Spool rejection, Vary merge, and Dispatcher.routes() error" {
+test "redirect allowlist, http.serve_file dotfile policy, BodyPlan.Spool rejection, Vary merge, and Dispatcher.routes() error" {
     let r_ok = redirect(303u16, "/dashboard?tab=1")?
     assert r_ok.status == 303u16
     assert r_ok.header("location") == .Some("/dashboard?tab=1")
@@ -2021,7 +2021,8 @@ test "redirect allowlist, serve_static dotfile guard, BodyPlan.Spool rejection, 
         assert (try compile_dispatcher_routes(ServeConfig {})).is_err()
     }
 
-    // serve_static forwards FileOptions and rejects raw, encoded, backslash, and double-encoded dotfiles with 404.
+    // Blood 0.0.28 http.serve_file enforces DotfilePolicy.Forbid by default (uniform 404 across missing files and dotfiles)
+    // and supports explicit FileOptions { dotfiles: .WellKnown } opt-in.
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "vs")?
         defer { let _ = try std.r#test.TempDir.close(move tmp) }
@@ -2029,17 +2030,25 @@ test "redirect allowlist, serve_static dotfile guard, BodyPlan.Spool rejection, 
         std.sys.write_text(tmp.join(".env")?, "SECRET=1")?
         std.sys.Fs.make_dir_all(tmp.join(".hidden")?)?
         std.sys.write_text(tmp.join(".hidden/x")?, "SECRET=2")?
+        std.sys.Fs.make_dir_all(tmp.join(".well-known")?)?
+        std.sys.write_text(tmp.join(".well-known/security.txt")?, "Contact: sec@example.test")?
         let req = make_raw_req(http.TestReq.get("/static/ok.txt"))?
-        let ok_res = serve_static(req, tmp.path(), "ok.txt", http.FileOptions { cache_control: .Some("public, max-age=300") })?
+        let root = std.path.OsPath.from_str(tmp.path())
+        let ok_res = http.serve_file(root, "ok.txt", req, http.FileOptions { cache_control: .Some("public, max-age=300") })
         assert ok_res.status == 200u16
         assert ok_res.header("cache-control") == .Some("public, max-age=300")
-        let bad_paths: [str] = [".env", ".hidden/x", "%2eenv", "./.env", "%252eenv", "%5c.env", ".well-known/x"]
+        let missing_res = http.serve_file(root, "does-not-exist.txt", req)
+        assert missing_res.status == 404u16
+        let bad_paths: [str] = [".env", ".hidden/x", "%2eenv", "./.env", "%252eenv", "%5c.env", ".well-known/security.txt"]
         for i in 0..bad_paths.len() {
-            match try serve_static(req, tmp.path(), bad_paths[i]) {
-                .Err(e) => assert error_status(e) == 404u16,
-                .Ok(_) => assert false,
-            }
+            let r = http.serve_file(root, bad_paths[i], req)
+            assert r.status == 404u16
+            assert r.content_type == missing_res.content_type
         }
+        let wk_ok = http.serve_file(root, ".well-known/security.txt", req, http.FileOptions { dotfiles: .WellKnown })
+        assert wk_ok.status == 200u16
+        let wk_env = http.serve_file(root, ".env", req, http.FileOptions { dotfiles: .WellKnown })
+        assert wk_env.status == 404u16
     }
 }
 
@@ -2498,8 +2507,38 @@ test "vein.http.ClientPropagator, inject_trace_headers, build_otlp_config_from_e
             .Some(c) => c,
             .None => assert false,
         }
+        // clamp_otlp_exporter_config preserves steady-state max_retries while clamping total timeout.
+        let full_clamped = clamp_otlp_exporter_config(ok_cfg, 2_000u64)
+        assert full_clamped.timeout.ns == 2_000_000_000i64
+        assert full_clamped.max_retries == ok_cfg.max_retries
+        let half_clamped = clamp_otlp_exporter_config(full_clamped, 2_000u64 / 2u64)
+        assert half_clamped.timeout.ns == 1_000_000_000i64
+        assert half_clamped.max_retries == ok_cfg.max_retries
         assert ok_cfg.compression == .Identity
         assert ok_cfg.url(.Traces) == "http://collector.local:4318/v1/traces"
+    }
+
+    // 2b. ServiceRuntime.init fails fast (.Exit(1u8)) on https:// and HTTPS:// OTLP endpoints under tls.Disabled.
+    provide { std.sys.Env.Test, std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let https_endpoints: [str] = [
+            "https://collector.internal:4318",
+            "HTTPS://collector.internal:4318/v1/traces",
+        ]
+        for i in 0..https_endpoints.len() {
+            std.sys.Stdio.Capture.clear_stderr()
+            std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", https_endpoints[i])
+            match ServiceRuntime.init(ServiceOptions { name: "otlp-https-test", enable_otlp: true }) {
+                .Exit(code) => assert code == 1u8,
+                .Run(rt) => {
+                    rt.release()
+                    assert false
+                },
+            }
+            let err_out = std.sys.Stdio.Capture.stderr_text()?
+            assert err_out.contains("tls.Disabled")
+            assert err_out.contains("http://")
+        }
+        std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_ENDPOINT")
     }
 
     // 3. flush_traces_bounded exports, drops on expired deadline, and sets export_ok=false on 503.
