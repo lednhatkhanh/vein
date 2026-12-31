@@ -80,7 +80,7 @@ priv fn auth_migrations() -> Vec<sql.Migration> {
     ]
 }
 
-pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock } fails { vein.core.Error } {
+pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
     let migs = auth_migrations()
     let open_res: Result<(), vein.core.Error> = try {
         provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
@@ -110,7 +110,7 @@ pub shareable service UserStore {
 pub layer UserStore.Sqlite(
     db_path: str,
     db_lock: std.sync.Shared<std.sync.Mutex<bool>>,
-): UserStore needs { std.sys.Fs, std.sys.Clock } {
+): UserStore needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn create_user(id: str, email: str, password_hash: str, tenant_id: Option<str>, created_at: i64) -> UserRow fails { vein.core.Error } {
         std.sync.Shared.with_mutex(db_lock) { mut _g =>
             let res: Result<UserRow, vein.core.Error> = try {
@@ -210,7 +210,7 @@ pub layer UserStore.Sqlite(
 pub layer SessionResolverSqlite(
     db_path: str,
     db_lock: std.sync.Shared<std.sync.Mutex<bool>>,
-): vein.auth.SessionResolver needs { std.sys.Fs, std.sys.Clock } {
+): vein.auth.SessionResolver needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn resolve(token_hash_hex: str) -> Option<vein.core.Principal> fails { vein.core.Error } {
         let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
         std.sync.Shared.with_mutex(db_lock) { mut _g =>

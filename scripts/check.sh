@@ -5,19 +5,23 @@ cd "$(dirname "$0")/.."
 
 MODE="${1:-full}"
 
-if [[ "$MODE" == "fast" ]]; then
-    ./scripts/fmt-check.sh
-    shift || true
-    blood test "$@"
-    exit 0
-fi
-
-if [[ "$MODE" != "full" ]]; then
+if [[ "$MODE" != "full" && "$MODE" != "fast" ]]; then
     echo "usage: ./scripts/check.sh [full|fast [test-targets...]]" >&2
     exit 2
 fi
 
 ./scripts/fmt-check.sh
+
+if grep -Eq 'awslc|allow_ffi' package.lock; then
+    echo "error: package.lock contains banned awslc or allow_ffi entry (ADR-026)" >&2
+    exit 1
+fi
+
+if [[ "$MODE" == "fast" ]]; then
+    shift || true
+    blood test "$@"
+    exit 0
+fi
 
 if ! CHECK_OUT=$(blood --json check 2>&1); then
     echo "$CHECK_OUT" >&2
@@ -91,12 +95,11 @@ cp -R "$REPO_ROOT/pkg" "$TMPDIR_BUILD/demo-ws/pkg"
 cp -R "$TMPDIR_BUILD/demo-proxy-orig" "$TMPDIR_BUILD/demo-ws/demo"
 cat > "$TMPDIR_BUILD/demo-ws/workspace.blood" <<'EOF'
 Workspace {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     members: ["pkg/vein/*", "demo"]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }
 EOF
@@ -106,11 +109,11 @@ pkg_path = sys.argv[1]
 with open(pkg_path, "r", encoding="utf-8") as f:
     src = f.read()
 expected_grants = [
-    'Grant { via: ["http", "schedule"], caps: [.Clock] }',
-    'Grant { via: ["http", "tls"], caps: [.Fs] }',
-    'Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }',
-    'Grant { via: ["vein.config", "config"], caps: [.Env, .Fs] }',
-    'Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }',
+    'Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }',
+    'Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }',
+    'Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }',
+    'Grant { via: ["vein.config", "config"], source: .Blood, caps: [.Env, .Fs] }',
+    'Grant { via: ["vein.http", "otel.http"], source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }',
 ]
 missing = [g for g in expected_grants if g not in src]
 if missing:

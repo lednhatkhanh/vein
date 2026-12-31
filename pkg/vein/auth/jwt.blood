@@ -130,7 +130,7 @@ priv fn decode_ed25519_b64url(raw: str, kind_label: str) -> Vec<u8> fails { vein
     decoded
 }
 
-priv fn build_verifying_key(k: JwtVerifyKey) -> jwt.VerifyingKey fails { vein.core.Error } {
+priv fn build_verifying_key(k: JwtVerifyKey) -> jwt.VerifyingKey needs { crypto.Crypto } fails { vein.core.Error } {
     match k {
         .Hs256 { secret, .. } => {
             let bytes = decode_hmac_bytes(.HS256, secret)?
@@ -219,7 +219,7 @@ priv fn emit_pre_audit_warning(profile: vein.config.Profile, component: str) nee
 
 /// Validates `JwtConfig` at startup and emits a single `Warn` log in `Production` noting
 /// pre-audit Blood crypto status (`ADR-023`).
-pub fn JwtConfig.init(raw: JwtConfig, profile: vein.config.Profile) -> JwtConfig needs { std.Log } fails { vein.core.Error } {
+pub fn JwtConfig.init(raw: JwtConfig, profile: vein.config.Profile) -> JwtConfig needs { std.Log, crypto.Crypto } fails { vein.core.Error } {
     if raw.scheme_name.trim().is_empty() {
         fail vein.core.invalid_input("invalid_jwt_config", "scheme_name must not be empty")
     }
@@ -385,7 +385,7 @@ priv fn format_scopes_space(scopes: [str]) -> str {
 
 /// Signs a short-lived compact JWT using `config.signing_key`.
 /// Uses `claims.aud` when non-empty, otherwise `[config.default_audience]`.
-pub fn sign_jwt(config: JwtConfig, claims: JwtClaims) -> str needs { std.sys.Clock } fails { vein.core.Error } {
+pub fn sign_jwt(config: JwtConfig, claims: JwtClaims) -> str needs { std.sys.Clock, crypto.Crypto } fails { vein.core.Error } {
     let sk_cfg = match config.signing_key {
         .Some(k) => k,
         .None => fail vein.core.internal("jwt_signing_key_missing"),
@@ -459,7 +459,7 @@ priv enum VerifyJwtFailure {
     Invalid(str)
 }
 
-priv fn verify_jwt_inner(config: JwtConfig, token: str) -> Result<JwtClaims, VerifyJwtFailure> needs { std.sys.Clock } {
+priv fn verify_jwt_inner(config: JwtConfig, token: str) -> Result<JwtClaims, VerifyJwtFailure> needs { std.sys.Clock, crypto.Crypto } {
     if token.is_empty() || token.len() > config.max_token_bytes {
         return .Err(.Invalid("invalid token length"))
     }
@@ -546,7 +546,7 @@ priv fn verify_jwt_inner(config: JwtConfig, token: str) -> Result<JwtClaims, Ver
 /// Pure JWT verifier usable inline on `on_ws_upgrade` for `.Worker`-minted WebSocket tickets.
 /// Browser clients should pass tickets via `Sec-WebSocket-Protocol` (or a single-use query param
 /// with mandatory reverse-proxy and access-log query-string scrubbing).
-pub fn verify_jwt(config: JwtConfig, token: str) -> JwtClaims needs { std.sys.Clock } fails { vein.core.Error } {
+pub fn verify_jwt(config: JwtConfig, token: str) -> JwtClaims needs { std.sys.Clock, crypto.Crypto } fails { vein.core.Error } {
     match verify_jwt_inner(config, token) {
         .Ok(c) => c,
         .Err(.Expired) => fail vein.core.unauthenticated("token expired", "Bearer error=\"invalid_token\""),
@@ -560,7 +560,7 @@ pub fn verify_jwt(config: JwtConfig, token: str) -> JwtClaims needs { std.sys.Cl
 /// - Rejects duplicate or non-UTF-8 `Authorization` headers (`401`).
 /// - Fails closed immediately on non-Bearer schemes (e.g., `Basic`), malformed, invalid, or
 ///   expired Bearer tokens (never falls through to cookies or downgrade schemes).
-pub layer JwtAuth(config: JwtConfig): vein.http.Authenticator needs { vein.http.Authenticator, std.sys.Clock } {
+pub layer JwtAuth(config: JwtConfig): vein.http.Authenticator needs { vein.http.Authenticator, std.sys.Clock, crypto.Crypto } {
     fn authenticate(req: http.Request, hint: vein.http.AuthHint) -> vein.http.AuthOutcome {
         if !hint.allows(config.scheme_name) {
             return vein.http.Authenticator.authenticate(req, hint)

@@ -75,7 +75,7 @@ test "span chain: start_server_span -> in_span -> in_span_result restores parent
         assert ctx.baggage_get("tenant") == .Some("acme")
 
         let root = start_server_span(mut ctx, "QUERY /notes/search", parent)
-        assert root.parent_is_remote
+        assert root.parent_locality == .Remote
         match ctx.trace {
             .Some(local_sc) => assert !local_sc.is_remote,
             .None => assert false,
@@ -106,13 +106,13 @@ test "span chain: start_server_span -> in_span -> in_span_result restores parent
     for i in 0..spans.len() {
         assert spans[i].context.span.trace_id.to_hex() == "4bf92f3577b34da6a3ce929d0e0e4736"
     }
-    assert !spans[0].parent_is_remote
+    assert spans[0].parent_locality == .Local
     assert spans[0].status is .Unset
-    assert !spans[1].parent_is_remote
+    assert spans[1].parent_locality == .Local
     assert spans[1].status is .Error(_)
     assert spans[1].events.len() == 1u64
     assert spans[1].events[0].name == "exception"
-    assert spans[2].parent_is_remote
+    assert spans[2].parent_locality == .Remote
 }
 
 test "MemoryCollector.spans/clear and Tracer.Batch work deterministically" {
@@ -150,16 +150,85 @@ test "MemoryCollector.spans/clear and Tracer.Batch work deterministically" {
 
 test "build_resource_from_env and Tracer.Batch probe unsampling retain error spans" {
     provide { std.sys.Env.Test } {
+        // 1. Unset OTEL_SERVICE_NAME -> uses fallback (overriding Blood 0.0.27's "unknown_service") with single service.name entry.
         std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "k8s.pod.name=api-1,deployment.environment=prod")
         let res = build_resource_from_env("fallback-svc")
         let has_pod = false
-        let has_svc = false
+        let has_sdk = false
+        let svc_val = ""
+        let svc_cnt: u64 = 0u64
         for i in 0..res.attributes.len() {
             let a = res.attributes[i]
             if a.key == "k8s.pod.name" { has_pod = true }
-            if a.key == "service.name" { has_svc = true }
+            if a.key == "telemetry.sdk.name" { has_sdk = true }
+            if a.key == "service.name" {
+                svc_cnt += 1u64
+                match a.value {
+                    .Str(s) => svc_val = s.clone(),
+                    _ => (),
+                }
+            }
         }
-        assert has_pod && has_svc
+        assert has_pod && has_sdk
+        assert svc_cnt == 1u64
+        assert svc_val == "fallback-svc"
+
+        // 2. OWS-only OTEL_SERVICE_NAME -> uses fallback when attrs omit service.name.
+        std.sys.Env.Test.set("OTEL_SERVICE_NAME", "   ")
+        let res_ows = build_resource_from_env("fallback-svc")
+        let ows_svc = ""
+        let ows_cnt: u64 = 0u64
+        for i in 0..res_ows.attributes.len() {
+            if res_ows.attributes[i].key == "service.name" {
+                ows_cnt += 1u64
+                match res_ows.attributes[i].value { .Str(s) => ows_svc = s.clone(), _ => () }
+            }
+        }
+        assert ows_cnt == 1u64
+        assert ows_svc == "fallback-svc"
+
+        // 3. Explicit OTEL_RESOURCE_ATTRIBUTES service.name beats fallback (even with OWS-only OTEL_SERVICE_NAME).
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "service.name=from-attrs,k8s.pod.name=api-2")
+        let res_attrs = build_resource_from_env("fallback-svc")
+        let attrs_svc = ""
+        let attrs_cnt: u64 = 0u64
+        for i in 0..res_attrs.attributes.len() {
+            if res_attrs.attributes[i].key == "service.name" {
+                attrs_cnt += 1u64
+                match res_attrs.attributes[i].value { .Str(s) => attrs_svc = s.clone(), _ => () }
+            }
+        }
+        assert attrs_cnt == 1u64
+        assert attrs_svc == "from-attrs"
+
+        // 4. Explicit OTEL_SERVICE_NAME wins over both OTEL_RESOURCE_ATTRIBUTES and fallback.
+        std.sys.Env.Test.set("OTEL_SERVICE_NAME", "from-env")
+        let res_env = build_resource_from_env("fallback-svc")
+        let env_svc = ""
+        let env_cnt: u64 = 0u64
+        for i in 0..res_env.attributes.len() {
+            if res_env.attributes[i].key == "service.name" {
+                env_cnt += 1u64
+                match res_env.attributes[i].value { .Str(s) => env_svc = s.clone(), _ => () }
+            }
+        }
+        assert env_cnt == 1u64
+        assert env_svc == "from-env"
+
+        // 5. Empty fallback leaves Blood's default "unknown_service" untouched.
+        std.sys.Env.Test.unset("OTEL_SERVICE_NAME")
+        std.sys.Env.Test.unset("OTEL_RESOURCE_ATTRIBUTES")
+        let res_empty_fb = build_resource_from_env("")
+        let fb_svc = ""
+        let fb_cnt: u64 = 0u64
+        for i in 0..res_empty_fb.attributes.len() {
+            if res_empty_fb.attributes[i].key == "service.name" {
+                fb_cnt += 1u64
+                match res_empty_fb.attributes[i].value { .Str(s) => fb_svc = s.clone(), _ => () }
+            }
+        }
+        assert fb_cnt == 1u64
+        assert fb_svc == "unknown_service"
     }
 
     assert is_probe_span_name("GET /healthz", ["/healthz", "/readyz"])
@@ -221,7 +290,7 @@ test "parent_based distinguishes remote vs local parents" {
             match remote {
                 .Some(parent) => {
                     let child = t.start_span("GET /child", .Server, .Some(parent), 100u64)
-                    assert child.parent_is_remote
+                    assert child.parent_locality == .Remote
                     assert child.finish(200u64).is_some()
                 },
                 .None => assert false,
@@ -246,11 +315,11 @@ test "parent_based distinguishes remote vs local parents" {
     match remote_parent {
         .Some(rp) => {
             let srv = split_ts.start_span("GET /edge", .Server, .Some(rp), 100u64)
-            assert srv.parent_is_remote
+            assert srv.parent_locality == .Remote
             let local_tc = otel.TraceContext { span: srv.context.span }
             assert !local_tc.span.is_remote
             let local_child = split_ts.start_span("db.get", .Internal, .Some(local_tc), 110u64)
-            assert !local_child.parent_is_remote
+            assert local_child.parent_locality == .Local
             // Remote parent sampled -> recorded; local parent sampled -> dropped by local_parent_sampled=always_off.
             assert srv.finish(120u64).is_some()
             assert local_child.finish(115u64).is_none()

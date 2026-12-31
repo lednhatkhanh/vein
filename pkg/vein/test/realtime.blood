@@ -160,7 +160,7 @@ pub fn connect_ws_tcp(
     protocol: Option<str> = .None,
     timeout_ms: u64 = 2_000u64,
     config: http.WsClientConfig = http.WsClientConfig {},
-) -> http.WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+) -> http.WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
     try {
         let nonce = ws_nonce_16()?
         let client = http.WsClient.connect("127.0.0.1:$port", path, nonce, [("Origin", origin.clone())], protocol, config)?
@@ -197,7 +197,7 @@ pub fn connect_ws_unix(
     protocol: Option<str> = .None,
     timeout_ms: u64 = 2_000u64,
     config: http.WsClientConfig = http.WsClientConfig {},
-) -> http.WsConn needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+) -> http.WsConn needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
     try {
         let nonce = ws_nonce_16()?
         let client = http.WsClient.connect("localhost", path, nonce, [("Origin", origin.clone())], protocol, config)?
@@ -231,7 +231,7 @@ pub fn expect_ws_text(
     mut conn: http.WsConn,
     want: str,
     deadline_ns: u64,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
     loop {
         let ev_opt = try {
             conn.next_event(deadline_ns)?
@@ -260,7 +260,7 @@ pub fn expect_ws_binary(
     mut conn: http.WsConn,
     want: [u8],
     deadline_ns: u64,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
     loop {
         let ev_opt = try {
             conn.next_event(deadline_ns)?
@@ -289,7 +289,7 @@ pub fn expect_ws_closed(
     mut conn: http.WsConn,
     want_code: u16,
     deadline_ns: u64,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Failure } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Failure } {
     loop {
         let ev_opt = try {
             conn.next_event(deadline_ns)?

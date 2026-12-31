@@ -144,45 +144,211 @@ priv fn extract_deps_section(cleaned: str, section_key: str) -> str {
     ""
 }
 
-priv fn extract_dep_names(section_src: str) -> Vec<str> {
+priv fn is_core_vein_src(norm: str) -> bool {
+    norm.starts_with("cmd/vein-cli/")
+        || (norm.starts_with("pkg/vein/") && !is_vein_auth_package_path(norm))
+}
+
+priv fn awslc_ban_message(token: str) -> str {
+    "banned (early) unaudited AWS-LC FFI package/binding '$token' (downloads remote C archive from anoma.ly, unsupported on linux-*-musl; ADR-026); use tls.Disabled + Layer 0 reverse proxy or crypto.Unaudited"
+}
+
+priv fn extract_brace_blocks(section_src: str, keyword: str) -> Vec<str> {
     let out: Vec<str> = []
-    let cursor: u64 = 0u64
-    while cursor < section_src.len() {
-        match try section_src.find_from("name", cursor) {
-            .Ok(idx) => {
-                let prev_ok = idx == 0u64 || !is_ident_byte(section_src.byte(idx - 1u64))
-                if prev_ok {
-                    let after: u64 = idx + 4u64
-                    while after < section_src.len() && (section_src.byte(after) == ' ' || section_src.byte(after) == '\t') {
-                        after += 1u64
-                    }
-                    if after < section_src.len() && section_src.byte(after) == ':' {
-                        after += 1u64
-                        while after < section_src.len() && (section_src.byte(after) == ' ' || section_src.byte(after) == '\t') {
-                            after += 1u64
-                        }
-                        if after < section_src.len() && section_src.byte(after) == '"' {
-                            let val_start = after + 1u64
-                            match try section_src.find_from("\"", val_start) {
-                                .Ok(val_end) => {
-                                    out.push(section_src[val_start..val_end].clone())
-                                    cursor = val_end + 1u64
-                                    continue
-                                },
-                                .Err(_) => break,
-                            }
-                        }
-                    }
-                }
-                cursor = idx + 4u64
-            },
-            .Err(_) => break,
+    let bytes = std.bytes.of_str(section_src)
+    let key_bytes = std.bytes.of_str(keyword)
+    let n = bytes.len()
+    let klen = key_bytes.len()
+    let i: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    while i < n {
+        let b = bytes[i]
+        if in_str {
+            if esc { esc = false } else if b == '\\' { esc = true } else if b == '"' { in_str = false }
+            i += 1u64
+            continue
         }
+        if b == '"' {
+            in_str = true
+            i += 1u64
+            continue
+        }
+        let prev_ok = i == 0u64 || !is_ident_byte(bytes[i - 1u64])
+        let after_idx = i + klen
+        let next_ok = after_idx >= n || !is_ident_byte(bytes[after_idx])
+        if prev_ok && next_ok && bytes_match_ascii(bytes.view_of(), i, key_bytes.view_of()) {
+            let cur = after_idx
+            while cur < n && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                cur += 1u64
+            }
+            if cur < n && bytes[cur] == '{' {
+                let start = cur + 1u64
+                let depth: u64 = 1u64
+                let scan = start
+                let s_str: bool = false
+                let s_esc: bool = false
+                while scan < n && depth > 0u64 {
+                    let sb = bytes[scan]
+                    if s_str {
+                        if s_esc { s_esc = false } else if sb == '\\' { s_esc = true } else if sb == '"' { s_str = false }
+                    } else if sb == '"' {
+                        s_str = true
+                    } else if sb == '{' {
+                        depth += 1u64
+                    } else if sb == '}' {
+                        depth -= 1u64
+                    }
+                    scan += 1u64
+                }
+                if depth == 0u64 {
+                    out.push(section_src[start..(scan - 1u64)].clone())
+                    i = scan
+                    continue
+                }
+                out.push(section_src[start..n].clone())
+                break
+            }
+        }
+        i += 1u64
     }
     out
 }
 
-priv fn is_banned_unaudited_dep(dep_name: str, allow_jwt: bool) -> bool {
+priv fn extract_string_field(block: str, field_name: str) -> Option<str> {
+    let bytes = std.bytes.of_str(block)
+    let key_bytes = std.bytes.of_str(field_name)
+    let n = bytes.len()
+    let klen = key_bytes.len()
+    let i: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    while i < n {
+        let b = bytes[i]
+        if in_str {
+            if esc { esc = false } else if b == '\\' { esc = true } else if b == '"' { in_str = false }
+            i += 1u64
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            i += 1u64
+            continue
+        }
+        let prev_ok = i == 0u64 || !is_ident_byte(bytes[i - 1u64])
+        if prev_ok && bytes_match_ascii(bytes.view_of(), i, key_bytes.view_of()) {
+            let cur = i + klen
+            while cur < n && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                cur += 1u64
+            }
+            if cur < n && bytes[cur] == ':' {
+                cur += 1u64
+                while cur < n && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                    cur += 1u64
+                }
+                if cur < n && bytes[cur] == '"' {
+                    let val_start = cur + 1u64
+                    match try block.find_from("\"", val_start) {
+                        .Ok(val_end) => return .Some(block[val_start..val_end].clone()),
+                        .Err(_) => return .None,
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn extract_quoted_strings(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(src)
+    let n = bytes.len()
+    let i: u64 = 0u64
+    while i < n {
+        if bytes[i] == '"' {
+            let start = i + 1u64
+            let j = start
+            let esc = false
+            while j < n {
+                let sb = bytes[j]
+                if esc {
+                    esc = false
+                } else if sb == '\\' {
+                    esc = true
+                } else if sb == '"' {
+                    break
+                }
+                j += 1u64
+            }
+            if j < n {
+                out.push(src[start..j].clone())
+                i = j + 1u64
+                continue
+            }
+            break
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn block_has_bool_true(block: str, field_name: str) -> bool {
+    let bytes = std.bytes.of_str(block)
+    let key_bytes = std.bytes.of_str(field_name)
+    let true_bytes = std.bytes.of_str("true")
+    let n = bytes.len()
+    let klen = key_bytes.len()
+    let i: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    while i < n {
+        let b = bytes[i]
+        if in_str {
+            if esc { esc = false } else if b == '\\' { esc = true } else if b == '"' { in_str = false }
+            i += 1u64
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            i += 1u64
+            continue
+        }
+        let prev_ok = i == 0u64 || !is_ident_byte(bytes[i - 1u64])
+        if prev_ok && bytes_match_ascii(bytes.view_of(), i, key_bytes.view_of()) {
+            let cur = i + klen
+            while cur < n && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                cur += 1u64
+            }
+            if cur < n && bytes[cur] == ':' {
+                cur += 1u64
+                while cur < n && (bytes[cur] == ' ' || bytes[cur] == '\t') {
+                    cur += 1u64
+                }
+                if bytes_match_ascii(bytes.view_of(), cur, true_bytes.view_of()) {
+                    let after = cur + 4u64
+                    if after >= n || !is_ident_byte(bytes[after]) {
+                        return true
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn is_awslc_pkg(name: str) -> bool {
+    name == "crypto.awslc" || name == "tls.awslc" || name.starts_with("crypto.awslc.") || name.starts_with("tls.awslc.")
+}
+
+priv fn is_banned_unaudited_dep(dep_name: str, allow_jwt: bool, is_core: bool) -> bool {
+    if dep_name == "tls" {
+        return false
+    }
+    if dep_name == "crypto" {
+        return is_core && !allow_jwt
+    }
     if allow_jwt && dep_name == "jwt" {
         return false
     }
@@ -190,6 +356,34 @@ priv fn is_banned_unaudited_dep(dep_name: str, allow_jwt: bool) -> bool {
     for i in 0..families.len() {
         let fam = families[i]
         if dep_name == fam || dep_name.starts_with("$fam.") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_crypto_or_tls_grant_target(target: str) -> bool {
+    target == "tls"
+        || target.starts_with("tls.")
+        || target == "crypto"
+        || target.starts_with("crypto.")
+        || target == "http.tls"
+        || target == "http.h3"
+        || target == "quic"
+        || target.starts_with("quic.")
+}
+
+priv fn is_banned_grant_target(target: str, is_core_pkg: bool, allow_jwt: bool) -> bool {
+    if target == "tls" || target == "tls.io" {
+        return false
+    }
+    if target == "crypto" {
+        return is_core_pkg && !allow_jwt
+    }
+    let families: [str] = ["crypto", "tls", "http.tls", "http.h3", "quic", "jwt", "bls", "kzg", "merkle", "secp256k1"]
+    for i in 0..families.len() {
+        let fam = families[i]
+        if target == fam || target.starts_with("$fam.") {
             return true
         }
     }
@@ -207,57 +401,401 @@ priv fn is_banned_sql_redis_dep(dep_name: str) -> bool {
     false
 }
 
+priv fn scan_dep_blocks(
+    blocks: [str],
+    in_test_deps: bool,
+    allow_jwt: bool,
+    is_core: bool,
+    severity: str,
+    diag_path: str,
+    mut diags: Vec<Diagnostic>,
+) -> (bool, bool) {
+    let saw_crypto: bool = false
+    let saw_vein_auth: bool = false
+    let loc_label = if in_test_deps { " in test_deps" } else { "" }
+    for i in 0..blocks.len() {
+        let blk = blocks[i]
+        match extract_string_field(blk, "name") {
+            .Some(dep_name) => {
+                if (dep_name == "tls" || dep_name == "crypto" || dep_name == "http") && extract_string_field(blk, "rename").is_some() {
+                    diags.push(Diagnostic {
+                        severity: severity.clone(),
+                        code: "unaudited_dep",
+                        message: "package '$dep_name'$loc_label cannot use rename: aliasing under ADR-026",
+                        path: diag_path.clone(),
+                    })
+                }
+                if is_awslc_pkg(dep_name) {
+                    diags.push(Diagnostic {
+                        severity: severity.clone(),
+                        code: "unaudited_dep",
+                        message: awslc_ban_message(dep_name),
+                        path: diag_path.clone(),
+                    })
+                } else if is_banned_unaudited_dep(dep_name, allow_jwt, is_core) {
+                    diags.push(Diagnostic {
+                        severity: severity.clone(),
+                        code: "unaudited_dep",
+                        message: "unaudited crypto/TLS/QUIC package '$dep_name'$loc_label; terminate TLS externally",
+                        path: diag_path.clone(),
+                    })
+                }
+                if dep_name == "crypto" {
+                    saw_crypto = true
+                }
+                if dep_name == "vein.auth" {
+                    saw_vein_auth = true
+                }
+            },
+            .None => (),
+        }
+    }
+    (saw_crypto, saw_vein_auth)
+}
+
+priv fn scan_manifest_grants(
+    rel_path: str,
+    cleaned: str,
+    allow_jwt: bool,
+    is_core_pkg: bool,
+    severity: str,
+    diag_path: str,
+    mut diags: Vec<Diagnostic>,
+) {
+    let grants_src = extract_deps_section(cleaned, "grants")
+    if grants_src.is_empty() {
+        return
+    }
+    let blocks = extract_brace_blocks(grants_src, "Grant")
+    for i in 0..blocks.len() {
+        let blk = blocks[i]
+        let via_src = extract_deps_section(blk, "via")
+        let via_items = extract_quoted_strings(via_src)
+        if via_items.len() == 0u64 {
+            continue
+        }
+        let target = via_items[via_items.len() - 1u64]
+        let has_ffi = block_has_bool_true(blk, "allow_ffi")
+        if is_awslc_pkg(target) {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "unaudited_dep",
+                message: awslc_ban_message(target),
+                path: diag_path.clone(),
+            })
+        } else if is_banned_grant_target(target, is_core_pkg, allow_jwt) {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "unaudited_dep",
+                message: "banned unaudited grant target '$target' in $rel_path; terminate TLS externally (ADR-026)",
+                path: diag_path.clone(),
+            })
+        } else if has_ffi && is_crypto_or_tls_grant_target(target) {
+            diags.push(Diagnostic {
+                severity: severity.clone(),
+                code: "unaudited_dep",
+                message: "banned allow_ffi: true on crypto/TLS grant target '$target' in $rel_path (ADR-026)",
+                path: diag_path.clone(),
+            })
+        }
+    }
+}
+
 priv fn scan_manifest_deps(rel_path: str, content: str, allow_jwt: bool, severity: str, diag_path: str, mut diags: Vec<Diagnostic>) {
     let cleaned = strip_comments(content)
-    let deps_names = extract_dep_names(extract_deps_section(cleaned, "deps"))
-    let test_deps_names = extract_dep_names(extract_deps_section(cleaned, "test_deps"))
+    let is_core = is_core_vein_manifest(rel_path)
 
-    for i in 0..deps_names.len() {
-        let dep_name = deps_names[i]
-        if is_banned_unaudited_dep(dep_name, allow_jwt) {
-            diags.push(Diagnostic {
-                severity: severity.clone(),
-                code: "unaudited_dep",
-                message: "unaudited crypto/TLS/QUIC package '$dep_name'; terminate TLS externally",
-                path: diag_path.clone(),
-            })
-        }
+    // Audit `grants:` uniformly on both workspace.blood and standalone package.blood.
+    scan_manifest_grants(rel_path, cleaned, allow_jwt, is_core, severity, diag_path, mut diags)
+    if rel_path.ends_with("workspace.blood") {
+        return
     }
-    for i in 0..test_deps_names.len() {
-        let dep_name = test_deps_names[i]
-        if is_banned_unaudited_dep(dep_name, allow_jwt) {
-            diags.push(Diagnostic {
-                severity: severity.clone(),
-                code: "unaudited_dep",
-                message: "unaudited crypto/TLS/QUIC package '$dep_name' in test_deps; terminate TLS externally",
-                path: diag_path.clone(),
-            })
-        }
-    }
+
+    let deps_sec = extract_deps_section(cleaned, "deps")
+    let test_deps_sec = extract_deps_section(cleaned, "test_deps")
+    let deps_blocks = extract_brace_blocks(deps_sec, "Dep")
+    let test_deps_blocks = extract_brace_blocks(test_deps_sec, "Dep")
+
+    let (saw_crypto_d, saw_auth_d) = scan_dep_blocks(deps_blocks.view_of(), false, allow_jwt, is_core, severity, diag_path, mut diags)
+    let (saw_crypto_t, saw_auth_t) = scan_dep_blocks(test_deps_blocks.view_of(), true, allow_jwt, is_core, severity, diag_path, mut diags)
+
     // Enforce ADR-002: zero SQL/Redis deps inside pkg/vein/*/package.blood and cmd/vein-cli/package.blood `deps: [...]`.
-    if is_core_vein_manifest(rel_path) {
-        for i in 0..deps_names.len() {
-            let dep_name = deps_names[i]
-            if is_banned_sql_redis_dep(dep_name) {
-                diags.push(Diagnostic {
-                    severity: "error",
-                    code: "banned_core_dep",
-                    message: "forbidden SQL/Redis dependency '$dep_name' in $rel_path deps (ADR-002)",
-                    path: diag_path.clone(),
-                })
+    if is_core {
+        for i in 0..deps_blocks.len() {
+            match extract_string_field(deps_blocks[i], "name") {
+                .Some(dep_name) if is_banned_sql_redis_dep(dep_name) => {
+                    diags.push(Diagnostic {
+                        severity: "error",
+                        code: "banned_core_dep",
+                        message: "forbidden SQL/Redis dependency '$dep_name' in $rel_path deps (ADR-002)",
+                        path: diag_path.clone(),
+                    })
+                },
+                _ => (),
             }
         }
     }
-    // Emit structured advisory warning (exit 0 even under --strict) when depending on opt-in vein.auth.
-    let normalized = cleaned.replace("\n", " ")
-    if rel_path.ends_with("package.blood") && (normalized.contains("name: \"vein.auth\"") || normalized.contains("name:\"vein.auth\"")) && !is_vein_auth_manifest(rel_path, content) {
+    // Emit once-per-manifest non-fatal advisory (exit 0 under --strict) for non-core exact `"crypto"`.
+    if (saw_crypto_d || saw_crypto_t) && !is_core && !allow_jwt {
         diags.push(Diagnostic {
             severity: "warning",
-            code: "pre_audit_vein_auth",
-            message: "depends on opt-in pre-audit pkg/vein/auth (ADR-023); terminate TLS/edge JWT externally for production",
+            code: "pre_audit_blood_crypto",
+            message: "depends on pre-audit Blood 'crypto' package (advisory; --strict exits 0; ADR-026); terminate TLS externally",
             path: diag_path.clone(),
         })
     }
+    // Emit once-per-manifest non-fatal advisory (exit 0 under --strict) for consumers of opt-in vein.auth.
+    if (saw_auth_d || saw_auth_t) && !is_vein_auth_manifest(rel_path, content) {
+        diags.push(Diagnostic {
+            severity: "warning",
+            code: "pre_audit_vein_auth",
+            message: "depends on opt-in pre-audit pkg/vein/auth (advisory; --strict exits 0; ADR-023); terminate TLS/edge JWT externally for production",
+            path: diag_path.clone(),
+        })
+    }
+}
+
+/// Strips single-quoted char literals, double-quoted string literal contents, and trailing `//` comments
+/// once per line so lexical security checks never false-positive on comments or string/char literals.
+priv fn strip_line_strings_and_comments(line: str) -> str {
+    let bytes = std.bytes.of_str(line)
+    let n = bytes.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    while i < n {
+        let b = bytes[i]
+        if in_str {
+            if esc {
+                esc = false
+            } else if b == '\\' {
+                esc = true
+            } else if b == '"' {
+                in_str = false
+                out.push_byte('"')
+            }
+            i += 1u64
+            continue
+        }
+        if b == '/' && i + 1u64 < n && bytes[i + 1u64] == '/' {
+            break
+        }
+        if b == '\'' {
+            // Skip single-quoted character literal (ASCII, multi-byte UTF-8, or escape like `'\x1b'`, `'\u{202E}'`).
+            let max_j = if i + 16u64 < n { i + 16u64 } else { n }
+            let j = i + 1u64
+            let char_esc: bool = false
+            let closed: bool = false
+            while j < max_j {
+                let cb = bytes[j]
+                if char_esc {
+                    char_esc = false
+                } else if cb == '\\' {
+                    char_esc = true
+                } else if cb == '\'' {
+                    closed = true
+                    j += 1u64
+                    break
+                }
+                j += 1u64
+            }
+            out.push_byte(' ')
+            if closed {
+                i = j
+            } else {
+                // Unclosed `'`: advance only over the ASCII `'` byte so UTF-8 codepoints stay intact.
+                i += 1u64
+            }
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            out.push_byte('"')
+            i += 1u64
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn has_disallowed_tls(stripped: str) -> Option<str> {
+    let bytes = std.bytes.of_str(stripped)
+    let prefix = std.bytes.of_str("tls.")
+    let n = bytes.len()
+    let i: u64 = 0u64
+    while i + 4u64 <= n {
+        let prev_ok = i == 0u64 || (!is_ident_byte(bytes[i - 1u64]) && bytes[i - 1u64] != '.')
+        if prev_ok && bytes_match_ascii(bytes.view_of(), i, prefix.view_of()) {
+            let id_start = i + 4u64
+            let id_end = id_start
+            while id_end < n && is_ident_byte(bytes[id_end]) {
+                id_end += 1u64
+            }
+            if id_end > id_start {
+                let ident = stripped[id_start..id_end]
+                if ident == "Tls" {
+                    // Allow bare `tls.Tls` service type in `needs`, ban `tls.Tls.<op>`.
+                    if id_end + 1u64 < n && bytes[id_end] == '.' && is_ident_byte(bytes[id_end + 1u64]) {
+                        return .Some("Tls.op")
+                    }
+                } else if ident != "Disabled" && ident != "Error" {
+                    return .Some(ident.clone())
+                }
+            }
+            i = id_end
+            continue
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn has_disallowed_crypto(stripped: str, is_vein_auth_src: bool, is_core_src: bool) -> Option<str> {
+    let bytes = std.bytes.of_str(stripped)
+    let prefix = std.bytes.of_str("crypto.")
+    let n = bytes.len()
+    let i: u64 = 0u64
+    while i + 7u64 <= n {
+        let prev_ok = i == 0u64 || (!is_ident_byte(bytes[i - 1u64]) && bytes[i - 1u64] != '.')
+        if prev_ok && bytes_match_ascii(bytes.view_of(), i, prefix.view_of()) {
+            let id_start = i + 7u64
+            let id_end = id_start
+            while id_end < n && is_ident_byte(bytes[id_end]) {
+                id_end += 1u64
+            }
+            if id_end > id_start {
+                let ident = stripped[id_start..id_end]
+                if ident == "awslc" || ident == "openssl" {
+                    return .Some(ident.clone())
+                }
+                if !is_vein_auth_src {
+                    if ident == "Crypto" {
+                        // Allow bare `crypto.Crypto` service type in `needs`, ban `crypto.Crypto.<op>`.
+                        if id_end + 1u64 < n && bytes[id_end] == '.' && is_ident_byte(bytes[id_end + 1u64]) {
+                            return .Some("Crypto.op")
+                        }
+                    } else if ident == "Error" {
+                        ()
+                    } else if ident == "Unaudited" {
+                        if is_core_src {
+                            return .Some("Unaudited")
+                        }
+                    } else {
+                        return .Some(ident.clone())
+                    }
+                }
+            }
+            i = id_end
+            continue
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn scan_layer_services_line(
+    stripped: str,
+    start_header: bool,
+    start_services: bool,
+    start_paren_depth: u64,
+    start_angle_depth: u64,
+    allow_custom_crypto_layer: bool,
+    severity: str,
+    path: str,
+    line_num: u64,
+    mut diags: Vec<Diagnostic>,
+) -> (bool, bool, u64, u64) {
+    let in_layer_header: bool = start_header
+    let in_layer_services: bool = start_services
+    let paren_depth: u64 = start_paren_depth
+    let angle_depth: u64 = start_angle_depth
+    let bytes = std.bytes.of_str(stripped)
+    let n = bytes.len()
+    let kw_layer = std.bytes.of_str("layer")
+    let kw_needs = std.bytes.of_str("needs")
+    let tok_tls = std.bytes.of_str("tls.Tls")
+    let tok_crypto = std.bytes.of_str("crypto.Crypto")
+    let i: u64 = 0u64
+    while i < n {
+        let b = bytes[i]
+        let prev_word_ok = i == 0u64 || (!is_ident_byte(bytes[i - 1u64]) && bytes[i - 1u64] != '.')
+        if !in_layer_header && !in_layer_services && prev_word_ok && bytes_match_ascii(bytes.view_of(), i, kw_layer.view_of()) {
+            let after = i + 5u64
+            if after >= n || !is_ident_byte(bytes[after]) {
+                in_layer_header = true
+                paren_depth = 0u64
+                angle_depth = 0u64
+                i = after
+                continue
+            }
+        }
+        if in_layer_header {
+            if b == '(' {
+                paren_depth += 1u64
+            } else if b == ')' && paren_depth > 0u64 {
+                paren_depth -= 1u64
+            } else if b == '<' {
+                angle_depth += 1u64
+            } else if b == '>' && angle_depth > 0u64 {
+                angle_depth -= 1u64
+            } else if b == ':' && paren_depth == 0u64 && angle_depth == 0u64 {
+                in_layer_header = false
+                in_layer_services = true
+            } else if b == '{' && paren_depth == 0u64 && angle_depth == 0u64 {
+                in_layer_header = false
+            }
+            i += 1u64
+            continue
+        }
+        if in_layer_services {
+            if b == '{' {
+                in_layer_services = false
+                i += 1u64
+                continue
+            }
+            if prev_word_ok && bytes_match_ascii(bytes.view_of(), i, kw_needs.view_of()) {
+                let after = i + 5u64
+                if after >= n || !is_ident_byte(bytes[after]) {
+                    in_layer_services = false
+                    i = after
+                    continue
+                }
+            }
+            if prev_word_ok && bytes_match_ascii(bytes.view_of(), i, tok_tls.view_of()) {
+                let after = i + 7u64
+                if after >= n || !is_ident_byte(bytes[after]) {
+                    diags.push(Diagnostic {
+                        severity: severity.clone(),
+                        code: "unaudited_tls",
+                        message: "custom layer implementing tls.Tls on line $line_num; use tls.Disabled + Layer 0 reverse proxy (ADR-026)",
+                        path: path.clone(),
+                    })
+                    i = after
+                    continue
+                }
+            }
+            if prev_word_ok && bytes_match_ascii(bytes.view_of(), i, tok_crypto.view_of()) {
+                let after = i + 13u64
+                if after >= n || !is_ident_byte(bytes[after]) {
+                    if !allow_custom_crypto_layer {
+                        diags.push(Diagnostic {
+                            severity: severity.clone(),
+                            code: "unaudited_crypto",
+                            message: "custom layer implementing crypto.Crypto on line $line_num (ADR-026)",
+                            path: path.clone(),
+                        })
+                    }
+                    i = after
+                    continue
+                }
+            }
+        }
+        i += 1u64
+    }
+    (in_layer_header, in_layer_services, paren_depth, angle_depth)
 }
 
 priv fn has_disallowed_std_crypto(line: str) -> bool {
@@ -316,8 +854,6 @@ pub fn scan_unaudited_crypto(
         ("run_tls(", "unaudited_tls"),
         ("run_tls_on_signals(", "unaudited_tls"),
         ("http.accept_tls(", "unaudited_tls"),
-        ("http.Client.ReactorWithTls", "unaudited_tls"),
-        ("http.ClientTls", "unaudited_tls"),
         ("http.ReactorTls", "unaudited_tls"),
         ("http.H2Socket", "unaudited_tls"),
         ("http.sse_request_tls(", "unaudited_tls"),
@@ -328,25 +864,78 @@ pub fn scan_unaudited_crypto(
         ("http.Duplex.from_tls(", "unaudited_tls"),
         ("http.Tls.connect", "unaudited_tls"),
         ("http.tls.Live", "unaudited_tls"),
-        ("tls.Unaudited", "unaudited_tls"),
-        ("tls.UnauditedFromStore", "unaudited_tls"),
-        ("tls.openssl.Live", "unaudited_tls"),
-        ("crypto.Unaudited", "unaudited_crypto"),
-        ("crypto.openssl.Live", "unaudited_crypto"),
     ]
 
     let is_vein_auth_src = allow_vein_auth_src && is_vein_auth_package_path(norm)
+    let is_core_src = is_core_vein_src(norm)
+    let allow_custom_crypto_layer = is_vein_auth_src && norm.ends_with("_tests.blood")
     let is_pkg_lib = norm.contains("pkg/") && !norm.ends_with("_tests.blood") && !norm.ends_with("pkg/vein/log/sink.blood")
     let lines = content.lines()
+    let in_layer_header: bool = false
+    let in_layer_services: bool = false
+    let layer_paren_depth: u64 = 0u64
+    let layer_angle_depth: u64 = 0u64
     for i in 0..lines.len() {
-        let line = lines[i].trim()
-        if line.starts_with("//") { continue }
+        let raw_line = lines[i].trim()
+        if raw_line.starts_with("//") { continue }
+        let line = strip_line_strings_and_comments(raw_line)
+        let line_num = i + 1u64
+
+        let (nh, ns, np, na) = scan_layer_services_line(
+            line,
+            in_layer_header,
+            in_layer_services,
+            layer_paren_depth,
+            layer_angle_depth,
+            allow_custom_crypto_layer,
+            severity,
+            path,
+            line_num,
+            mut diags,
+        )
+        in_layer_header = nh
+        in_layer_services = ns
+        layer_paren_depth = np
+        layer_angle_depth = na
+
+        match has_disallowed_tls(line) {
+            .Some(tok) => {
+                let msg = if tok == "awslc" {
+                    awslc_ban_message("tls.awslc")
+                } else {
+                    "disallowed tls.$tok reference on line $line_num; only tls.Tls, tls.Disabled, and tls.Error are allowed (ADR-026)"
+                }
+                diags.push(Diagnostic {
+                    severity: severity.clone(),
+                    code: "unaudited_tls",
+                    message: msg,
+                    path: path.clone(),
+                })
+            },
+            .None => (),
+        }
+        match has_disallowed_crypto(line, is_vein_auth_src, is_core_src) {
+            .Some(tok) => {
+                let msg = if tok == "awslc" {
+                    awslc_ban_message("crypto.awslc")
+                } else {
+                    "disallowed crypto.$tok reference on line $line_num (ADR-026)"
+                }
+                diags.push(Diagnostic {
+                    severity: severity.clone(),
+                    code: "unaudited_crypto",
+                    message: msg,
+                    path: path.clone(),
+                })
+            },
+            .None => (),
+        }
 
         if !is_vein_auth_src && (line.contains(".ed25519_keygen(") || line.contains(".ed25519_public(") || line.contains(".ed25519_sign_bytes(")) {
             diags.push(Diagnostic {
                 severity: severity.clone(),
                 code: "unaudited_crypto",
-                message: "unaudited Ed25519 Secret method on line ${i + 1u64}: '$line'",
+                message: "unaudited Ed25519 Secret method on line $line_num: '$raw_line'",
                 path: path.clone(),
             })
         } else if line.contains("std.crypto.") && !is_vein_auth_src {
@@ -354,7 +943,7 @@ pub fn scan_unaudited_crypto(
                 diags.push(Diagnostic {
                     severity: severity.clone(),
                     code: "unaudited_crypto",
-                    message: "unaudited std.crypto primitive on line ${i + 1u64}: '$line'",
+                    message: "unaudited std.crypto primitive on line $line_num: '$raw_line'",
                     path: path.clone(),
                 })
             }
@@ -363,7 +952,7 @@ pub fn scan_unaudited_crypto(
             diags.push(Diagnostic {
                 severity: severity.clone(),
                 code: "unaudited_blake3",
-                message: "unaudited BLAKE3 primitive on line ${i + 1u64}: '$line'",
+                message: "unaudited BLAKE3 primitive on line $line_num: '$raw_line'",
                 path: path.clone(),
             })
         }
@@ -373,7 +962,7 @@ pub fn scan_unaudited_crypto(
                 diags.push(Diagnostic {
                     severity: severity.clone(),
                     code: diag_code.clone(),
-                    message: "unaudited TLS/crypto call '$pat' on line ${i + 1u64}; terminate TLS externally",
+                    message: "unaudited TLS/crypto call '$pat' on line $line_num; terminate TLS externally",
                     path: path.clone(),
                 })
                 break
@@ -385,7 +974,7 @@ pub fn scan_unaudited_crypto(
             diags.push(Diagnostic {
                 severity: severity.clone(),
                 code: "test_argon2_in_prod",
-                message: "PasswordHasherConfig.for_tests() used outside *_tests.blood on line ${i + 1u64}",
+                message: "PasswordHasherConfig.for_tests() used outside *_tests.blood on line $line_num",
                 path: path.clone(),
             })
         }
@@ -395,7 +984,7 @@ pub fn scan_unaudited_crypto(
                 diags.push(Diagnostic {
                     severity: severity.clone(),
                     code: "raw_lib_output",
-                    message: "raw debug/stdout output in library on line ${i + 1u64}; use std.Log + vein.log.Redactor",
+                    message: "raw debug/stdout output in library on line $line_num; use std.Log + vein.log.Redactor",
                     path: path.clone(),
                 })
             }
@@ -405,7 +994,7 @@ pub fn scan_unaudited_crypto(
             diags.push(Diagnostic {
                 severity: severity.clone(),
                 code: "seeded_prod_tracer",
-                message: "deterministic seeded tracer/ID generator on line ${i + 1u64}; use vein.trace.new_tracer_state() (CSPRNG) in production",
+                message: "deterministic seeded tracer/ID generator on line $line_num; use vein.trace.new_tracer_state() (CSPRNG) in production",
                 path: path.clone(),
             })
         }
@@ -634,9 +1223,15 @@ priv fn cmd_doctor_parsed(root: str, strict: bool, as_json: bool) -> u8 needs { 
                 .None => (),
             }
         } else if path.ends_with("workspace.blood") {
-            // Note: workspace.blood grants intentionally mention http transitive tls/tls.io;
-            // only warn on direct unaudited deps in package.blood. (pkg/jwt requires zero grants.)
-            let _ = path
+            match read_text_opt(path) {
+                .Some(txt) => {
+                    let found = scan_unaudited_crypto(path, txt, sev, has_vein_auth_manifest, root)
+                    for j in 0..found.len() {
+                        diags.push(found[j].clone())
+                    }
+                },
+                .None => (),
+            }
         } else if path.ends_with(".blood") && !is_doctor_self_file(path) {
             match read_text_opt(path) {
                 .Some(txt) => {
