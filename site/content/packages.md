@@ -1,4 +1,4 @@
-Add only the Vein packages your service actually needs. Every package targets **Vein `v0.3.0`** on **Blood `v0.0.28`** with explicit capability ceilings.
+Add only the Vein packages your service actually needs. Every package targets **Vein `v0.4.0`** on **Blood `v0.0.28`** with explicit capability ceilings.
 
 ## Package Picker
 
@@ -21,16 +21,16 @@ deps: [
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
     Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
-    Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/core" } }
-    Dep { name: "vein.config", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/config" }, caps: [.Env, .Fs] }
-    Dep { name: "vein.log", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/log" }, caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
-    Dep { name: "vein.trace", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/trace" }, caps: [.Clock, .Env, .Random] }
-    Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/core" } }
+    Dep { name: "vein.config", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/config" }, caps: [.Env, .Fs] }
+    Dep { name: "vein.log", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/log" }, caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
+    Dep { name: "vein.trace", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/trace" }, caps: [.Clock, .Env, .Random] }
+    Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     // Opt-in only if you need in-app sessions, password hashing, or JWTs:
-    // Dep { name: "vein.auth", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/auth" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    // Dep { name: "vein.auth", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/auth" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
 ]
 test_deps: [
-    Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
 ]
 grants: [
     Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

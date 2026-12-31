@@ -1,104 +1,86 @@
 > **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.28`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-Vein `v0.3.0` upgrades to **Blood `0.0.26`**, shrinks `vein.trace` to 3 capabilities, unifies HTTP header/JSON/query/form decoding with zero raw header echo, enforces pre-buffering `413 Content Too Large`, makes `OpDef.output_type` symmetric (`Option<str>`), hardens Layer 0 reverse-proxy templates, and prunes unused pre-alpha surfaces.
+Vein `v0.4.0` upgrades directly to **Blood `0.0.28`**, introduces a **three-tier security boundary** in `vein doctor --strict` (cleanly allowing fail-closed `tls.Disabled`, flagging opt-in pre-audit `crypto`, and hard-banning `(early)` AWS-LC FFI), absorbs `tls.Disabled` internally so plaintext services stay `tls`-free, threads `needs { crypto.Crypto }` publicly on `vein.auth` JWT APIs, retires `vein.http.serve_static` in favor of Blood `0.0.28`'s native `http.serve_file`, fixes the Blood `0.0.27` `unknown_service` OTel regression, and hardens OTLP startup validation and steady-state retries.
 
-## What's New in `v0.3.0`
+## What's New in `v0.4.0`
 
-- **Blood `0.0.26` toolchain & idioms** — upgraded lockfile, stdlib primitives (`std.text.ascii_lower`, `Bytes.push_u64_be`/`push_u16_be`, `std.json.encode_pretty`), and Blood `0.0.26` syntax across the entire repository.
-- **3-cap `vein.trace`** — splitting OTLP HTTP transport into `pkg/vein/http` (`otel.http`) shrinks `vein.trace` to `[.Clock, .Random, .Env]` and moves `ClientPropagator`, `inject_trace_headers`, and `sanitize_url_credentials` to `vein.http`.
-- **Fail-closed header checks & unified decoding** — multi-header parsing (`traceparent`, `tracestate`, `baggage`, `Origin`, WS upgrade, `Authorization`, `ProxyAuth`, `Content-Type`, multi-`Accept`), `vein.http.decode_json_bytes<T>`, plain `Violations` paths (replacing `"$.*"`), `400`/`422`/`406` parity, and zero raw header/key/value echo.
-- **Pre-buffering `413 Content Too Large`** — rejects oversized `Content-Length` before buffering via `Exchange.check_head` with RFC 9457 `413 payload_too_large`, `X-Request-Id`, `AccessRecord (bytes_in: 0)`, root span size attributes, and `HarnessConfig.max_body_bytes` for tests.
-- **Symmetric `OpDef.output_type: Option<str> = .None`** — `204 No Content` and bodyless `3xx` redirects omit OpenAPI `content` cleanly instead of requiring placeholder structs like `EmptyOutput`.
-- **Hardened Layer 0 proxies & `vein doctor --strict`** — 1 MiB body caps in Caddy/nginx, header-stripping fixes in nginx/Envoy, and expanded `vein doctor --strict` bans for unaudited crypto, TLS, QUIC, and native `pkg/http` TLS APIs.
-- **Pre-alpha pruning** — removed unused `Context.deadline_ns` and `vein new --preset <git-url>` (dropping `.Process` from `vein-cli`).
+- **Blood `0.0.28` toolchain & manifests** — upgrades lockfile, CI, and `vein new` scaffolds to `toolchain: "0.0.28"` with mandatory `Grant.source: .Blood`, `sql.sqlite` `.Random`, and `otel.Locality` (`parent_locality`).
+- **Zero-`tls` plaintext services** — `pkg/vein/http/ws.blood` absorbs `provide { tls.Disabled }` internally so plaintext HTTP/QUERY/SSE/WS apps using `ServiceRuntime.serve()` need zero production `"tls"` dependencies or `tls.Disabled` wiring in `main.blood`.
+- **Three-tier `vein doctor --strict` security scanner** — stateless lexical allowlists and uniform `grants:` auditing across both `workspace.blood` and standalone `package.blood`, hard-banning `crypto.awslc` / `tls.awslc`, `rename:` on `tls`/`crypto`/`http`, custom `tls.Tls`/`crypto.Crypto` layers, and `allow_ffi: true` crypto/TLS grants while keeping `tls.Disabled` clean and emitting once-per-manifest `pre_audit_blood_crypto` advisories (exit `0`) for non-core `crypto` consumers.
+- **Explicit `crypto.Crypto` on `vein.auth` JWT APIs** — `JwtConfig.init`, `sign_jwt`, `verify_jwt`, and `layer JwtAuth` declare `needs { crypto.Crypto }` publicly so `blood map --sig 'vein.auth.*'` stays inspectable (`PasswordHasher` stays on `std.crypto.argon2id` and `SessionAuth` stays on `std.crypto.sha256`).
+- **Native `http.serve_file` dotfile protection** — retires `vein.http.serve_static` and its 2-pass dotfile stopgap now that Blood `0.0.28`'s `http.serve_file` enforces `http.DotfilePolicy.Forbid` by default (eliminating the JSON-vs-plain `404` oracle and unblocking `http.FileOptions { dotfiles: .WellKnown }`).
+- **OTLP hardening & `unknown_service` fix** — `ServiceRuntime.init` fails fast (`exit 1`) on `https://` OTLP endpoints under `tls.Disabled`, steady-state OTLP retries are restored with a `otlp_shutdown_timeout_ms / 2` cap (preserving full `otlp_shutdown_timeout_ms` + `max_retries = 0` for Stage 5a shutdown flush), and `build_resource_from_env` replaces Blood `0.0.27`'s default `"unknown_service"` in place without duplicating `service.name`.
 
-## Breaking Changes: Before & After (`v0.2.0` → `v0.3.0`)
+## Breaking Changes: Before & After (`v0.3.0` → `v0.4.0`)
 
-| Area | Before (`v0.2.0`) | Now (`v0.3.0`) |
+| Area | Before (`v0.3.0`) | Now (`v0.4.0`) |
 |---|---|---|
-| Toolchain & grants | `toolchain: "0.0.23"`, `vein.trace` 8 caps | `toolchain: "0.0.26"`, `vein.trace` 3 caps `[.Clock, .Env, .Random]`, standalone `Grant { via: ["vein.http", "otel.http"], ... }` |
-| String sanitizer | `vein.log.sanitize_str` | `vein.core.sanitize_str` (pure `caps: []`; strips Unicode bidi controls and bare `ESC`) |
-| ASCII lowercase helper | `vein.http.ascii_lower_byte` | `std.text.ascii_lower` |
-| Outbound trace propagation | `vein.trace.{ClientPropagator, inject_http, sanitize_url_credentials}` | `vein.http.{ClientPropagator, inject_trace_headers, sanitize_url_credentials}` |
-| Span status, shims & dropped metric | `otel.SpanStatus { code, description }` struct; `dropped_spans_total`; `to_log_span_context`/`to_log_span_id`/`from_log_span_context` | `otel.SpanStatus` enum (`.Unset \| .Ok \| .Error(str)`); use `proc.stats().dropped`; shims removed |
-| OTLP export helpers & compression | Public `vein.trace` OTLP export helpers; gzip default | Internal to `vein.http` (`ServiceRuntime.serve_with_otlp`); `.Identity` default (`OTEL_EXPORTER_OTLP_COMPRESSION=gzip` to opt in) |
-| `OpDef.output_type` | `output_type: str` (required placeholder structs on `204`/`303`) | `output_type: Option<str> = .None` (`.Some("Type")` for body-bearing ops; `.None` for `204`/bodyless redirects) |
-| Validation & JSON decoding | `"$.field"` `Violations` paths; raw `std.json.decode_bytes` | Plain `"field"` paths; `vein.http.decode_json_bytes<T>` with unified `400`/`422` mapping |
-| `Context` | `ctx.deadline_ns: u64` | Removed (unused) |
-| `vein new --preset` | `minimal \| production-proxy \| <git-url>` | `minimal \| production-proxy` only (`vein-cli` drops `.Process`) |
-| `Copy`-enum `as_str` | `as_str() -> str` | **Unchanged** (passes Blood `0.0.26` lexicon lint with 0 warnings) |
+| Toolchain & `Grant` syntax | `toolchain: "0.0.26"`, `Grant { via: [...], caps: [...] }` | `toolchain: "0.0.28"`, mandatory `source: .Blood` on every `Grant` (`Grant { via: [...], source: .Blood, caps: [...] }`) |
+| Static file serving | `vein.http.serve_static(req, "public", rel, opts)?` | Call Blood's `http.serve_file(std.path.OsPath.from_str("public"), rel, req, opts)` directly (`DotfilePolicy.Forbid` by default) |
+| `vein.auth` JWT APIs | No `crypto.Crypto` in `needs` | `JwtConfig.init`, `sign_jwt`, `verify_jwt`, and `JwtAuth` require `needs { crypto.Crypto }`; wire `Dep { name: "crypto", source: .Blood }` + outer `provide { crypto.Unaudited }` |
+| `vein.test` WebSocket helpers | No `tls.Tls` in `needs` | `connect_ws_tcp`, `connect_ws_unix`, `expect_ws_*` require `needs { tls.Tls }`; provide `tls.Disabled` alongside `http.TlsNone` in realtime tests |
+| `sql.sqlite` apps | `caps: [.Clock, .Fs, .Stdio]` | Add `.Random` to `sql.sqlite` dep `caps`, `bsqlite` grant, and `needs { ..., std.sys.Random }` on store layers/functions |
+| OTLP `https://` endpoints | Logged runtime export errors | Fails fast (`exit 1`) at `ServiceRuntime.init` (use a local `http://` collector or Layer 0 proxy) |
+| OTel span assertions | `span.parent_is_remote` (`bool`) | `span.parent_locality == .Remote` / `.Local` (`otel.Locality`) |
+| `vein doctor --strict` | Hard-banned all `"tls"` / `"crypto"` | Three-tier scanner: allows `tls.{Tls,Disabled,Error}` & bare `crypto.Crypto`/`crypto.Error`; warns (`pre_audit_blood_crypto`, exit `0`) on non-core `"crypto"`; hard-bans (exit `2`) `crypto.awslc`/`tls.awslc`, `rename:` on `tls`/`crypto`/`http`, and custom `tls.Tls`/`crypto.Crypto` layers |
 
-## Step-by-Step Migration Checklist (`v0.2.0` → `v0.3.0`)
+## Step-by-Step Migration Checklist (`v0.3.0` → `v0.4.0`)
 
-### 1. Upgrade to Blood `0.0.26` & Update `package.blood`
+### 1. Upgrade to Blood `0.0.28` & Update `package.blood`
 
-Pin `toolchain: "0.0.26"`, update Vein tags to `v0.3.0`, narrow `vein.trace` to `[.Clock, .Env, .Random]`, and add the `otel.http` grant on standalone packages:
+Pin `toolchain: "0.0.28"`, update Vein tags to `v0.4.0`, and add `source: .Blood` to every `Grant`:
 
 ```blood
 Package {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     // ...
     deps: [
-        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }
-        Dep { name: "vein.trace", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/trace" }, caps: [.Clock, .Env, .Random] }
-        Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+        Dep { name: "vein.core", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/core" } }
+        Dep { name: "vein.config", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/config" }, caps: [.Env, .Fs] }
+        Dep { name: "vein.log", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/log" }, caps: [.Stdio, .Fs, .Env, .Clock, .Scheduler] }
+        Dep { name: "vein.trace", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/trace" }, caps: [.Clock, .Env, .Random] }
+        Dep { name: "vein.http", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/http" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
+    ]
+    test_deps: [
+        Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.4.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     ]
     grants: [
-        Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["vein.config", "config"], source: .Blood, caps: [.Env, .Fs] }
+        Grant { via: ["vein.http", "otel.http"], source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]
 }
 ```
 
-### 2. Update Moved Tracing, Sanitizer & Helper Symbols
+Plaintext apps using `ServiceRuntime.serve()` do **not** need a direct `"tls"` dependency or `provide { tls.Disabled }` in `main.blood`.
+
+### 2. Replace `vein.http.serve_static` with `http.serve_file`
 
 ```blood
-// Before (v0.2.0)
-let clean = vein.log.sanitize_str(raw)
-let res = provide { vein.trace.ClientPropagator(ctx.clone(), ["tenant"]) } {
-    try http.Client.execute(req)
-}
+// Before (v0.3.0)
+vein.http.serve_static(req, "public", rel_path, http.FileOptions {
+    cache_control: .Some("public, max-age=300"),
+})?
 
-// After (v0.3.0)
-let clean = vein.core.sanitize_str(raw)
-let res = provide { vein.http.ClientPropagator(ctx.clone(), ["tenant"]) } {
-    try http.Client.execute(req)
-}
-```
-
-If you construct `otel.SpanStatus` directly, update call sites to Blood `0.0.26`'s enum variants (`.Unset`, `.Ok`, `.Error(msg)`), and read dropped batch spans via `proc.stats().dropped`. If your OTLP collector requires gzip payloads, set `OTEL_EXPORTER_OTLP_COMPRESSION=gzip` explicitly.
-
-### 3. Update `OpDef.output_type` & Regenerate `openapi.json`
-
-Wrap body-bearing `output_type` strings in `.Some(...)` and use `.None` (default) for `204 No Content` and bodyless `3xx` redirects:
-
-```blood
-reg.add_op(vein.core.OpDef {
-    name: "create_task",
-    kind: .Mutation,
-    doc: "Create a task",
-    input_type: .Some("CreateTaskInput"),
-    output_type: .Some("Task"),
-    http: .Some(vein.core.HttpBinding { method: "POST", path: "/tasks", lane: .Worker, success_status: 201u16 }),
-})
-reg.add_op(vein.core.OpDef {
-    name: "delete_task",
-    kind: .Mutation,
-    doc: "Delete a task",
-    // output_type defaults to .None for 204 No Content
-    http: .Some(vein.core.HttpBinding { method: "DELETE", path: "/tasks/{id}", lane: .Worker, success_status: 204u16, produced_media_types: [] }),
+// After (v0.4.0)
+http.serve_file(std.path.OsPath.from_str("public"), rel_path, req, http.FileOptions {
+    cache_control: .Some("public, max-age=300"),
 })
 ```
 
-### 4. Switch `Violations` Paths & Byte JSON Decoding
+To expose RFC 8615 `/.well-known/` files while keeping `.env` and other dotfiles blocked, pass `dotfiles: .WellKnown` in `http.FileOptions`.
 
-Replace `"$.field"` paths with plain `"field"` paths so `Violations`, `decode_json<T>`, `decode_query<Q>`, and `decode_form<Q>` emit consistent field names, and use `vein.http.decode_json_bytes<T>(raw_body)` inside `QueryCache` callbacks and SSE `QUERY` handlers:
+### 3. Wire `crypto.Unaudited` for `vein.auth` JWTs & `.Random` for `sql.sqlite`
 
-```blood
-let input = vein.http.decode_json_bytes<SearchInput>(raw_body)?
-let v = vein.core.Violations.new()
-v.require_non_empty("title", input.title)
-v.finish("empty_title", "title must not be empty")?
-```
+If your service uses `vein.auth`'s JWT APIs (`JwtConfig.init`, `sign_jwt`, `verify_jwt`, `JwtAuth`), add `Dep { name: "crypto", source: .Blood }` to `package.blood`, add `crypto.Crypto` to dispatcher `needs`, and wrap your composition root (including `JwtConfig.init`) with `provide { crypto.Unaudited }`.
+
+If your service uses `sql.sqlite`, widen its dep `caps` and `Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }` with `.Random`, and add `std.sys.Random` to `needs` on your store functions/layers. If your service uses `sql.pg`, wire `provide { tls.Disabled, crypto.Unaudited }` behind a Layer 0 DB proxy (and if you declare `"tls"` as a direct `Dep`, drop `Grant { via: ["http", "tls"], ... }` since Blood `0.0.27+` forbids both a direct `Dep` and a `Grant` for the same package).
+
+### 4. Update Realtime Tests & OTel Span Assertions
+
+In WebSocket tests calling `vein.test.connect_ws_*` or `expect_ws_*`, add `Dep { name: "tls", source: .Blood, caps: [.Fs] }` to `test_deps` (dropping `Grant { via: ["http", "tls"], ... }` when `"tls"` is a direct `Dep` / `test_deps` entry) and wrap test blocks with `provide { http.TlsNone, tls.Disabled }`. Update any span tests from `span.parent_is_remote` to `span.parent_locality == .Remote` / `.Local`.
 
 ### 5. Verify Your Upgrade
 
@@ -110,6 +92,7 @@ vein doctor --strict --json
 
 ---
 
-## Previous Release Highlights (`v0.2.0`)
+## Previous Release Highlights (`v0.3.0` & `v0.2.0`)
 
-Upgrading from `v0.1.x`? First adopt `v0.2.0`'s standard-web extractors (`path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`, `serve_static`), `routes_from_registry` + `Registry.add_probes()`, pod-local `QueryCache.new(sip_key, svc.query_cache_config())`, explicit opt-in `svc.serve_with_otlp()`, `vein.config.env_secret`, and schema-less `vein.auth` (`SessionResolver`, `mint_session_token`, `verify_optional`, split `JwtSigningKey`/`JwtVerifyKey`), then apply the `v0.3.0` checklist above.
+- **Upgrading from `v0.2.x`?** First apply `v0.3.0`'s changes: narrow `vein.trace` to `[.Clock, .Env, .Random]`, switch `vein.log.sanitize_str` → `vein.core.sanitize_str` and `vein.trace.ClientPropagator` → `vein.http.ClientPropagator`, wrap body-bearing `OpDef.output_type` in `.Some(...)` (`.None` on `204`/redirects), switch `Violations` paths from `"$.field"` to plain `"field"`, and use `vein.http.decode_json_bytes<T>`.
+- **Upgrading from `v0.1.x`?** Also adopt `v0.2.0`'s standard-web extractors (`path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`), `routes_from_registry` + `Registry.add_probes()`, pod-local `QueryCache.new(sip_key, svc.query_cache_config())`, opt-in `svc.serve_with_otlp()`, `vein.config.env_secret`, and schema-less `vein.auth` (`SessionResolver`, `mint_session_token`, `verify_optional`, split `JwtSigningKey`/`JwtVerifyKey`).

@@ -4,8 +4,8 @@
 
 | Version | Blood Toolchain | Status |
 |---|---|---|
-| `0.4.x` *(in progress)* | `blood 0.0.28` (`#43475fb3`) | Active pre-alpha development (`main` / PR stack); best-effort security fixes |
-| `0.3.x` | `blood 0.0.26` (`#26b18274`) | Latest tagged release (`v0.3.0`) |
+| `0.4.x` | `blood 0.0.28` (`#43475fb3`) | Latest tagged release (`v0.4.0`); active pre-alpha with best-effort security fixes |
+| `0.3.x` | `blood 0.0.26` (`#26b18274`) | Unsupported (upgrade to latest) |
 | `0.2.x` | `blood 0.0.23` (`#d1b78d0b`) | Unsupported (upgrade to latest) |
 | `0.1.x` | `blood 0.0.23` (`#d1b78d0b`) | Unsupported (upgrade to latest) |
 

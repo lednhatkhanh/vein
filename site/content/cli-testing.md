@@ -28,7 +28,7 @@ provide {
                 .header("X-Auth-Subject", "alice")
                 .header("X-Auth-Scopes", "tasks:read tasks:write")
                 .header("Content-Type", "application/json")
-                .body_json("{\"title\":\"Ship Vein v0.3.0\"}")
+                .body_json("{\"title\":\"Ship Vein v0.4.0\"}")
         )
         let created = vein.test.expect_json<Task>(created_res, 201u16)?
         assert created.owner == "alice"

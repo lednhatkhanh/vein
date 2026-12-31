@@ -1,6 +1,6 @@
 namespace vein_docs
 
-priv const DEFAULT_INDEX_MD: str = "# Vein\n\nAgent-first, human-ergonomic backend framework for Blood `v0.0.28`.\n\n- [Quickstart](/docs/quickstart)\n- [What's New in v0.3.0](/docs/upgrading)\n- [RFC 10008 HTTP QUERY](/docs/http-query)\n- [Benchmarks](/benchmarks)\n- [Raw Markdown](/index.md)\n- [LLM Index](/llms.txt)\n"
+priv const DEFAULT_INDEX_MD: str = "# Vein\n\nAgent-first, human-ergonomic backend framework for Blood `v0.0.28`.\n\n- [Quickstart](/docs/quickstart)\n- [What's New in v0.4.0](/docs/upgrading)\n- [RFC 10008 HTTP QUERY](/docs/http-query)\n- [Benchmarks](/benchmarks)\n- [Raw Markdown](/index.md)\n- [LLM Index](/llms.txt)\n"
 
 pub const DOC_GROUP_ORDER: [str; 7] = [
     "GETTING STARTED",
@@ -70,7 +70,7 @@ priv fn doc_specs() -> Vec<DocSpec> {
             group: "SITE",
             title: "Vein Documentation",
             summary: "Explicit, agent-first backend framework for Blood v0.0.28.",
-            badge: "v0.3.0",
+            badge: "v0.4.0",
             guide_topic: "core",
             fig_num: "FIG. 01",
             fig_caption: "HYDRAULIC MANIFOLD",
@@ -82,8 +82,8 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "quickstart",
             group: "GETTING STARTED",
             title: "Quickstart",
-            summary: "Scaffold a Vein v0.3.0 API in five minutes with vein new, ServiceRuntime, and OpenAPI 3.2.0.",
-            badge: "v0.3.0",
+            summary: "Scaffold a Vein v0.4.0 API in five minutes with vein new, ServiceRuntime, and OpenAPI 3.2.0.",
+            badge: "v0.4.0",
             guide_topic: "core",
             fig_num: "FIG. 01",
             fig_caption: "HYDRAULIC MANIFOLD",
@@ -95,8 +95,8 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "upgrading",
             group: "GETTING STARTED",
             title: "What's New & Upgrading",
-            summary: "Everything new in Vein v0.3.0 plus a Before/After migration guide for breaking changes.",
-            badge: "v0.3.0 NEW",
+            summary: "Everything new in Vein v0.4.0 plus a Before/After migration guide for breaking changes.",
+            badge: "v0.4.0 NEW",
             guide_topic: "core",
             fig_num: "FIG. 06",
             fig_caption: "PUNCHED-TAPE READER",
@@ -303,8 +303,8 @@ priv fn doc_specs() -> Vec<DocSpec> {
             slug: "packages",
             group: "SITE",
             title: "Packages",
-            summary: "Choose the right Vein v0.3.0 packages for your Blood v0.0.28 service.",
-            badge: "v0.3.0 · BLOOD 0.0.28",
+            summary: "Choose the right Vein v0.4.0 packages for your Blood v0.0.28 service.",
+            badge: "v0.4.0 · BLOOD 0.0.28",
             guide_topic: "core",
             fig_num: "FIG. 05",
             fig_caption: "VACUUM BELL JAR",
@@ -579,7 +579,7 @@ pub fn build_search_index_json(rendered: [RenderedPage]) -> str {
     w.field_str("title", "Home")
     w.field_str("group", "SITE")
     w.field_str("url", "/")
-    w.field_str("summary", "Vein v0.3.0 overview, routing, RFC 10008 QUERY, auth, realtime SSE/WS, and benchmarks.")
+    w.field_str("summary", "Vein v0.4.0 overview, routing, RFC 10008 QUERY, auth, realtime SSE/WS, and benchmarks.")
     w.field_str("kind", "page")
     w.end_object()
     w.begin_object()
@@ -646,12 +646,12 @@ pub fn build_site_snapshot(content_root: str) -> SiteSnapshot needs { std.sys.Fs
 /// Builds the concise `/llms.txt` index for coding agents.
 pub fn render_llms_txt(pages: [DocPage]) -> str {
     let buf = std.bytes.Bytes.new()
-    buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.28 (v0.3.0, pre-alpha — do not use in production; breaking changes can happen anytime; Blood is also pre-alpha and moving fast).\n\n")
+    buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.28 (v0.4.0, pre-alpha — do not use in production; breaking changes can happen anytime; Blood is also pre-alpha and moving fast).\n\n")
     buf.push_str("## Top-Level Endpoints\n\n")
     buf.push_str("- [Home](/index.md): Overview, routing, RFC 10008 QUERY, auth, realtime SSE/WS, and benchmarks.\n")
     buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (103,229 RPS GET /ping, 6.2 MiB RSS).\n")
     buf.push_str("- [Guides](/guides.md): Task-oriented guides index mirrored in `vein guide <topic>`.\n")
-    buf.push_str("- [Packages](/packages.md): Choose the right Vein v0.3.0 packages for your service.\n")
+    buf.push_str("- [Packages](/packages.md): Choose the right Vein v0.4.0 packages for your service.\n")
     buf.push_str("- [Full Documentation Bundle](/llms-full.txt): Combined Markdown corpus for coding agents.\n\n")
     buf.push_str("## Docs\n\n")
     for i in 0..pages.len() {
@@ -666,7 +666,7 @@ pub fn render_llms_txt(pages: [DocPage]) -> str {
 /// Builds the combined `/llms-full.txt` Markdown bundle for coding agents.
 pub fn render_llms_full_txt(pages: [DocPage]) -> str {
     let buf = std.bytes.Bytes.new()
-    buf.push_str("# Vein v0.3.0 — Full Documentation Bundle\n\n")
+    buf.push_str("# Vein v0.4.0 — Full Documentation Bundle\n\n")
     buf.push_str("> **Pre-alpha — do not use in production.** Both Vein and Blood v0.0.28 are pre-alpha and move fast; breaking changes can happen at any time.\n\n")
     buf.push_str("> Blood v0.0.28 · OpenAPI 3.2.0 · RFC 10008 QUERY · Auth & CSRF · SSE & RFC 6455 WS\n\n")
     for i in 0..pages.len() {

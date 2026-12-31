@@ -3,6 +3,32 @@
 All notable changes to Vein are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-31
+
+Pre-alpha release upgrading directly to **Blood `v0.0.28`** (`#43475fb3`, store vintage `#b6a0044a`), codifying the **`ADR-026` three-tier security boundary** with stateless lexical allowlists and `grants:` auditing in `vein doctor --strict`, absorbing `tls.Disabled` inside `vein.http` so plaintext services stay `tls`-free, threading `needs { crypto.Crypto }` publicly on `vein.auth` JWT APIs, fixing the Blood `0.0.27` `unknown_service` OTel resource regression, retiring the `vein.http.serve_static` dotfile stopgap in favor of native `http.serve_file`, and hardening OTLP startup validation and steady-state retries (`docs/designs/vein-v040-roadmap.md`, Issues `#69`–`#72`, PRs `#73`–`#76`).
+
+### Added
+- **`ADR-026` three-tier security boundary & stateless `vein doctor --strict` scanner:**
+  - **Tier 1 (Clean Allowlist, exit `0`, zero warnings):** exact `"tls"` dep (`caps: [.Fs]`) with `.blood` source tokens strictly limited to `tls.{Tls,Disabled,Error}`; bare `crypto.Crypto` (in `needs`) / `crypto.Error`; non-FFI transitive `"tls"`, `"tls.io"`, and non-core `"crypto"` `grants:`; and `std.crypto.{SipKey,Secret,SecretBytes,Wipe}`.
+  - **Tier 2 (Pre-Audit Advisory, exit `0`, warning):** once-per-manifest `pre_audit_blood_crypto` advisory for non-core exact `Dep { name: "crypto" }` + `provide { crypto.Unaudited }` alongside `pre_audit_vein_auth`.
+  - **Tier 3 (Hard-Banned, exit `2` under `--strict`):** `(early)` AWS-LC FFI (`crypto.awslc`, `tls.awslc`, with tailored diagnostics explaining remote `anoma.ly` C archive download and `linux-*-musl` incompatibility), `rename:` aliasing on `tls`/`crypto`/`http`, custom single- and multi-line `layer` implementations of `tls.Tls` or `crypto.Crypto` (exempting `pkg/vein/auth/*_tests.blood` for `: crypto.Crypto`), `allow_ffi: true` crypto/TLS grants across both `workspace.blood` and standalone `package.blood`, core `"crypto"`/`crypto.Unaudited`, and active `pkg/http` TLS hooks.
+- **Lockfile hermeticity & OTLP fail-fast startup check:** `scripts/check.sh` enforces zero `awslc` or `allow_ffi` entries in `package.lock`; `ServiceRuntime.init` fails fast (`exit 1`) on case-insensitive `https://` OTLP endpoints with an actionable `tls.Disabled` diagnostic advising a local `http://` collector or Layer 0 proxy.
+- **Empirical spike & governance sync:** recorded Blood `0.0.28` Slice 0 Probes 1–6 in `docs/spike-notes.md`, recorded `ADR-026` in `docs/DECISIONS.md` (with cross-links on `ADR-001`/`009`/`023`/`024`/`025`), deduplicated security denylists in `docs/PHILOSOPHY.md` and `AGENTS.md`, and synced `SECURITY.md`, `PLAN.md`, `README.md`, `ROADMAP.md`, `skills/vein/SKILL.md`, `vein guide`, and `site/`.
+
+### Changed
+- **Blood `0.0.28` toolchain upgrade (`#43475fb3`, store vintage `#b6a0044a`):** updated `workspace.blood`, `package.lock`, `.github/actions/setup-blood/action.yml` (verified 3-platform SHA-256s), `vein new` scaffolds (`Grant { ..., source: .Blood, ... }`), and `scripts/check.sh` offline demo workspace; widened `sql.sqlite` dep caps/needs with `.Random` across `examples/tasks-api` and `examples/auth-api`.
+- **Internal `tls.Disabled` absorption in `vein.http`:** `pkg/vein/http/ws.blood` absorbs `provide { tls.Disabled }` inside `run_ws_session` so plaintext services (`ServiceRuntime.serve()`, `vein new`, `notes-api`, `tasks-api`, `site/`) stay free of production `"tls"` dependencies; `vein.test` WebSocket helpers (`connect_ws_*`, `expect_ws_*`) declare `needs { tls.Tls }` so realtime tests wire `provide { tls.Disabled }` explicitly.
+- **Explicit `crypto.Crypto` on `vein.auth` JWT APIs (breaking):** `pkg/vein/auth/jwt.blood` threads `needs { crypto.Crypto }` publicly across `JwtConfig.init`, `sign_jwt`, `verify_jwt`, and `layer JwtAuth` (mapping `jwt.Error.Crypto` without leaking internals), while `password.blood` (`std.crypto.argon2id`) and `session.blood` (`std.crypto.sha256`) remain unchanged; `examples/auth-api` wires `provide { crypto.Unaudited }` at its outer composition root.
+- **Steady-state OTLP retries restored:** removed the Blood `0.0.26` `max_retries = 0` clamp from `clamp_otlp_exporter_config`, capping the steady-state background exporter copy at `otlp_shutdown_timeout_ms / 2` while preserving the full `otlp_shutdown_timeout_ms` budget (and `max_retries = 0`) for Stage 5a `flush_traces_bounded`.
+- **OTel `parent_locality` migration:** migrated test assertions from removed `parent_is_remote` to Blood `0.0.27+` `parent_locality: otel.Locality` (`.Remote` / `.Local`).
+
+### Removed
+- **Retired `vein.http.serve_static` & dotfile stopgap (breaking):** deleted `segments_have_dotfile`, `has_dotfile_segment`, and `vein.http.serve_static` from `pkg/vein/http/extract.blood` now that Blood `0.0.28`'s `http.serve_file` enforces `http.DotfilePolicy.Forbid` by default (eliminating the JSON-vs-plain `404` oracle and unblocking opt-in `http.FileOptions { dotfiles: .WellKnown }`); `site/app.blood` calls `http.serve_file` directly.
+- Removed 7 replaced/dead Blood `0.0.26` OpenSSL/TLS substring patterns from `cmd/vein-cli/doctor.blood`.
+
+### Fixed
+- **Fixed silent `unknown_service` OTel regression (`vein.trace`):** updated `build_resource_from_env` to replace Blood `0.0.27`'s default `service.name="unknown_service"` (and missing/whitespace values) with `fallback_service_name` in place without duplicating `service.name` while preserving `telemetry.sdk.*` attributes.
+
 ## [0.3.0] - 2026-12-29
 
 Pre-alpha release upgrading directly to **Blood `v0.0.26`** (`#26b18274`, store vintage `#33f2e756`), splitting `otel`/`otel.http` to narrow `vein.trace` to 3 capabilities, hardening header checks and unified `400`/`422`/`406` decoding, adding pre-buffering `413 Content Too Large`, making `OpDef.output_type` optional, hardening Layer 0 proxy templates, pruning pre-alpha dead weight, and recording **`ADR-025`** (`docs/designs/vein-v030-roadmap.md`, Issues `#53`–`#58`).

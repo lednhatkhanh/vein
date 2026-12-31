@@ -9,10 +9,9 @@
 | Field | Value |
 |---|---|
 | **Toolchain** | `blood 0.0.28` (`#43475fb3`, store vintage `#b6a0044a`) |
-| **Latest Release** | **`v0.3.0`** — latest tagged pre-alpha release ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)); `v0.4.0` release prep will cut after Track 1 (Blood `0.0.28`) + Track 2 (`vein.grpc`) land |
+| **Latest Release** | **`v0.4.0`** — latest tagged pre-alpha release ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)); Blood `0.0.28`, `ADR-026` three-tier security boundary, and stopgap retirement (`#69`–`#72`) |
 | **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `v0.3.0`, `v0.4.0`, `Backlog — Future Tracks`) |
-| **Active Milestone** | **`v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary, Stopgap Retirement & gRPC`** — Track 1: [`#69`](https://github.com/lednhatkhanh/vein/issues/69)–[`#72`](https://github.com/lednhatkhanh/vein/issues/72) ([`docs/designs/vein-v040-roadmap.md`](./docs/designs/vein-v040-roadmap.md), `ADR-026`); Track 2: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)) |
-| **Backlog** | **`Backlog — Future Tracks`**: `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
+| **Next Up (Backlog)** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh [pr|deep]` — enforced in GitHub Actions CI across `linux-x86_64`, `linux-arm64`, and `macos-arm64` |
 
 **Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).

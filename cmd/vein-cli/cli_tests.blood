@@ -74,7 +74,7 @@ test "vein guide and completion under Stdio.Capture" {
         let rc_ver = run_cli(["--version"])
         assert rc_ver == EXIT_OK
         let out_ver = std.sys.Stdio.Capture.stdout_text()?
-        assert out_ver.contains("0.3.0")
+        assert out_ver.contains("0.4.0")
         assert out_ver.contains(VEIN_VERSION)
         std.sys.Stdio.Capture.clear_stdout()
 
@@ -101,7 +101,7 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
         assert std.sys.Fs.exists("/ws/demo/app_tests.blood")?
         let pkg_src = std.sys.Fs.read_text("/ws/demo/package.blood")?
         assert pkg_src.contains("toolchain: \"0.0.28\"")
-        assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\", tag: \"v0.3.0\"")
+        assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\", tag: \"v0.4.0\"")
         assert pkg_src.contains("Dep { name: \"otel\"")
         assert pkg_src.contains("Grant { via: [\"http\", \"tls\"], source: .Blood, caps: [.Fs] }")
         let schema_src = std.sys.Fs.read_text("/ws/demo/schema.blood")?
