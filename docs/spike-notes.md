@@ -333,3 +333,53 @@
   - `blood-0.0.26-linux-x86_64.tar.gz`: `48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6`
   - `blood-0.0.26-linux-arm64.tar.gz`: `5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870`
   - `blood-0.0.26-macos-arm64.tar.gz`: `d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028`
+
+---
+
+## `v0.4.0` Blood `0.0.28` Empirical Spike (`Slice 0`)
+
+> **Design spec:** `docs/designs/vein-v040-roadmap.md` (`Slice 0`, Issue `#69` — Track 1 of `v0.4.0` before `vein.grpc` `#2`–`#4` and `v0.4.0` release prep)
+> **Toolchain:** `blood 0.0.28 (#43475fb3, store vintage #b6a0044a)` on macOS arm64.
+> **Outcome:** All 6 probes completed against throwaway workspaces `/tmp/vein_s0_probe`, `/tmp/vein_s0_standalone`, and `/tmp/vein_s0_copy` (all deleted after verification). Every gate decision for Slices `1`–`3` is resolved.
+
+### Probe 1 — `tls.Tls` Caps, `fork` Compatibility, `DetachedConn.close()`, `http.TlsNone` & Standalone `Grant`s
+- **`tls` dep `caps`:** Blood `0.0.28` **requires `caps: [.Fs]`** (`Dep { name: "tls", source: .Blood, caps: [.Fs] }`); `caps: []` is rejected (`direct dependency 'tls' requires caps: [.Fs]`).
+- **`provide { tls.Disabled }` inside non-entry functions and `scope { fork { ... } }`:** **PASS.** `tls.Tls` is a `shareable service` and `tls.Disabled` is a stateless zero-`needs` layer (`pkg.sig:14043,14057`); providing `tls.Disabled` inside `pkg/vein/http/ws.blood :: run_ws_session` compiles and passes tests without leaking `tls.Tls` into `ServiceRuntime.serve()` or plaintext app manifests.
+- **`http.DetachedConn.close(move d)` (`pkg.sig:6531`):** `needs { std.sys.Net }` only (**no `tls.Tls`**); `pkg/vein/http/server.blood` needs zero changes.
+- **`http.Tls` and `http.TlsNone` (`pkg.sig:6736-6746`):** Unchanged in Blood `0.0.28`; `vein.test` SSE helpers remain intact alongside `tls.Disabled` for WebSocket helpers.
+- **Standalone `Package` `Grant`s:** Every root `Grant` requires `source: .Blood`. Root `workspace.blood` and `scripts/check.sh`'s `demo-ws/workspace.blood` drop `Grant { via: ["http", "tls"], ... }` once `pkg/vein/http` and `pkg/vein/test` depend on `tls` directly (keeping `Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }` and `Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }`). Standalone `Package` manifests without a direct `tls` dep retain `Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }` (or `["vein.http", "tls"]`).
+
+### Probe 2 — `crypto.Crypto` Sites, `shareable`, & `std.crypto.argon2id`
+- **`crypto.Crypto` (`pkg.sig:2961`):** Declared `shareable service crypto.Crypto`, compatible with `shareable` `JwtAuth` and `AuthApiDispatcher`.
+- **Exact `jwt` `needs { crypto.Crypto }` sites (`pkg.sig:7543-7619`):** `jwt.sign*`, `jwt.verify*`, and `jwt.SigningKey.verifying_key` require `crypto.Crypto`; `jwt.SigningKey.{hs256,hs384,hs512,ed25519_seed}` do **not**, so `build_signing_key` stays unchanged while `build_verifying_key`, `JwtConfig.init`, `sign_jwt`, `verify_jwt_inner`, `verify_jwt`, and `layer JwtAuth` thread `needs { crypto.Crypto }`.
+- **`std.crypto.argon2id` / `std.crypto.sha256`:** Unchanged; `pkg/vein/auth/password.blood` and `session.blood` stay unchanged.
+
+### Probe 3 — `http.serve_file` Dotfile / Encoding / Symlink Matrix — **CLEAR TO RETIRE `serve_static`**
+- Tested against a real temp directory containing `ok.txt`, `.env`, `.hidden/x`, `.well-known/security.txt`, and a symlink `innocent.txt -> .env`:
+  - **Default `http.FileOptions {}` (`dotfiles: .Forbid`, `symlinks: .Forbid`):** `ok.txt` -> `200` (preserves `cache_control: .Some("public, max-age=300")`); `missing.txt` -> `404`; symlink `innocent.txt -> .env` -> `404`; and **all 9 dotfile/encoding/backslash paths** (`.env`, `.hidden/x`, `./.env`, `%2eenv`, `%2Eenv`, `%252eenv`, `%5c.env`, `a\.env`, `.well-known/security.txt`) -> uniform **`404`**.
+  - **Explicit `http.FileOptions { dotfiles: .WellKnown }`:** `.well-known/security.txt` -> **`200`** while `.env` remains **`404`**.
+- **Action for Slice 2:** Delete `segments_have_dotfile`, `has_dotfile_segment`, and `vein.http.serve_static` from `pkg/vein/http/extract.blood`, call `http.serve_file` directly in `site/app.blood` (preserving `Cache-Control`), and update `http_tests.blood` and `security_tests.blood`.
+
+### Probe 4 — `otel.http` Empty Endpoint, `flush_shared_batch`, Retries & `resource_from_env`
+- **Empty / whitespace `OTEL_EXPORTER_OTLP_ENDPOINT`:** `otel.http.Config.from_env(.Traces)` **still defaults** explicitly set `""` and `"   "` to `http://127.0.0.1:4318/v1/traces` (`otel.http/config_tests.blood:34-40`). **Action for Slice 2:** Retain `pkg/vein/http/otlp.blood`'s 10-line `build_otlp_config_from_env` `// STOP-GAP(blood)` guard.
+- **`otel.http.Exporter.flush_shared_batch` (`pkg.sig:10398`, `otel.http/exporter.blood:185-232,642-648`):**
+  - Static signature is `needs { http.Client, std.sys.Clock }` (**zero `std.sys.Random` needed**; full jitter uses `schedule.Jitter.Full` with an internal `jitter_seed`).
+  - Exports **at most one batch per call** (`flush_shared_up_to(shared, std.u64.MAX)`).
+  - Enforces `config.timeout` as the **total per-export deadline across all attempts and retry backoff sleeps** (`require_deadline` before every attempt and sleep).
+  - **Action for Slice 2:** Remove `out.max_retries = 0u32` from `clamp_otlp_exporter_config`, keep `rt.otlp_config` clamped to full `otlp_shutdown_timeout_ms` in `ServiceRuntime.init` for Stage 5a `flush_traces_bounded` (which keeps `max_retries = 0u32`), and pass `clamp_otlp_exporter_config(cfg, rt.otlp_shutdown_timeout_ms / 2u64)` **only** to the steady-state background channel `otlp_cfg_ch`.
+- **`otel.resource_from_env()` & `Resource.merge`:**
+  - OWS-only `OTEL_SERVICE_NAME="   "` alone returns `service.name="unknown_service"` (`4` attributes including `telemetry.sdk.*`); paired with `OTEL_RESOURCE_ATTRIBUTES="service.name=from-attrs"` returns `service.name="from-attrs"`.
+  - `otel.Resource.merge(res, otel.Resource.new([otel.Attribute { key: "service.name", value: .Str(fallback) }]))` replaces `service.name` **in place with count `1`** while preserving all `telemetry.sdk.*` attributes.
+
+### Probe 5 — Still-Blocked Upstream Primitives
+- **`http.BodyPlan.Spool`:** `http/server/exchange.blood:20` confirms `CompletedBody.Spooled` is still not produced (`Spool` routes arrive as `Buffered`).
+- **`cli.Attrs.choices`:** Still informational in `std.sig:781`; keep explicit `match preset` in `cmd/vein-cli/scaffold.blood`.
+- **`blood fmt`:** Still unshipped (`unknown command 'fmt'\nformatting is not implemented yet`); keep `scripts/fmt-check.sh`.
+
+### Probe 6 — Workspace `0.0.28` Sweep & Verified Archive SHA-256 Checksums
+- **`blood pkg update && blood pkg lock`:** 25 lockfile changes (`+ crypto 0.1.0`, `~24` packages bumped to commit `c3b7430d145ebedb7248e0b92a86780d14c8c211`, `+Random` on `sql.sqlite` & `bsqlite`). **Zero `awslc` or `allow_ffi` entries** in `package.lock` (Blood `0.0.28` omits `allow_ffi` when false).
+- **`blood check --all-errors` sweep:** Exactly 24 refused definitions, all matching Slice 1 targets (`ws.blood`, `jwt.blood`, `auth_tests.blood`, `realtime.blood`, `test_tests.blood`, `realtime_tests.blood`, `trace_tests.blood`, `http_tests.blood`, `tasks-api/store.blood`, `auth-api/store.blood`). Zero ownership-settling or `@interior_mut` errors. Note: `examples/{tasks-api,auth-api}/store.blood` emit a secondary `service_wiring` message on `sql.sqlite.Open` until `std.sys.Random` is added to the enclosing function/layer `needs`, after which `blood check` passes cleanly.
+- **Verified official Blood `0.0.28` CI archive SHA-256 checksums** (`https://anoma.ly/release/blood/files/${SHA256}/${ARCHIVE}`, all 3 verified HTTP `200` and matching `anomalyco/blood` `v0.0.28/SHA256SUMS.txt`):
+  - `blood-0.0.28-linux-x86_64.tar.gz`: `6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b`
+  - `blood-0.0.28-linux-arm64.tar.gz`: `657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce`
+  - `blood-0.0.28-macos-arm64.tar.gz`: `67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1`
