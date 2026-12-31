@@ -189,7 +189,7 @@ Tracked canonically in [ROADMAP.md](./ROADMAP.md) and [GitHub Milestones](https:
 - **`v0.5.0` — Everyday HTTP, Startup DX & `/readyz` Checks:** Pluggable `/readyz` dependency checks (`#79`), fail-loud startup errors, `Context` correlation helpers, GET `ETag`/`304`, and pooled `pkg/pool` + `pkg/sql` recipes (`#81`).
 - **`v0.6.0` — Outbound HTTP Safety & BFF Client Ergonomics:** Thin `decode_client_json<T>`, response-byte caps, and safe-default BFF error translation over `http.Client` & `ClientPropagator` (`#80`).
 - **`v0.7.0` — Background Workers, Scheduled Jobs & Shared Runtime:** Graceful cron/interval workers over `pkg/schedule` wired into 5-stage `SIGTERM` drain (`#78`).
-- **Backlog — Future Tracks:** `vein.grpc` (`#2`–`#4`), code-first `vein.gql` (`#5`–`#9`), and optional multi-replica Redis (`#10`; SQL apps use Blood's `pkg/sql` directly).
+- **Backlog — Future Tracks:** `vein.grpc` (`#2`), code-first `vein.gql` (`#5`), and optional multi-replica Redis (`#10`; SQL apps use Blood's `pkg/sql` directly).
 
 </details>
 

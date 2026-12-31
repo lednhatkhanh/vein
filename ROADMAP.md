@@ -12,7 +12,7 @@
 | **Latest Release** | **`v0.4.0`** — latest tagged pre-alpha release ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)); Blood `0.0.28`, `ADR-026` three-tier security boundary, and stopgap retirement (`#69`–`#72`) |
 | **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`–`v0.4.0` shipped; `v0.5.0`, `v0.6.0`, `v0.7.0`, `Backlog — Future Tracks`) |
 | **Next Up (Planned)** | **`v0.5.0`** Everyday HTTP, Startup DX & `/readyz` Checks ([`#79`](https://github.com/lednhatkhanh/vein/issues/79), [`#81`](https://github.com/lednhatkhanh/vein/issues/81)) -> **`v0.6.0`** Outbound HTTP Safety & BFF Client Ergonomics ([`#80`](https://github.com/lednhatkhanh/vein/issues/80)) -> **`v0.7.0`** Background Workers, Scheduled Jobs & Shared Runtime ([`#78`](https://github.com/lednhatkhanh/vein/issues/78)) |
-| **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
+| **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh [pr|deep]` — enforced in GitHub Actions CI across `linux-x86_64`, `linux-arm64`, and `macos-arm64` |
 
 **Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).
@@ -64,9 +64,9 @@ flowchart LR
 | **Post-`v0.4.0`** | **`v0.5.0`** | Planned | `0/2` | Everyday HTTP, Startup DX & `/readyz` Checks (`ReadinessCheck`, fail-loud boot errors, `Context` helpers, GET `ETag`/`304`, pooled `pkg/pool` + `pkg/sql` recipe) | `v0.4.0` | [`#79`](https://github.com/lednhatkhanh/vein/issues/79), [`#81`](https://github.com/lednhatkhanh/vein/issues/81) (`needs-spec`) |
 | **Post-`v0.4.0`** | **`v0.6.0`** | Planned | `0/1` | Outbound HTTP Safety & BFF Client Ergonomics (`decode_client_json<T>`, response byte caps, safe BFF error mapping over `http.Client`) | `v0.5.0` | [`#80`](https://github.com/lednhatkhanh/vein/issues/80) (`needs-spec`) |
 | **Post-`v0.4.0`** | **`v0.7.0`** | Planned | `0/1` | Background Workers, Scheduled Jobs & Shared Runtime (`pkg/schedule` cron/interval workers, `SIGTERM` drain, lean transport-neutral runtime seam) | `v0.6.0` | [`#78`](https://github.com/lednhatkhanh/vein/issues/78) (`needs-spec`) |
-| **Backlog** | **M4.1** | Backlog | `0/3` | `vein.grpc` over `pkg/grpc` + `pkg/proto` | `v0.7.0` | [`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4) (`Backlog — Future Tracks`, `needs-spec`) |
-| **Backlog** | **M4.2** | Backlog | `0/5` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws`, `std.meta` | `v0.7.0` | [`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9) (`Backlog — Future Tracks`, `needs-spec` / `blocked`) |
-| **Later** | **Redis** | Backlog | — | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | `v0.7.0` | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`) |
+| **Backlog** | **M4.1** | Backlog | `0/1` | `vein.grpc` over `pkg/grpc` + `pkg/proto` (`.proto`-first) | `v0.7.0` | [`#2`](https://github.com/lednhatkhanh/vein/issues/2) (`Backlog — Future Tracks`, `needs-spec`) |
+| **Backlog** | **M4.2** | Backlog | `0/1` | Code-first `vein.gql`, `BatchFetcher`, `graphql-sse`/`graphql-ws`, `std.meta` | `v0.7.0` | [`#5`](https://github.com/lednhatkhanh/vein/issues/5) (`Backlog — Future Tracks`, `needs-spec`) |
+| **Later** | **Redis** | Backlog | `0/1` | Optional multi-replica Redis store (`QueryHandleStore`, rate limiting); SQL uses Blood `pkg/sql` directly | `v0.7.0` | [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`, `needs-spec`, `blocked`) |
 
 ---
 
@@ -230,29 +230,13 @@ Focused on everyday backend capabilities built strictly on non-`(early)` Blood `
 
 ---
 
-## Backlog — Future Tracks (`vein.grpc` & Code-First `vein.gql`)
+## Backlog — Future Tracks (`vein.grpc`, `vein.gql` & Optional Redis)
 
-Live execution tracking lives in the [`Backlog — Future Tracks` Milestone](https://github.com/lednhatkhanh/vein/milestones) (`#2`–`#10`):
+Live execution tracking lives in the [`Backlog — Future Tracks` Milestone](https://github.com/lednhatkhanh/vein/milestones) (consolidated into three `needs-spec` umbrella trackers until each enters EGM design & slicing):
 
-### M4.1 — `vein.grpc` (`pkg/vein/grpc/`)
-
-- **`P4-1`** Proto3 generator (`vein gen proto --check`) & 13-variant `Error` -> gRPC status mapping — [`#2`](https://github.com/lednhatkhanh/vein/issues/2)
-- **`P4-2`** `pkg/grpc` server adapter & `grpc.Metadata` W3C/`x-request-id` trace propagation — [`#3`](https://github.com/lednhatkhanh/vein/issues/3)
-- **`P4-3`** Dual HTTP + gRPC example preserving one `request_id` + `trace_id` — [`#4`](https://github.com/lednhatkhanh/vein/issues/4)
-
-### M4.2 — Code-First `vein.gql` (`pkg/vein/gql/`)
-
-- **`P4-4`** GraphQL `SchemaIR` extensions, deterministic SDL export (`vein gen sdl --check`) & depth/cost budgets — [`#5`](https://github.com/lednhatkhanh/vein/issues/5)
-- **`P4-5`** Static per-type enum dispatchers & partial field errors — [`#6`](https://github.com/lednhatkhanh/vein/issues/6)
-- **`P4-6`** Closure-free `BatchFetcher` DataLoaders with child spans — [`#7`](https://github.com/lednhatkhanh/vein/issues/7)
-- **`P4-7`** Subscriptions (`graphql-sse` first, opt-in `graphql-ws`) over `vein.http` realtime engine — [`#8`](https://github.com/lednhatkhanh/vein/issues/8)
-- **`P4-8`** Direct `std.meta` `@derive` migration once upstream Blood stabilizes — [`#9`](https://github.com/lednhatkhanh/vein/issues/9)
-
----
-
-## Post-`v0.1.0` Deferred Track — Optional Multi-Replica Redis
-
-Tracked in [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`Backlog — Future Tracks`). Out of scope for `v0.1.0` until designed separately (optional Redis backing for distributed rate limiting / multi-replica `QUERY` handles). The broad `marrow.{schema,query,migrate,driver,sqlite,pg,test}` + `marrow-cli` SQL stack is retired: SQL apps wire Blood's non-`(early)` `pkg/sql` directly as an ordinary `shareable service` (see `examples/tasks-api` and `/docs/data-sql`, zero SQL/Redis deps inside `vein.*`).
+- **`vein.grpc` (`pkg/vein/grpc/`) — [`#2`](https://github.com/lednhatkhanh/vein/issues/2):** `.proto`-first service-to-service gRPC server & outbound client over Blood `pkg/grpc` + `pkg/proto` / `pkg/proto.gen`, cleartext `h2c`/UDS (`tls.Disabled` absorbed per `ADR-009`/`ADR-026`), asymmetric `Error` <-> gRPC status mapping, W3C/`x-request-id` metadata propagation, fail-closed auth, `EnvelopeLimits`, and `grpc.health.v1.Health` (absorbs former `#3`–`#4`).
+- **`vein.gql` (`pkg/vein/gql/`) — [`#5`](https://github.com/lednhatkhanh/vein/issues/5):** Code-first GraphQL schema & deterministic SDL export with depth/cost budgets, static per-type enum dispatchers, closure-free `BatchFetcher` DataLoaders, `graphql-sse`/`graphql-ws` subscriptions, and direct `std.meta` `@derive` migration once upstream Blood stabilizes `std.meta` (absorbs former `#6`–`#9`).
+- **Optional Multi-Replica Redis — [`#10`](https://github.com/lednhatkhanh/vein/issues/10) (`blocked` on `(early)` `pkg/redis` / `pkg/ratelimit` per `ADR-025`):** Optional multi-replica Redis backing for `QueryHandleStore` (`303`/`Content-Location` handles) and distributed rate limiting. The broad `marrow.*` SQL stack is retired: SQL apps wire Blood's non-`(early)` `pkg/sql` directly as an ordinary `shareable service` (see `examples/tasks-api` and `/docs/data-sql`, zero SQL/Redis deps inside `vein.*`).
 
 ---
 
