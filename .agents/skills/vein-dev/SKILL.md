@@ -10,7 +10,7 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/*`. Fo
 ## Before Designing or Editing
 
 1. Walk through the **mandatory 10-point pre-change checklist** in `docs/PHILOSOPHY.md` — optimize for **coding agents #1, humans #2** (`ADR-019`: explicit inside `pkg/vein/*`, low-ceremony & statically inspectable `needs`/`fails` outside, one canonical API per task, zero hidden magic or dead `v0.2+` placeholders).
-2. Check settled ADRs in `docs/DECISIONS.md` (`ADR-001`–`ADR-020`; record a new ADR or mark an old one superseded/refined if changing a settled decision).
+2. Check settled ADRs in `docs/DECISIONS.md` (`ADR-001`–`ADR-026`; record a new ADR or mark an old one superseded/refined if changing a settled decision).
 3. Check the linked GitHub Issue (`gh issue view <n>`) and `.agents/workflow.md` — for `needs-spec` features, run the EGM flow (`/egm-brainstorm` -> `/egm-draft` -> `/egm-review` -> `/egm-resolve`) in `docs/designs/` first. Never create shadow `TODO.md` files.
 
 ## Adding or Simplifying an API
@@ -44,4 +44,4 @@ Use this skill when modifying `pkg/vein/*`, `cmd/vein-cli/`, or `examples/*`. Fo
 
 ## Finish Gate & PR Workflow
 
-Run `./scripts/check.sh` (`fmt-check.sh`, `blood --json check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`/`notes-api`/`realtime-chat`/`tasks-api`/`vein-docs` + `--export-static` smoke check, `vein doctor --strict --json`, and OpenAPI/registry drift checks) and `./scripts/security-check.sh [pr|deep]` (`--asan`, `--ubsan`, VM `--fuzz` on `pkg/vein/http`, `pkg/vein/log`, `pkg/vein/auth`, `pkg/vein/config`, and `pkg/vein/trace`, plus `--tsan` and `--release` in `deep`). Before opening a PR, invoke the read-only `vein-reviewer` subagent (`.agents/agents/vein-reviewer.md`) on `git diff main...HEAD`, then follow `.agents/skills/vein-workflow/SKILL.md` to open a PR with `Closes #<n>`. Keep `skills/vein/SKILL.md` `<= 250` lines.
+Run `./scripts/check.sh` (`fmt-check.sh`, `blood --json check`, `blood lint`, `blood lint --dead`, `blood test`, builds `vein-cli`/`notes-api`/`realtime-chat`/`tasks-api`/`auth-api`/`vein-docs` + `--export-static` smoke check, `vein doctor --strict --json`, `package.lock` hermeticity, and OpenAPI/registry drift checks) and `./scripts/security-check.sh [pr|deep]` (`--asan`, `--ubsan`, VM `--fuzz` on `pkg/vein/http`, `pkg/vein/log`, `pkg/vein/auth`, `pkg/vein/config`, and `pkg/vein/trace`, plus `--tsan` and `--release` in `deep`). Before opening a PR, invoke the read-only `vein-reviewer` subagent (`.agents/agents/vein-reviewer.md`) on `git diff main...HEAD`, then follow `.agents/skills/vein-workflow/SKILL.md` to open a PR with `Closes #<n>`. Keep `skills/vein/SKILL.md` `<= 250` lines.

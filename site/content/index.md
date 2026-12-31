@@ -1,8 +1,8 @@
 # Vein
 
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.26`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.28`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-Build fast, explicit backend services in **Blood `v0.0.26`** without hidden globals, silent magic, or guesswork.
+Build fast, explicit backend services in **Blood `v0.0.28`** without hidden globals, silent magic, or guesswork.
 
 Vein gives you **RFC 10008 HTTP `QUERY`** with multi-pod caching, everyday **forms / params / static files**, **Server-Sent Events & WebSockets**, **OpenAPI `3.2.0`**, **all-ingress Auth & CSRF**, **redacted structured logs**, **opt-in OTLP tracing**, and **5-stage graceful shutdown** — all under explicit Blood capability ceilings.
 

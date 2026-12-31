@@ -8,7 +8,7 @@ Vein enforces authentication in **one place** — `vein.http.AuthLayer` — so y
 | **Cookie Sessions (`SessionAuth`)** | `vein.auth` (opt-in) | Browser apps with server-side sessions and logout/revocation | Uses your own DB via a 1-method `SessionResolver`; CSRF handled by `AuthLayer` |
 | **In-App JWTs (`JwtAuth`)** | `vein.auth` (opt-in) | Services that issue or verify bearer tokens directly (`Hs256`/`Hs384`/`Hs512`/`Ed25519`) | Zero external auth hop; rotate keys carefully via `kid` |
 
-> **Pre-audit notice:** `vein.auth` is intentionally opt-in and emits an advisory warning in `vein doctor --strict` and a `Warn` log in `Production` while its underlying cryptography awaits formal external audit. For high-sensitivity production deployments, prefer terminating TLS and validating JWTs at Caddy, Envoy, or nginx with `ProxyAuth`.
+> **Pre-audit notice:** `vein.auth` is intentionally opt-in and emits `pre_audit_vein_auth` (plus `pre_audit_blood_crypto` when opting into pure-Blood `crypto.Unaudited` for JWTs) as advisory warnings in `vein doctor --strict` and a `Warn` log in `Production` while Blood's cryptography awaits formal external audit. For high-sensitivity production deployments, prefer terminating TLS and validating JWTs at Caddy, Envoy, or nginx with `ProxyAuth`.
 
 ## How `AuthLayer` Guards Every Ingress
 
@@ -107,7 +107,7 @@ Always configure your proxy to **strip** client-supplied `X-Auth-Subject`, `X-Au
 pub layer SessionResolverSqlite(
     db_path: str,
     db_lock: std.sync.Shared<std.sync.Mutex<bool>>,
-): vein.auth.SessionResolver needs { std.sys.Fs, std.sys.Clock } {
+): vein.auth.SessionResolver needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn resolve(token_hash_hex: str) -> Option<vein.core.Principal> fails { vein.core.Error } {
         // Look up SHA-256 hex digest in your sessions table.
         // Return .Some(Principal { subject, scopes, scheme: "cookie", tenant_id, session_ref })
@@ -186,9 +186,10 @@ vein.http.routes_from_registry(auth_registry(), [
 
 ## 4. In-App JWTs (`vein.auth`)
 
-Load signing secrets straight from the environment with `vein.config.env_secret`, split signing vs verifying keys, and specify accepted audiences explicitly:
+Load signing secrets straight from the environment with `vein.config.env_secret`, split signing vs verifying keys, and specify accepted audiences explicitly. On Blood `0.0.28`, JWT init/signing/verification (`JwtConfig.init`, `sign_jwt`, `verify_jwt`, `JwtAuth`) require `needs { crypto.Crypto }`, which your `main()` supplies explicitly with `provide { crypto.Unaudited }` (whereas `PasswordHasher` and `SessionAuth` use `std.crypto` directly and do **not** require `crypto.Crypto`):
 
 ```blood
+// Inside provide { crypto.Unaudited } { ... }
 let jwt_secret = vein.config.env_secret("JWT_SIGNING_KEY")?
 let sign_key = vein.auth.JwtSigningKey.Hs256 { kid: "primary", secret: jwt_secret.clone() }
 let verify_key = vein.auth.JwtVerifyKey.Hs256 { kid: "primary", secret: jwt_secret }
@@ -214,10 +215,11 @@ Prefer asymmetric keys? Use `JwtSigningKey.Ed25519Seed { kid, seed_b64url }` wit
 
 > **`401 WWW-Authenticate` is opt-in:** Vein omits `WWW-Authenticate` on `401 Unauthorized` responses by default so multi-scheme APIs and browser sessions don't trigger unwanted browser basic-auth prompts or leak scheme details. Attach a `WWW-Authenticate` header explicitly in a wrapping layer or handler if your clients expect an RFC 9110 §15.5.2 challenge.
 
-Stack `SessionAuth` and `JwtAuth` together inside `provide`:
+Stack `SessionAuth` and `JwtAuth` together inside `provide` (with outer `provide { crypto.Unaudited }` whenever `JwtAuth` is mounted):
 
 ```blood
 provide {
+    crypto.Unaudited,
     vein.http.ServiceRuntime.Runtime(svc),
     http.SseHub.None,
     UserStore.Sqlite(db_path, db_lock),

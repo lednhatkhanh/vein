@@ -10,13 +10,13 @@ Every web API ends up doing the same six jobs: decoding JSON bodies, reading pat
 | URL query string (`?done=true&limit=20`) | `decode_query<Q>(req)` | `400` malformed percent-encoding / invalid UTF-8, `422` missing required / duplicate key / invalid scalar field |
 | HTML form (`application/x-www-form-urlencoded`) | `decode_form<Q>(req)` | `415` wrong `Content-Type`, `400` malformed percent-encoding / invalid UTF-8, `422` missing required / duplicate key / invalid scalar field |
 | Same-origin redirect (`301`/`302`/`303`/`307`/`308`) | `redirect(status, location)` | `400` if status invalid, `//`, `/\`, scheme, whitespace, or control bytes |
-| Static assets (`public/`, `static/`) | `serve_static(req, root, rel, opts)` | `404` for dotfiles and encoded dotfile segments (`.env`, `%2eenv`, `%252eenv`) |
+| Static assets (`public/`, `static/`) | `http.serve_file(root, rel, req, opts)` | `404` for dotfiles and encoded dotfile segments via Blood `0.0.28` `DotfilePolicy.Forbid` (default) + `SymlinkPolicy.Forbid` |
 
 All extractors follow **unified `400`/`422`/`406`/`413`/`415` semantics**:
 - **Pre-buffering `413 Content Too Large`:** Non-chunked requests whose `Content-Length` exceeds the route cap (or `VEIN_MAX_BODY_BYTES`, default `1 MiB`) are rejected before buffering with RFC 9457 `413 payload_too_large`, `X-Request-Id`, `AccessRecord (bytes_in: 0)`, and root span size attributes.
 - **Plain `Violations` paths & zero raw header echo:** `decode_json<T>`, `decode_json_bytes<T>`, `decode_query<Q>`, `decode_form<Q>`, and `Violations` report plain field names (like `"title"` rather than `"$.title"`), never echo raw header values or raw input values, and cap/sanitize untrusted field names (rejecting `> 256` bytes in O(1) and capping echoed field names to `<= 64` valid UTF-8 bytes).
 - **Multi-`Accept` & `*+json` support:** Multiple `Accept` header lines are folded per RFC 9110 §5.3 before `406` negotiation. `decode_json<T>` strictly requires `application/json`, while `QueryCache` and routes pairing `validate_content_type` + `decode_json_bytes<T>` also support `+json` structured suffixes (such as `application/merge-patch+json`).
-- **Duplicate JSON keys note:** Blood `0.0.26`'s `std.json.decode_bytes<T>` rejects duplicate *known* struct fields with `400 duplicate_json_key` (and unknown fields when `@std.Json(deny_unknown_fields: true)` is set). On uncached routes without `deny_unknown_fields`, duplicate *unknown* keys follow upstream `std.json` last-write-wins behavior until upstream rejects them; cached `QUERY` routes reject all duplicate keys unconditionally via `canonicalize_json`.
+- **Duplicate JSON keys note:** Blood `0.0.28`'s `std.json.decode_bytes<T>` rejects duplicate *known* struct fields with `400 duplicate_json_key` (and unknown fields when `@std.Json(deny_unknown_fields: true)` is set). On uncached routes without `deny_unknown_fields`, duplicate *unknown* keys follow upstream `std.json` last-write-wins behavior until upstream rejects them; cached `QUERY` routes reject all duplicate keys unconditionally via `canonicalize_json`.
 
 ## 1. Path Parameters (`path_param<T>`)
 
@@ -84,21 +84,21 @@ X-Content-Type-Options: nosniff
 
 > **Why `redirect` instead of setting `Location` by hand?** Open-redirect bugs love `//evil.com`, `/\evil.com`, `javascript:`, and CRLF bytes. `vein.http.redirect` allows only single-leading-slash relative paths without whitespace or ASCII control bytes.
 
-## 4. Serving Static Files (`serve_static`)
+## 4. Serving Static Files (`http.serve_file`)
 
-Always use `vein.http.serve_static` rather than calling Blood's bare `http.serve_file`:
+Blood `0.0.28`'s `http.serve_file` ships with `DotfilePolicy.Forbid` and `SymlinkPolicy.Forbid` by default, so call `http.serve_file` directly (and pass `http.FileOptions { dotfiles: .WellKnown }` if you need `.well-known/`):
 
 ```blood
 let file = vein.http.path_param<str>(req, 0u64, "file")?
-vein.http.serve_static(
-    req,
-    "public",
+let res = http.serve_file(
+    std.path.OsPath.from_str("public"),
     file,
+    req,
     http.FileOptions { cache_control: .Some("public, max-age=300") },
-)?
+)
 ```
 
-> **Security note:** Bare `http.serve_file` can serve dotfiles from a root directory. `vein.http.serve_static` decodes percent-encoding in two passes (catching `.env`, `%2eenv`, and double-encoded `%252eenv`), normalizes `\` to `/`, and returns `404` for dot-prefixed segments. Route `.well-known/` explicitly if you need ACME or metadata files.
+> **Security note:** `http.serve_file` returns uniform `404` for dotfiles, percent-encoded and double-encoded dotfile segments (`.env`, `%2eenv`, `%252eenv`), backslash traversals, and symlinks (`SymlinkPolicy.Forbid`). Opt into `.well-known/` metadata paths explicitly with `dotfiles: .WellKnown` while keeping `.env` and all other dotfiles blocked.
 
 ## 5. Automatic Security & Caching Headers
 

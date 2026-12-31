@@ -66,14 +66,14 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
 }
 ```
 
-Use `otel.SpanStatus` directly when setting custom span statuses.
+Use `otel.SpanStatus` directly when setting custom span statuses, and `otel.Locality` (`span.parent_locality`) when inspecting whether a parent span is `.Unknown`, `.Local`, or `.Remote`. When constructing an OTel resource from environment variables, `vein.trace.build_resource_from_env(service_name)` merges `OTEL_RESOURCE_ATTRIBUTES` and replaces Blood `0.0.28`'s default `"unknown_service"` attribute with your explicit `service_name`.
 
 ## 4. Enable Opt-In OTLP Export
 
 OTLP export is **explicitly opt-in** and runs over Blood's `otel.http` inside `vein.http`:
 
 - **Default (`enable_otlp: false`):** `svc.serve()` compiles without `http.Client.Host`, spawns no background exporter task, and logs a warning if `OTEL_EXPORTER_OTLP_ENDPOINT` happens to be set in the environment.
-- **Opt-in (`enable_otlp: true`):** set `enable_otlp: true` in `ServiceOptions`, provide `http.Client.Host`, and call `svc.serve_with_otlp()`. Compression defaults to `.Identity` (uncompressed protobuf over HTTP); set `OTEL_EXPORTER_OTLP_COMPRESSION=gzip` if your collector expects gzip:
+- **Opt-in (`enable_otlp: true`):** set `enable_otlp: true` in `ServiceOptions`, provide `tls.Disabled` and `http.Client.Host`, and call `svc.serve_with_otlp()`. Compression defaults to `.Identity` (uncompressed protobuf over HTTP); set `OTEL_EXPORTER_OTLP_COMPRESSION=gzip` if your collector expects gzip. Steady-state exports retain upstream retry/backoff bounded to `otlp_shutdown_timeout_ms / 2`, while Stage 5a shutdown uses the full `otlp_shutdown_timeout_ms` budget with zero retries. Plaintext `http://` collector endpoints (localhost or local sidecar) are required — `ServiceRuntime.init` fails fast with exit `1` if an `https://` OTLP endpoint is configured under `tls.Disabled`:
 
 ```blood
 let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
@@ -86,6 +86,7 @@ let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
 }
 defer svc.release()
 provide {
+    tls.Disabled,
     http.Client.Host,
     vein.http.ServiceRuntime.Runtime(svc),
     http.SseHub.None,
