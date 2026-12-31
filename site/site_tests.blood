@@ -361,7 +361,7 @@ test "vein-docs renders all real site/content mermaid diagrams without fallbacks
         assert !snapshot.home_html.contains("./scripts/check.sh")
         assert !snapshot.home_html.contains("ADR-0")
         assert snapshot.home_html.contains("v0.3.0")
-        assert snapshot.home_html.contains("Blood v0.0.26")
+        assert snapshot.home_html.contains("Blood v0.0.28")
         assert snapshot.home_html.contains("3 caps · W3C + Batch")
         assert snapshot.home_html.contains("pre-alpha")
         let qs = find_rendered(snapshot, "quickstart") ?? fail vein.core.internal("missing:quickstart")

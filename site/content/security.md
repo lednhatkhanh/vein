@@ -1,4 +1,4 @@
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.26`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.28`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
 Vein keeps your production attack surface small by terminating **TLS, HTTP/2, HTTP/3, and edge auth** at a battle-tested reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**), while hardening cookies, CSRF, CORS, redirects, static files, and logs inside your app.
 
@@ -53,18 +53,22 @@ The `production-proxy` preset also includes a hardened Deployment template cover
 | Cross-site request forgery (CSRF) | `AuthLayer` enforces `CsrfMode` (`.Auto`, `.RequireBrowserOrigin`, `.Exempt`) before `.Public` short-circuiting |
 | Insecure session cookies | `CookiePolicy` enforces `__Host-` prefix + `HttpOnly; Secure; SameSite=Lax; Path=/` in `Production` |
 | Open redirects | `vein.http.redirect` allows only single-leading-slash relative paths without control bytes |
-| Dotfile leaks | `vein.http.serve_static` runs 2-pass decode checks and returns `404` for `.env` / `%2eenv` / `%252eenv` |
+| Dotfile leaks | Blood `0.0.28` `http.serve_file` defaults to `DotfilePolicy.Forbid` + `SymlinkPolicy.Forbid` and returns uniform `404` for `.env` / `%2eenv` / `%252eenv` / symlinks |
 | MIME sniffing | Unconditional `X-Content-Type-Options: nosniff` on every response (including SSE `200` and WS `101`) |
 | Cross-site WebSocket hijacking | `WsOptions.allowed_origins` must list exact origins (never `"*"`) |
 | Oversized request bodies | Pre-buffering `413 Content Too Large` (aligned with Layer 0 `1MiB` proxy caps) + zero-body/WS route caps |
 | Log injection, bidi spoofing & secret leaks | `vein.core.sanitize_str` strips terminal escapes, bare `ESC`, and Unicode bidi controls; `vein.log.Redactor` redacts secret keys; bodies and raw header values are never logged or echoed |
 
-## 4. Why Unaudited TLS & Crypto Packages Are Blocked
+## 4. Three-Tier Crypto & TLS Boundary
 
-While Blood's built-in TLS, QUIC, and low-level crypto packages await formal external audit, Vein refuses them in production apps:
-- **Blocked everywhere:** `crypto`/`crypto.*` (including `pkg/crypto.openssl`), `tls`/`tls.*` (including `tls.io`, `tls.openssl`), `http.tls`, `http.h3`, `quic`/`quic.*`, `bls`, `kzg`, `merkle`, `secp256k1` in both `deps` and `test_deps`; `std.hash.blake3`/`std.hash.Blake3`; `std.crypto.Secret.ed25519_*`; and native `pkg/http` TLS hooks (`run_tls*`, `http.accept_tls(`, `http.Client.ReactorWithTls`, `http.ClientTls`, `http.ReactorTls`, `http.H2Socket`, `http.sse_request_tls(`, `http.request_text_tls(`, `http.Socket.from_tls(`, `http.HttpStream.open_tls`, `http.Duplex.from_tls(`, `http.Tls.connect`).
-- **Safe everywhere:** `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`, and `std.Redacted<T>` (verified to serialize as `"<REDACTED>"` under `std.json.encode` on Blood `v0.0.26`).
-- **Opt-in & quarantined:** `vein.auth` (cookies, passwords, JWTs) is opt-in and emits an advisory warning while awaiting formal external audit — see [Auth, Sessions & JWTs](/docs/auth).
+Blood `0.0.28` turns TLS and cryptography into explicit effect services (`tls.Tls` with `tls.Disabled` vs `tls.Unaudited` vs `tls.awslc`, and `crypto.Crypto` with `crypto.Unaudited` vs `crypto.awslc`). Vein enforces a three-tier security boundary via `vein doctor --strict`:
+
+- **Hard-banned everywhere (`exit 2`):**
+  - Unaudited **TLS** and **QUIC/HTTP3**: `tls.Unaudited`, `tls.openssl`, `tls.awslc`, `tls.Tls.<op>`, `http.tls`, `http.h3`, `quic`/`quic.*`, custom `: tls.Tls` layers, native `pkg/http` TLS hooks (`run_tls*`, `http.accept_tls(`, `http.ReactorTls`, `http.H2Socket`, `http.sse_request_tls(`, `http.request_text_tls(`, `http.Socket.from_tls(`, `http.Socket.handshake(`, `http.HttpStream.open_tls`, `http.Duplex.from_tls(`, `http.Tls.connect`, `http.tls.Live`), and all `tls.*` dependencies/grants other than exact `tls` (for `tls.Disabled`) or non-FFI transitive `tls`/`tls.io` grants.
+  - **C-FFI AWS-LC providers (`allow_ffi: true`):** `crypto.awslc`, `tls.awslc`, `allow_ffi: true` on crypto/TLS `Grant`s (plus CI rejection of any `awslc` or `allow_ffi` entry in `package.lock`) — Vein stays pure-Blood with zero C-FFI attack surface.
+  - **Other unaudited crypto & primitives:** `crypto.openssl`, `crypto.Crypto.<op>`, `bls`, `kzg`, `merkle`, `secp256k1`, `std.hash.blake3`/`std.hash.Blake3`, `std.crypto.Secret.ed25519_*`, custom `: crypto.Crypto` layers (except test stubs under `pkg/vein/auth/*_tests.blood`), and manifest `rename:` aliases on `tls`, `crypto`, or `http`.
+- **Safe & silent everywhere:** `tls.Disabled` (absorbed internally by `vein.http`'s WebSocket transport so plaintext services never need a `tls` dependency), `http.TlsNone`, `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`, and `std.Redacted<T>`.
+- **Opt-in pre-audit advisory (warning, `exit 0`):** Pure-Blood `crypto` / `crypto.Unaudited` (used by opt-in `vein.auth` JWT verification/signing or `sql.pg` SCRAM-SHA-256) and `vein.auth` itself emit `pre_audit_blood_crypto` / `pre_audit_vein_auth` advisory warnings in `vein doctor --strict` and a `Production` startup `Warn` log while awaiting formal external audit — see [Auth, Sessions & JWTs](/docs/auth).
 
 ## 5. Run `vein doctor --strict` in CI
 
@@ -78,7 +82,7 @@ vein doctor --strict --json
 
 ## 6. Supported Platforms & Security Gate
 
-| Target | OS Floor | CPU Floor (Blood `v0.0.26`) | Notes |
+| Target | OS Floor | CPU Floor (Blood `v0.0.28`) | Notes |
 |---|---|---|---|
 | `linux-x86_64` | Ubuntu 24.04+ (`glibc 2.39+`) | `x86-64-v3` | Full CI + release CLI + deep VM `--fuzz` |
 | `linux-arm64` | Ubuntu 24.04+ (`glibc 2.39+`) | `Armv8.2+dotprod` | Release CLI built with `BLOOD_CPU=generic` |

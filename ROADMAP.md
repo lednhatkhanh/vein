@@ -2,17 +2,17 @@
 
 > **Strategic Roadmap & Milestone Index:** Authoritative high-level roadmap and completed `v0.1.0` archive. **Post-`v0.1.0` live task tracking lives in [GitHub Issues](https://github.com/lednhatkhanh/vein/issues) and [Milestones](https://github.com/lednhatkhanh/vein/milestones)** (see [.agents/workflow.md](./.agents/workflow.md)). Do not create shadow `TODO.md` files.
 >
-> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-025`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [docs/upstream-blood.md](./docs/upstream-blood.md) (upstream Blood blockers & `STOP-GAP` tracker), [AGENTS.md](./AGENTS.md) (rules & work-loop).
+> **Companion Docs:** [README.md](./README.md) (overview & quick start), [PLAN.md](./PLAN.md) (architecture reference), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 principles & 10-point pre-change checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-026`), [docs/designs/README.md](./docs/designs/README.md) (EGM design specs), [docs/upstream-blood.md](./docs/upstream-blood.md) (upstream Blood blockers & `STOP-GAP` tracker), [AGENTS.md](./AGENTS.md) (rules & work-loop).
 
 ## Current Status
 
 | Field | Value |
 |---|---|
-| **Toolchain** | `blood 0.0.26` (`#26b18274`, store vintage `#33f2e756`) |
-| **Latest Release** | **`v0.3.0`** — pre-alpha release ready to tag ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)) |
-| **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `v0.3.0`, `Backlog — Future Tracks`) |
-| **Active Milestone** | **`v0.3.0 — Blood 0.0.26 Upgrade, Unified Request Decoding, Core HTTP/OpenAPI Fixes & Governance`** ([`#53`](https://github.com/lednhatkhanh/vein/issues/53)–[`#58`](https://github.com/lednhatkhanh/vein/issues/58); [`docs/designs/vein-v030-roadmap.md`](./docs/designs/vein-v030-roadmap.md), `ADR-025`) |
-| **Backlog** | **`Backlog — Future Tracks`**: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)), `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
+| **Toolchain** | `blood 0.0.28` (`#43475fb3`, store vintage `#b6a0044a`) |
+| **Latest Release** | **`v0.3.0`** — latest tagged pre-alpha release ([CHANGELOG.md](./CHANGELOG.md), docs at [lednhatkhanh.github.io/vein](https://lednhatkhanh.github.io/vein/)); `v0.4.0` release prep will cut after Track 1 (Blood `0.0.28`) + Track 2 (`vein.grpc`) land |
+| **Live Task Tracker** | [GitHub Issues & Milestones](https://github.com/lednhatkhanh/vein/milestones) (`v0.1.1`, `v0.2.0`, `v0.3.0`, `v0.4.0`, `Backlog — Future Tracks`) |
+| **Active Milestone** | **`v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary, Stopgap Retirement & gRPC`** — Track 1: [`#69`](https://github.com/lednhatkhanh/vein/issues/69)–[`#72`](https://github.com/lednhatkhanh/vein/issues/72) ([`docs/designs/vein-v040-roadmap.md`](./docs/designs/vein-v040-roadmap.md), `ADR-026`); Track 2: `vein.grpc` ([`#2`](https://github.com/lednhatkhanh/vein/issues/2)–[`#4`](https://github.com/lednhatkhanh/vein/issues/4)) |
+| **Backlog** | **`Backlog — Future Tracks`**: `vein.gql` / `std.meta` ([`#5`](https://github.com/lednhatkhanh/vein/issues/5)–[`#9`](https://github.com/lednhatkhanh/vein/issues/9)), optional Redis ([`#10`](https://github.com/lednhatkhanh/vein/issues/10)) |
 | **Finish Gate** | `./scripts/check.sh` & `./scripts/security-check.sh [pr|deep]` — enforced in GitHub Actions CI across `linux-x86_64`, `linux-arm64`, and `macos-arm64` |
 
 **Tracker Rules:** All new post-`v0.1.0` work is tracked as **GitHub Issues** with `Closes #<n>` PRs (no duplicate live checkboxes here). Features marked `needs-spec` go through the **Elephant-Goldfish Model (EGM)** in `docs/designs/` before implementation. Follow the engineering rules in [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) and [AGENTS.md](./AGENTS.md).

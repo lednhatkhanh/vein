@@ -1,6 +1,6 @@
 # AGENTS.md — Vein Framework
 
-Vein is an **agent-first, human-ergonomic** backend framework on Blood `v0.0.26` (`#26b18274`, store vintage `#33f2e756`) with explicit capability ceilings, RFC 10008 HTTP `QUERY`, first-class SSE & RFC 6455 WebSockets, OpenAPI `3.2.0`, CRI-safe structured logging, W3C/OTLP tracing, and built-in 5-stage graceful shutdown.
+Vein is an **agent-first, human-ergonomic** backend framework on Blood `v0.0.28` (`#43475fb3`, store vintage `#b6a0044a`) with explicit capability ceilings, RFC 10008 HTTP `QUERY`, first-class SSE & RFC 6455 WebSockets, OpenAPI `3.2.0`, CRI-safe structured logging, W3C/OTLP tracing, and built-in 5-stage graceful shutdown.
 
 ## Core Laws
 
@@ -20,16 +20,21 @@ Consult these sources before designing or changing APIs, architecture, or behavi
 - [ROADMAP.md](./ROADMAP.md) — **Strategic roadmap & milestone index** linking to GitHub Milestones & Issues (never create shadow `TODO.md` files).
 - [docs/designs/README.md](./docs/designs/README.md) — EGM-reviewed design specs (`docs/designs/<slug>.md`).
 - [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) — 7 core principles & **mandatory 10-point pre-change checklist**.
-- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-025`).
+- [docs/DECISIONS.md](./docs/DECISIONS.md) — Settled Architecture Decision Records (`ADR-001`–`ADR-026`).
 - [PLAN.md](./PLAN.md) & [README.md](./README.md) — Architecture reference, package `caps` table, and CLI index.
 - [.agents/workflow.md](./.agents/workflow.md), [.agents/skills/vein-workflow/SKILL.md](./.agents/skills/vein-workflow/SKILL.md) & [.agents/agents/vein-reviewer.md](./.agents/agents/vein-reviewer.md) — Repo workflow config, EGM + GitHub PR runbook & fresh-context Goldfish diff reviewer.
 - [skills/vein/SKILL.md](./skills/vein/SKILL.md) (`<= 250` lines) & [.agents/skills/vein-dev/SKILL.md](./.agents/skills/vein-dev/SKILL.md) — Consumer cheat sheet & contributor runbook.
-- [docs/spike-notes.md](./docs/spike-notes.md) — Empirical Blood `v0.0.23`–`v0.0.26` mechanics & pitfalls.
+- [docs/spike-notes.md](./docs/spike-notes.md) — Empirical Blood `v0.0.23`–`v0.0.28` mechanics & pitfalls.
 - [docs/upstream-blood.md](./docs/upstream-blood.md) — Features waiting on upstream Blood, active `STOP-GAP(blood)` workarounds, and retired shims.
 
 ## Security Boundary
 
-Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth` in production) externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. Never depend on unaudited `crypto`/`crypto.*`, `tls`/`tls.*`, `http.tls`, `http.h3`, `quic`/`quic.*`, `bls`, `kzg`, `merkle`, `secp256k1` (in `deps` or `test_deps`), `std.hash.blake3`/`std.hash.Blake3`, `Secret.ed25519_*`, or native `pkg/http` TLS hooks (`run_tls*`, `http.accept_tls(`, `http.Client.ReactorWithTls`, `http.Socket.from_tls(`, etc.). Per **`ADR-023`**, `pkg/jwt` and cryptographic `std.crypto.*` primitives are quarantined strictly inside opt-in **`pkg/vein/auth/`** (`pre_audit_vein_auth` advisory warning in `vein doctor --strict` + `Production` startup `Warn`). Allowed exceptions everywhere: `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`. `AuthLayer` + `Authenticator` (`ProxyAuth`, `SessionAuth`, `JwtAuth`) MUST cover all 4 `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), and WebSocket `WsOptions.allowed_origins` MUST be explicit (never `"*"`).
+Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth` in production) externally (Caddy, Envoy `v1.40+`, nginx) and forward HTTP/1.1 over local TCP or `BoundServer.bind_unix`. `pkg/vein/http/ws.blood` absorbs `provide { tls.Disabled }` internally so plaintext apps stay free of production `tls` deps. **`cmd/vein-cli/doctor.blood`** is the executable rule source for the **`ADR-026` three-tier boundary** (documented in [docs/DECISIONS.md](./docs/DECISIONS.md) and [SECURITY.md](./SECURITY.md)):
+- **Tier 1 (Clean Allowlist, exit `0`):** exact `"tls"` with `tls.{Tls,Disabled,Error}` only; bare `crypto.Crypto` (in `needs`) / `crypto.Error`; non-FFI transitive `"tls"`, `"tls.io"`, and non-core `"crypto"` `grants:`; `std.crypto.{SipKey,Secret,SecretBytes,Wipe}`.
+- **Tier 2 (Pre-Audit Advisory, exit `0`, warning):** non-core exact `Dep { name: "crypto" }` + `crypto.Unaudited` (`pre_audit_blood_crypto`) and opt-in `vein.auth` consumers (`pre_audit_vein_auth` + `Production` startup `Warn`; `pkg/vein/auth/jwt.blood` threads `needs { crypto.Crypto }`, while `password.blood`/`session.blood` stay on `std.crypto.{argon2id,sha256}`).
+- **Tier 3 (Hard-Banned, exit `2`):** `(early)` AWS-LC FFI (`crypto.awslc`, `tls.awslc`, plus zero `awslc`/`allow_ffi` in `package.lock`), `rename:` aliasing on `tls`/`crypto`/`http`, custom `tls.Tls`/`crypto.Crypto` layers (except `pkg/vein/auth/*_tests.blood` for `: crypto.Crypto`), all other `tls.*`/`crypto.*`/`http.tls`/`http.h3`/`quic*`/`bls`/`kzg`/`merkle`/`secp256k1`, core `"crypto"`/`crypto.Unaudited`, active `pkg/http` TLS hooks, `allow_ffi: true` crypto/TLS grants, raw `std.crypto.*` outside `pkg/vein/auth/`, `Secret.ed25519_*`, and `std.hash.Blake3`.
+
+`AuthLayer` + `Authenticator` (`ProxyAuth`, `SessionAuth`, `JwtAuth`) MUST cover all 4 `Dispatcher` ingress hooks (`dispatch_inline`, `dispatch_worker`, `dispatch_sse`, `on_ws_upgrade`), and WebSocket `WsOptions.allowed_origins` MUST be explicit (never `"*"`).
 
 ## Agent Work-Loop
 
@@ -39,7 +44,7 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth` in production) extern
    - `blood guide <topic>` (`std`, `language`, `ownership`, `effects`, `testing`, `naming`, `traps`)
 2. **Fast inner loop** — after editing a package:
    - `./scripts/check.sh fast pkg/vein/<pkg>` (runs `fmt-check.sh` + targeted `blood test`)
-3. **Formatting & hygiene** (`blood fmt` is not yet implemented in Blood `0.0.26`):
+3. **Formatting & hygiene** (`blood fmt` is not yet implemented in Blood `0.0.28`):
    - `./scripts/fmt-check.sh [--fix]` (enforces LF, 4-space indent, no trailing whitespace, single EOF newline, no `/* */` comments, and duplicate-key-free JSON)
 4. **Regenerate artifacts** — after editing `examples/*/schema.blood` or `cmd/vein-cli/`:
    - `./scripts/regen.sh`
@@ -60,7 +65,7 @@ Terminate TLS + HTTP/2/HTTP/3 (and edge JWT/`forward_auth` in production) extern
 - **Linear teardown**: release every linear/shared handle (`Harness`, `QueryCache`, `MemoryCollector`, `RealtimeHandle`, `LifecycleHandle`, `WsSender`, `WsHub`, `AsyncWriter`/`AsyncDrain`, `Shared<Mutex<T>>`, `SharedBatchProcessor`, `log.Ring.Buffer`, `WorkerPool`, `BoundServer`, `HttpStream`, `WsConn`, `TempDir`) via `defer` or `errdefer` (`Shared.release_mutex_with` when mutex-wrapped).
 - **Untrusted keys**: use `std.SecureMap.with_key` or `std.SipHash.sip_hash` pre-hash (never unseeded `std.Map`).
 - **Workspace grants**: list each transitive dependency package once in `workspace.blood` `grants`.
-- **Blood `v0.0.26` pitfalls**: see [skills/vein/SKILL.md](./skills/vein/SKILL.md) and `blood guide traps`.
+- **Blood `v0.0.28` pitfalls**: see [skills/vein/SKILL.md](./skills/vein/SKILL.md) and `blood guide traps`.
 
 ## Generated Files (Do Not Hand-Edit)
 

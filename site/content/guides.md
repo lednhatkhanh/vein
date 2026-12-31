@@ -1,4 +1,4 @@
-Focused, task-oriented guides for **Vein `v0.3.0`** on **Blood `v0.0.26`**. Every guide is also available as raw Markdown under `/docs/<slug>.md`, and core topics are mirrored offline via `vein guide <topic>`.
+Focused, task-oriented guides for **Vein `v0.3.0`** on **Blood `v0.0.28`**. Every guide is also available as raw Markdown under `/docs/<slug>.md`, and core topics are mirrored offline via `vein guide <topic>`.
 
 ## Getting Started
 
@@ -15,7 +15,7 @@ Focused, task-oriented guides for **Vein `v0.3.0`** on **Blood `v0.0.26`**. Ever
 ## HTTP, Web & `QUERY`
 
 - [Routing, Lanes & Shutdown](/docs/http-lanes) — `.Inline` vs `.Worker`, `routes_from_registry`, and 5-stage shutdown
-- [Forms, Params & Static Files](/docs/web) — `path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`, and `serve_static`
+- [Forms, Params & Static Files](/docs/web) — `path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`, and `http.serve_file`
 - [RFC 10008 HTTP `QUERY`](/docs/http-query) — multi-pod `Xxh64` `ETag`s, pod-local `QueryCache`, binary bodies, and `POST` fallback
 - [OpenAPI `3.2.0`](/docs/openapi) — typed `ParamDef` params, `QUERY`, forms, SSE, WebSockets, and CI drift checks
 

@@ -1,8 +1,8 @@
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.26`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.28`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
 Go from an empty directory to a running, tested **Vein `v0.3.0`** API with OpenAPI `3.2.0`, strict JSON validation, and graceful shutdown in about five minutes.
 
-> **Supported Platforms (Blood `v0.0.26`):** POSIX only — `linux-x86_64` (Ubuntu 24.04+, `x86-64-v3`), `linux-arm64` (Ubuntu 24.04+, `Armv8.2+dotprod`; release CLI built with `BLOOD_CPU=generic`), and `macos-arm64` (macOS 15+ Apple Silicon). Windows and `macos-x86_64` are not supported.
+> **Supported Platforms (Blood `v0.0.28`):** POSIX only — `linux-x86_64` (Ubuntu 24.04+, `x86-64-v3`), `linux-arm64` (Ubuntu 24.04+, `Armv8.2+dotprod`; release CLI built with `BLOOD_CPU=generic`), and `macos-arm64` (macOS 15+ Apple Silicon). Windows and `macos-x86_64` are not supported.
 
 ## 1. Scaffold a New Service
 
@@ -22,7 +22,7 @@ Every Vein app spells out which OS capabilities it is allowed to use and pins th
 
 ```blood
 Package {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     name: "my-api"
     entry: "my_api.main"
     caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler]
@@ -41,11 +41,11 @@ Package {
         Dep { name: "vein.test", source: .Git { url: "https://github.com/lednhatkhanh/vein.git", tag: "v0.3.0", path: "pkg/vein/test" }, caps: [.Clock, .Random, .Env, .Net, .Fs, .Process, .Stdio, .Scheduler] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["vein.config", "config"], caps: [.Env, .Fs] }
-        Grant { via: ["vein.http", "otel.http"], caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["vein.config", "config"], source: .Blood, caps: [.Env, .Fs] }
+        Grant { via: ["vein.http", "otel.http"], source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]
 }
 ```

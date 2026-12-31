@@ -1,4 +1,4 @@
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.26`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.28`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
 Vein `v0.3.0` upgrades to **Blood `0.0.26`**, shrinks `vein.trace` to 3 capabilities, unifies HTTP header/JSON/query/form decoding with zero raw header echo, enforces pre-buffering `413 Content Too Large`, makes `OpDef.output_type` symmetric (`Option<str>`), hardens Layer 0 reverse-proxy templates, and prunes unused pre-alpha surfaces.
 

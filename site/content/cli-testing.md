@@ -82,21 +82,23 @@ provide {
 Use `with_live_tcp` or `with_live_unix` to test streaming protocols end-to-end with zero `sleep`:
 
 ```blood
-let s_get = vein.test.open_sse_tcp(p, "/events/feed", .Some("10"))?
-let p_get = http.SseParser.new()
-vein.test.expect_sse_event(mut s_get, mut p_get, "welcome", "connected")?
+provide { http.TlsNone, tls.Disabled } {
+    let s_get = vein.test.open_sse_tcp(p, "/events/feed", .Some("10"))?
+    let p_get = http.SseParser.new()
+    vein.test.expect_sse_event(mut s_get, mut p_get, "welcome", "connected")?
 
-let s_qry = vein.test.open_sse_query_tcp(p, "/events/feed", "{\"room\":\"general\"}")?
-let p_qry = http.SseParser.new()
-vein.test.expect_sse_event(mut s_qry, mut p_qry, "welcome", "subscribed")?
+    let s_qry = vein.test.open_sse_query_tcp(p, "/events/feed", "{\"room\":\"general\"}")?
+    let p_qry = http.SseParser.new()
+    vein.test.expect_sse_event(mut s_qry, mut p_qry, "welcome", "subscribed")?
 
-let ws1 = vein.test.connect_ws_tcp(p, "/ws/chat", "https://chat.example", .Some("vein.chat.v1"))?
-ws1.send_text("hello-realtime", deadline)?
-vein.test.expect_sse_event(mut s_get, mut p_get, "message", "hello-realtime")?
+    let ws1 = vein.test.connect_ws_tcp(p, "/ws/chat", "https://chat.example", .Some("vein.chat.v1"))?
+    ws1.send_text("hello-realtime", deadline)?
+    vein.test.expect_sse_event(mut s_get, mut p_get, "message", "hello-realtime")?
 
-// SIGTERM drains WS cleanly with 1001 Going Away.
-std.sys.Signals.Test.inject(.Term)
-vein.test.expect_ws_closed(mut ws1, http.WS_CLOSE_GOING_AWAY, deadline)?
+    // SIGTERM drains WS cleanly with 1001 Going Away.
+    std.sys.Signals.Test.inject(.Term)
+    vein.test.expect_ws_closed(mut ws1, http.WS_CLOSE_GOING_AWAY, deadline)?
+}
 ```
 
 > **macOS tip:** Keep Unix socket test paths short under `/tmp` (`std.r#test.TempDir.new_in("/tmp", "vs")`) to avoid the 104-byte `sun_path` limit.

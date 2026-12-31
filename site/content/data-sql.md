@@ -60,7 +60,7 @@ priv fn migrations() -> Vec<sql.Migration> {
     ]
 }
 
-pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock } fails { vein.core.Error } {
+pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
     let migs = migrations()
     let open_res: Result<(), vein.core.Error> = try {
         provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
@@ -142,9 +142,10 @@ provide {
 ## 4. Moving from SQLite to PostgreSQL
 
 The same `shareable service` pattern works identically for PostgreSQL:
+- On Blood `0.0.28`, `sql.sqlite` requires `caps: [.Clock, .Fs, .Random, .Stdio]` (`std.sys.Random` in your store `needs`).
 - Swap `sql.sqlite.Open` for `sql.pg.Pool` / `sql.pg.Pooled` so connections are reused across requests.
 - Use static `sql"..."` queries (with `sql.Col<T>` handles) rather than raw string SQL so pooled connections benefit from prepared-statement caching.
 - If you run behind a transaction pooler like **PgBouncer**, set `sql.StmtCache.Off`.
-- Terminate PostgreSQL TLS in a local sidecar proxy (PgBouncer, Cloud SQL Auth Proxy, or Envoy) and connect `sql.pg` over loopback TCP or a Unix socket.
+- Terminate PostgreSQL TLS in a local sidecar proxy (PgBouncer, Cloud SQL Auth Proxy, or Envoy), connect `sql.pg` over loopback TCP or a Unix socket, and supply `provide { tls.Disabled, crypto.Unaudited }` around `sql.pg` (with `crypto.Unaudited` handling SCRAM-SHA-256 auth while `tls.Disabled` keeps TLS out of the Blood process).
 
 Full working examples: [`examples/tasks-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/tasks-api) and [`examples/auth-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/auth-api).
