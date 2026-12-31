@@ -176,14 +176,14 @@ Under **`ADR-026`**, `vein doctor --strict` enforces a three-tier boundary: Tier
 | `vein doctor` | `--root`, `--strict`, `--json` | Audit `caps`, lexicon, banned crypto/TLS/QUIC, seeded prod tracers, `.env` hygiene, wildcard origins |
 | `vein guide [topic]` | `list`, `core`, `config`, `auth`, `db`, `http-query`, `realtime`, `logging`, `tracing`, `testing`, `deploy`, `traps` | Concise offline single-screen guides |
 | `vein completion [shell]` | `bash`, `zsh`, `fish`, `--json` | Shell completion scripts |
-| `vein --version` | — | Print CLI version (`0.3.0`) |
+| `vein --version` | — | Print CLI version (`0.4.0`) |
 
 Exit codes: `0` ok / zero drift · `1` runtime error · `2` usage / drift / `--strict` failure · `3` refused without `--force`.
 
 </details>
 
 <details>
-<summary><strong>Post-<code>v0.3.0</code> roadmap (future extensions)</strong></summary>
+<summary><strong>Post-<code>v0.4.0</code> roadmap (future extensions)</strong></summary>
 
 Tracked canonically in [ROADMAP.md](./ROADMAP.md):
 - **Phase 4 · `M4.1` `vein.grpc`:** Proto3 generation & dual HTTP/gRPC trace propagation over `pkg/grpc`.

@@ -1,9 +1,9 @@
 # Vein v0.4.0 — Blood 0.0.28 Upgrade, Security Boundary Update & Stopgap Retirement
 
 *   **Author:** Khanh Le (@lednhatkhanh)
-*   **Status:** Accepted
+*   **Status:** Implemented
 *   **Date:** 2026-12-30
-*   **Linked Milestone / Issues:** `v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary, Stopgap Retirement & gRPC` (`#69`, `#70`, `#71`, `#72` — Track 1 of `v0.4.0`; `vein.grpc` `#2`–`#4` follows before any `v0.4.0` release is cut)
+*   **Linked Milestone / Issues:** `v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary & Stopgap Retirement` (`#69`, `#70`, `#71`, `#72`; `vein.grpc` `#2`–`#4` remains in `Backlog — Future Tracks`)
 
 --------------------------------------------------------------------------------
 

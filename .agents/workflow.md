@@ -16,8 +16,8 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
   - `v0.1.1 — Docs Polish & Post-Launch` (closed)
   - `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` (closed)
   - `v0.3.0 — Blood 0.0.26 Upgrade, Unified Decoding, Core HTTP/OpenAPI & Governance` (`#53`–`#58`, closed)
-  - `v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary, Stopgap Retirement & gRPC` (Track 1 `#69`–`#72`, Track 2 `#2`–`#4`)
-  - `Backlog — Future Tracks` (`#5`–`#10`)
+  - `v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary & Stopgap Retirement` (`#69`–`#72`, shipped)
+  - `Backlog — Future Tracks` (`vein.grpc` `#2`–`#4`, `vein.gql` `#5`–`#9`, Redis `#10`)
 - **Type labels:** `type:feature`, `type:bug`, `type:refactor`, `type:docs`, `type:ci`, `type:security`
 - **Area labels:** `area:core`, `area:http`, `area:log`, `area:trace`, `area:config`, `area:cli`, `area:test`, `area:site`, `area:grpc`, `area:gql`
 - **Workflow labels:**

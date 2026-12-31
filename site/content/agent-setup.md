@@ -5,7 +5,7 @@ Vein is built to be easy for both you **and** your coding agents to work in. Ins
 Vein ships a compact, high-signal cheat sheet (`skills/vein/SKILL.md`, under 250 lines) covering every package, CLI command, and common pitfall. Reference it in your project's agent instructions or prompt:
 
 ```text
-Read skills/vein/SKILL.md, then add a GET /tasks/{id} route to my Vein v0.3.0
+Read skills/vein/SKILL.md, then add a GET /tasks/{id} route to my Vein v0.4.0
 service using routes_from_registry and vein.http.path_param<u64>.
 ```
 
@@ -49,7 +49,7 @@ Every page on this site is available as clean Markdown with no HTML chrome:
 | Endpoint | Format | Purpose |
 |---|---|---|
 | `/llms.txt` | `text/plain` | Concise index of all Vein guides and endpoints |
-| `/llms-full.txt` | `text/plain` | Full Vein `v0.3.0` documentation corpus in one Markdown file |
+| `/llms-full.txt` | `text/plain` | Full Vein `v0.4.0` documentation corpus in one Markdown file |
 | `/docs/<slug>.md` | `text/markdown` | Raw Markdown mirror for any guide (e.g., `/docs/auth.md`) |
 | `Accept: text/markdown` | `text/markdown` | Negotiated directly on `/`, `/benchmarks`, `/guides`, `/packages`, `/docs/<slug>` |
 | `/benchmarks.md` | `text/markdown` | Full 12-row benchmark matrix, environment, and caveats |

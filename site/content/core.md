@@ -8,7 +8,7 @@ Describe types, endpoints, parameters, and probes once. Vein uses the exact same
 namespace tasks_api
 
 pub fn tasks_registry() -> vein.core.Registry {
-    let reg = vein.core.Registry.new("tasks-api", "0.3.0")
+    let reg = vein.core.Registry.new("tasks-api", "0.4.0")
     reg.add_probes() // /healthz and /readyz
 
     reg.add_type(vein.core.TypeDef.output("Task", [
