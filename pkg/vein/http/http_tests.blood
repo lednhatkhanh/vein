@@ -44,16 +44,39 @@ priv fn response_body_text(res: http.Response) -> str {
     }
 }
 
-test "Problem Details respects Redact vs IncludeDetails policy and serializes FieldViolations" {
+test "Problem Details respects Redact vs IncludeDetails policy, isolates W3C trace_id, and serializes FieldViolations" {
     let ctx = vein.core.Context.new("req_pd_1", .Http)
-    let internal_err = vein.core.internal("tr_secret_42")
+    let internal_err = vein.core.internal("db_user_insert_failed")
     let redacted = error_to_response(internal_err, .Redact, ctx)
-    let r_cur = std.json.Cursor.new(std.bytes.of_str(response_body_text(redacted)).view_of())
+    let r_txt = response_body_text(redacted)
+    let r_cur = std.json.Cursor.new(std.bytes.of_str(r_txt).view_of())
     assert r_cur.field("detail")?.as_str()? == "an unexpected error occurred"
+    // Without active trace context, trace_id is omitted and never leaks Error.Internal.detail.
+    assert !r_txt.contains("db_user_insert_failed")
+    assert !r_txt.contains("\"trace_id\"")
 
     let detailed = error_to_response(internal_err, .IncludeDetails, ctx)
-    let d_cur = std.json.Cursor.new(std.bytes.of_str(response_body_text(detailed)).view_of())
-    assert d_cur.field("detail")?.as_str()?.contains("tr_secret_42")
+    let d_txt = response_body_text(detailed)
+    let d_cur = std.json.Cursor.new(std.bytes.of_str(d_txt).view_of())
+    assert d_cur.field("detail")?.as_str()? == "db_user_insert_failed"
+    assert !d_txt.contains("\"trace_id\"")
+
+    // Empty detail falls back to "internal error" under IncludeDetails; active W3C trace_id is emitted unconditionally.
+    let empty_err = vein.core.internal()
+    let traced_ctx = vein.core.Context.new("req_pd_2", .Http)
+    match (std.log.TraceId.from_u64s(0x4bf92f3577b34da6u64, 0xa3ce929d0e0e4736u64), std.log.SpanId.from_u64(0x00f067aa0ba902b7u64)) {
+        (.Some(tid), .Some(sid)) => {
+            traced_ctx.trace = .Some(std.log.SpanContext { trace_id: tid, span_id: sid, flags: 1u8 })
+        },
+        _ => assert false,
+    }
+    let tr_red = std.json.Cursor.new(std.bytes.of_str(response_body_text(error_to_response(internal_err, .Redact, traced_ctx))).view_of())
+    assert tr_red.field("detail")?.as_str()? == "an unexpected error occurred"
+    assert tr_red.field("trace_id")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
+
+    let tr_empty = std.json.Cursor.new(std.bytes.of_str(response_body_text(error_to_response(empty_err, .IncludeDetails, traced_ctx))).view_of())
+    assert tr_empty.field("detail")?.as_str()? == "internal error"
+    assert tr_empty.field("trace_id")?.as_str()? == "4bf92f3577b34da6a3ce929d0e0e4736"
 
     let bad = vein.core.invalid_input("bad_fields", "invalid", [
         vein.core.FieldViolation { path: "q", code: "max_length", message: "too long" },
@@ -895,16 +918,16 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
         std.sys.write_text("/app/.env", "VEIN_HOST=127.0.0.1\nVEIN_PORT=0\nVEIN_CORS_ORIGINS=https://env.example\nVEIN_LOG=info\nVEIN_LOG_FORMAT=jsonl\n")?
         std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otlp.local:4318")
 
-        // 1. --export-registry and --export-openapi exit 0 immediately.
-        match ServiceRuntime.init(ServiceOptions { name: "rt-svc", registry: .Some(reg.clone()), args: .Some(["--export-registry"]) }) {
-            .Exit(rc) => assert rc == 0u8,
+        // 1. --export-registry and --export-openapi return .Exported immediately.
+        match ServiceRuntime.init(ServiceOptions { name: "rt-svc", registry: .Some(reg.clone()), args: .Some(["--export-registry"]) })? {
+            .Exported => (),
             .Run(rt) => { rt.release(); assert false },
         }
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\"service_name\": \"rt-svc\"")
         std.sys.Stdio.Capture.clear_stdout()
 
-        match ServiceRuntime.init(ServiceOptions { name: "rt-svc", registry: .Some(reg), args: .Some(["--export-openapi"]) }) {
-            .Exit(rc) => assert rc == 0u8,
+        match ServiceRuntime.init(ServiceOptions { name: "rt-svc", registry: .Some(reg), args: .Some(["--export-openapi"]) })? {
+            .Exported => (),
             .Run(rt) => { rt.release(); assert false },
         }
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\"openapi\": \"3.2.0\"")
@@ -917,9 +940,9 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
             config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
             enable_otlp: true,
             otlp_export_interval_ms: 60_000u64,
-        }) {
+        })? {
             .Run(r) => r,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer rt.release()
         assert rt.config.options.cors_origins == ["https://env.example"]
@@ -960,9 +983,9 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
             name: "plain-svc",
             args: .Some([]),
             config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
-        }) {
+        })? {
             .Run(r) => r,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer plain.release()
         let plain_lc = plain.lifecycle.share()
@@ -990,17 +1013,20 @@ test "ServiceRuntime loads .env, handles --export-*, streams AsyncDrain live, an
         // Ambient OTLP endpoint must NOT trigger export when enable_otlp == false.
         assert http.ClientStubCtrl.requests().len() == otlp_req_count
 
-        // 4. ServiceRuntime.init fails closed on grpc protocol when enable_otlp == true.
+        // 4. ServiceRuntime.init fails closed on grpc protocol when enable_otlp == true (exit 2 via exit_on_startup).
         std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
-        match ServiceRuntime.init(ServiceOptions {
-            name: "grpc-svc",
-            args: .Some([]),
-            config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
-            enable_otlp: true,
-        }) {
-            .Exit(rc) => assert rc == 1u8,
-            .Run(r) => { r.release(); assert false },
-        }
+        let grpc_rc = exit_on_startup("grpc-svc", try {
+            match ServiceRuntime.init(ServiceOptions {
+                name: "grpc-svc",
+                args: .Some([]),
+                config_options: vein.config.LoadOptions { base_dir: "/app", load_toml: false },
+                enable_otlp: true,
+            })? {
+                .Run(r) => { r.release(); 0u8 },
+                .Exported => 0u8,
+            }
+        })
+        assert grpc_rc == 2u8
         std.sys.Env.Test.unset("OTEL_EXPORTER_OTLP_PROTOCOL")
     }
 }
@@ -1027,9 +1053,9 @@ test "ServiceRuntime.serve compiles without http.Client and warns on ambient OTL
             name: "no-client-svc",
             args: .Some([]),
             config_options: vein.config.LoadOptions { base_dir: "/plain", load_toml: false },
-        }) {
+        })? {
             .Run(r) => r,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer plain.release()
         let lc = plain.lifecycle.share()
@@ -2356,9 +2382,9 @@ test "ServiceRuntime.serve_with_otlp Stage 5a OTLP 503 failure logs through Stag
             args: .Some([]),
             config_options: vein.config.LoadOptions { base_dir: "/otlp-fail", load_toml: false },
             enable_otlp: true,
-        }) {
+        })? {
             .Run(r) => r,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer rt.release()
         let port_ch = std.sync.Channel.new<u16>(1u64)
@@ -2532,7 +2558,7 @@ test "vein.http.ClientPropagator, inject_trace_headers, build_otlp_config_from_e
         assert ok_cfg.url(.Traces) == "http://collector.local:4318/v1/traces"
     }
 
-    // 2b. ServiceRuntime.init fails fast (.Exit(1u8)) on https:// and HTTPS:// OTLP endpoints under tls.Disabled.
+    // 2b. ServiceRuntime.init fails fast (.InvalidInput -> exit 2 via exit_on_startup) on https:// and HTTPS:// OTLP endpoints under tls.Disabled.
     provide { std.sys.Env.Test, std.sys.MemFs(), std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let https_endpoints: [str] = [
             "https://collector.internal:4318",
@@ -2541,13 +2567,15 @@ test "vein.http.ClientPropagator, inject_trace_headers, build_otlp_config_from_e
         for i in 0..https_endpoints.len() {
             std.sys.Stdio.Capture.clear_stderr()
             std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", https_endpoints[i])
-            match ServiceRuntime.init(ServiceOptions { name: "otlp-https-test", enable_otlp: true }) {
-                .Exit(code) => assert code == 1u8,
-                .Run(rt) => {
-                    rt.release()
-                    assert false
-                },
+            let init_res: Result<u8, vein.core.Error> = try {
+                match ServiceRuntime.init(ServiceOptions { name: "otlp-https-test", enable_otlp: true })? {
+                    .Run(rt) => { rt.release(); 0u8 },
+                    .Exported => 0u8,
+                }
             }
+            // ServiceRuntime.init itself must not print directly to stderr (prevents double-printing).
+            assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+            assert exit_on_startup("otlp-https-test", init_res) == 2u8
             let err_out = std.sys.Stdio.Capture.stderr_text()?
             assert err_out.contains("tls.Disabled")
             assert err_out.contains("http://")
@@ -3591,14 +3619,18 @@ test "ServiceRuntime readiness options validation and default-sentinel fail-fast
         std.sys.Signals.Test,
         std.tasks.PoolTasks,
     } {
-        // Invalid ReadinessOptions (max_stale_ms <= interval_ms) exits 1.
-        match ServiceRuntime.init(ServiceOptions {
-            name: "r-bad",
-            readiness: .Some(ReadinessOptions { interval_ms: 5_000u64, max_stale_ms: 5_000u64 }),
-        }) {
-            .Exit(code) => assert code == 1u8,
-            .Run(rt) => { rt.release(); assert false },
+        // Invalid ReadinessOptions (max_stale_ms <= interval_ms) fails InvalidInput (exit 2 via exit_on_startup).
+        let bad_init: Result<u8, vein.core.Error> = try {
+            match ServiceRuntime.init(ServiceOptions {
+                name: "r-bad",
+                readiness: .Some(ReadinessOptions { interval_ms: 5_000u64, max_stale_ms: 5_000u64 }),
+            })? {
+                .Run(rt) => { rt.release(); 0u8 },
+                .Exported => 0u8,
+            }
         }
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert exit_on_startup("r-bad", bad_init) == 2u8
         assert std.sys.Stdio.Capture.stderr_text()?.contains("invalid readiness options")
         std.sys.Stdio.Capture.clear_stderr()
 
@@ -3606,9 +3638,9 @@ test "ServiceRuntime readiness options validation and default-sentinel fail-fast
         let svc = match ServiceRuntime.init(ServiceOptions {
             name: "r-miswired",
             readiness: .Some(ReadinessOptions { interval_ms: 1_000u64, max_stale_ms: 3_000u64 }),
-        }) {
+        })? {
             .Run(s) => s,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer svc.release()
         provide { ServiceRuntime.Runtime(svc), http.SseHub.None, ProbeOnlyDispatcher } {
@@ -3622,9 +3654,9 @@ test "ServiceRuntime readiness options validation and default-sentinel fail-fast
             name: "r-miswired-otlp",
             enable_otlp: true,
             readiness: .Some(ReadinessOptions { interval_ms: 1_000u64, max_stale_ms: 3_000u64 }),
-        }) {
+        })? {
             .Run(s) => s,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer svc_otlp.release()
         provide { ServiceRuntime.Runtime(svc_otlp), http.SseHub.None, http.Client.Stub(http.ClientStubConfig {}), ProbeOnlyDispatcher } {
@@ -3656,9 +3688,9 @@ test "live ServiceRuntime background readiness loop flips /readyz and exits clea
         let svc = match ServiceRuntime.init(ServiceOptions {
             name: "r-live",
             readiness: .Some(ReadinessOptions { interval_ms: 20u64, max_stale_ms: 2_000u64 }),
-        }) {
+        })? {
             .Run(s) => s,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer svc.release()
         let port_ch = std.sync.Channel.new<u16>(1u64)
@@ -3724,9 +3756,9 @@ test "live ServiceRuntime background readiness loop flips /readyz and exits clea
         let svc_bad = match ServiceRuntime.init(ServiceOptions {
             name: "r-bind-fail",
             readiness: .Some(ReadinessOptions { interval_ms: 500u64, max_stale_ms: 2_000u64 }),
-        }) {
+        })? {
             .Run(s) => s,
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
         defer svc_bad.release()
         let fail_rc = provide {
@@ -3740,4 +3772,234 @@ test "live ServiceRuntime background readiness loop flips /readyz and exits clea
         }
         assert fail_rc == 1u8
     }
+}
+
+test "exit_on_startup maps config vs runtime exit codes and scrubs secrets and CRLF" {
+    provide { std.sys.Stdio.Capture } {
+        assert exit_on_startup("demo", .Ok(0u8)) == 0u8
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+
+        // Config/input/auth variants -> exit 2.
+        assert exit_on_startup("demo", .Err(vein.core.invalid_input("bad_env", "postgres://alice:s3cr3t@db.local/app?token=xyz Bearer tok99\r\nforged"))) == 2u8
+        let err_cfg = std.sys.Stdio.Capture.stderr_text()?
+        assert err_cfg.starts_with("demo: startup error [bad_env]: ")
+        assert !err_cfg.contains("s3cr3t")
+        assert !err_cfg.contains("token=xyz")
+        assert !err_cfg.contains("tok99")
+        assert !err_cfg.contains("\r")
+        assert err_cfg.contains("postgres://db.local/app")
+        assert err_cfg.contains("Bearer [REDACTED]")
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert exit_on_startup("demo", .Err(vein.core.unauthenticated("missing key"))) == 2u8
+        assert exit_on_startup("demo", .Err(vein.core.forbidden("denied"))) == 2u8
+        assert exit_on_startup("demo", .Err(vein.core.conflict("dup", "exists"))) == 2u8
+
+        // Runtime/IO/internal variants -> exit 1; empty Internal detail falls back to "internal error".
+        std.sys.Stdio.Capture.clear_stderr()
+        assert exit_on_startup("demo", .Err(vein.core.internal())) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()? == "demo: startup error [internal]: internal error\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        assert exit_on_startup("demo", .Err(vein.core.internal("db_open_failed"))) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()? == "demo: startup error [internal]: db_open_failed\n"
+        assert exit_on_startup("demo", .Err(vein.core.unavailable("db down"))) == 1u8
+        assert exit_on_startup("demo", .Err(vein.core.timeout("connect timeout"))) == 1u8
+    }
+}
+
+test "matches_if_none_match, with_conditional_etag, multi-line Vary merge, and HEAD bytes_out == 0" {
+    // 1. Multi-line If-None-Match + unclosed quote isolation + strict W/ + malformed target rejection + non-UTF-8 fail-closed.
+    let raw_multi = std.bytes.of_str(
+        "GET /items HTTP/1.1\r\nHost: 127.0.0.1\r\nIf-None-Match: \"unclosed\r\nIf-None-Match: W/\"v2\"\r\n\r\n"
+    )
+    let req_multi = make_raw_wire_req(raw_multi.view_of())?
+    assert matches_if_none_match(req_multi, .Some("W/\"v2\""))
+    assert matches_if_none_match(req_multi, .Some("\"v2\""))
+    assert !matches_if_none_match(req_multi, .Some("\"v1\""))
+
+    // Lowercase w/ and whitespace between W/ and " are rejected per RFC 9110 §8.8.3.
+    let req_bad_w = make_raw_req(http.TestReq.get("/items").header("If-None-Match", "w/\"v2\", W/ \"v2\""))?
+    assert !matches_if_none_match(req_bad_w, .Some("\"v2\""))
+
+    // Malformed target ETag fails closed even against If-None-Match: *.
+    let req_star = make_raw_req(http.TestReq.get("/items").header("If-None-Match", "*"))?
+    assert matches_if_none_match(req_star, .Some("\"ok\""))
+    assert matches_if_none_match(req_star, .Some("W/\"ok\""))
+    assert !matches_if_none_match(req_star, .Some("unquoted"))
+    assert !matches_if_none_match(req_star, .Some("W/ \"spaced\""))
+    assert !matches_if_none_match(req_star, .Some("w/\"lower\""))
+    assert !matches_if_none_match(req_star, .Some("\"a\"b\""))
+    assert !matches_if_none_match(req_star, .Some("\"bad\x7fdel\""))
+    assert !matches_if_none_match(req_star, .Some("\"bad\nctl\""))
+
+    // Invalid UTF-8 obs-text in If-None-Match fails closed even if another line matches.
+    let bad_utf8: std.bytes.Bytes = std.bytes.Bytes.new()
+    bad_utf8.push_str("GET /items HTTP/1.1\r\nHost: 127.0.0.1\r\nIf-None-Match: \"ok\"\r\nIf-None-Match: \"")
+    bad_utf8.push_byte(0xffu8)
+    bad_utf8.push_str("\"\r\n\r\n")
+    let req_bad_utf8 = make_raw_wire_req(bad_utf8.view_of())?
+    assert !matches_if_none_match(req_bad_utf8, .Some("\"ok\""))
+
+    // 2. with_conditional_etag: computes weak ETag on 200 GET, preserves multi-line RFC 9110 §15.4.5 headers on 304.
+    let req_get = make_raw_req(http.TestReq.get("/items"))?
+    let base_res = http.Response.json<str>(200u16, "hello")
+        .with_header("Cache-Control", "private, no-cache")
+        .with_added_header("Vary", "Accept")
+        .with_added_header("Vary", "Accept-Encoding")
+        .with_header("Deprecation", "@1700000000")
+        .with_header("Sunset", "Wed, 11 Nov 2026 11:11:11 GMT")
+        .with_header("X-Custom-Secret", "drop-on-304")
+    let tagged = with_conditional_etag(req_get, move base_res)
+    assert tagged.status == 200u16
+    let computed_tag = match tagged.header("etag") {
+        .Some(t) => t.clone(),
+        .None => { assert false; "" },
+    }
+    assert computed_tag.starts_with("W/\"")
+
+    let req_hit = make_raw_req(http.TestReq.get("/items").header("If-None-Match", computed_tag))?
+    let hit_res = with_conditional_etag(req_hit, move tagged)
+    assert hit_res.status == 304u16
+    assert hit_res.content_type.is_empty()
+    assert hit_res.body.len() == 0u64
+    assert hit_res.header("etag") == .Some(computed_tag.clone())
+    assert hit_res.header("cache-control") == .Some("private, no-cache")
+    assert hit_res.header("deprecation") == .Some("@1700000000")
+    assert hit_res.header("sunset") == .Some("Wed, 11 Nov 2026 11:11:11 GMT")
+    assert hit_res.header("x-custom-secret").is_none()
+    let vary_304 = response_header_values(hit_res.headers, "vary")
+    assert vary_304.len() == 2u64
+    assert vary_304[0] == "Accept"
+    assert vary_304[1] == "Accept-Encoding"
+
+    // 3. Safety bypasses: no-store (on 2nd Cache-Control line), Set-Cookie, Vary: *, non-200, POST, SizedEmpty, malformed/dup ETag.
+    let res_nostore = http.Response.ok("secret")
+        .with_added_header("Cache-Control", "private")
+        .with_added_header("Cache-Control", "no-store")
+    assert with_conditional_etag(req_star, move res_nostore).status == 200u16
+
+    let res_cookie = http.Response.ok("session").with_header("Set-Cookie", "sid=abc; HttpOnly")
+    assert with_conditional_etag(req_star, move res_cookie).header("etag").is_none()
+
+    let res_vary_star = http.Response.ok("dyn").with_added_header("Vary", "Accept").with_added_header("Vary", "*")
+    assert with_conditional_etag(req_star, move res_vary_star).header("etag").is_none()
+
+    let res_201 = http.Response { status: 201u16, content_type: "text/plain", headers: "", body: .Text("created") }
+    assert with_conditional_etag(req_star, move res_201).header("etag").is_none()
+
+    let req_post = make_raw_req(http.TestReq.post("/items").header("If-None-Match", "*"))?
+    assert with_conditional_etag(req_post, http.Response.ok("ok")).header("etag").is_none()
+
+    let res_sized_empty = http.Response { status: 200u16, content_type: "application/json", headers: "", body: .SizedEmpty(42u64) }
+    assert with_conditional_etag(req_star, move res_sized_empty).header("etag").is_none()
+
+    let res_bad_existing = http.Response.ok("ok").with_header("ETag", "not-quoted")
+    let out_bad_ex = with_conditional_etag(req_star, move res_bad_existing)
+    assert out_bad_ex.status == 200u16
+    assert out_bad_ex.header("etag") == .Some("not-quoted")
+
+    let res_dup_existing = http.Response.ok("ok").with_added_header("ETag", "\"a\"").with_added_header("ETag", "\"b\"")
+    assert with_conditional_etag(req_star, move res_dup_existing).status == 200u16
+
+    let res_bad_arg = http.Response.ok("ok")
+    assert with_conditional_etag(req_star, move res_bad_arg, .Some("w/\"bad\"")).header("etag").is_none()
+
+    // Explicit valid ETag replaces pre-existing ETag on miss.
+    let res_replace = http.Response.ok("ok").with_header("ETag", "\"old\"")
+    let out_rep = with_conditional_etag(req_get, move res_replace, .Some("\"new\""))
+    assert out_rep.status == 200u16
+    assert out_rep.header("etag") == .Some("\"new\"")
+
+    // 4. HEAD with_conditional_etag (200 miss + 304 hit) and multi-line Vary merging + CORS finalize_response.
+    let req_head_miss = make_raw_req(http.TestReq.new(.Head, "/items"))?
+    let head_tagged = with_conditional_etag(req_head_miss, http.Response.json<str>(200u16, "hello"))
+    assert head_tagged.status == 200u16
+    assert head_tagged.header("etag") == .Some(computed_tag.clone())
+    let req_head_hit = make_raw_req(http.TestReq.new(.Head, "/items").header("If-None-Match", computed_tag))?
+    let head_304 = with_conditional_etag(req_head_hit, move head_tagged)
+    assert head_304.status == 304u16
+    assert head_304.header("etag") == .Some(computed_tag.clone())
+
+    let res_mv = http.Response.ok("ok")
+        .with_added_header("Vary", "Accept")
+        .with_added_header("Vary", "Accept-Encoding")
+    let merged = merge_vary_header(move res_mv, "Origin")
+    assert merged.header("vary") == .Some("Accept, Accept-Encoding, Origin")
+    assert response_header_values(merged.headers, "vary").len() == 1u64
+
+    // finalize_response preserves all multi-line Vary headers across CORS on 304.
+    let cors_opts = ServerOptions { cors_origins: ["https://ui.example"] }
+    let cors_compiled = CompiledRoutes.compile(
+        [RouteSpec { id: 1u32, method: .Get, path: "/items", lane: .Inline, body_plan: .Discard }],
+        cors_opts.cors_origins,
+        cors_opts.cors_allow_headers,
+    )?
+    let req_cors_304 = make_raw_req(http.TestReq.get("/items").header("Origin", "https://ui.example").header("If-None-Match", computed_tag))?
+    let raw_304_mv = with_conditional_etag(
+        req_cors_304,
+        http.Response.json<str>(200u16, "hello")
+            .with_added_header("Vary", "Accept")
+            .with_added_header("Vary", "Accept-Encoding"),
+    )
+    let fin_304 = finalize_response(move raw_304_mv, vein.core.Context.new("req_c304", .Http), req_cors_304, cors_opts, cors_compiled.cors_config)
+    assert fin_304.status == 304u16
+    assert fin_304.header("access-control-allow-origin") == .Some("https://ui.example")
+    let fin_vary = fin_304.header("vary") ?? ""
+    assert fin_vary.contains("Origin")
+    assert fin_vary.contains("Accept")
+    assert fin_vary.contains("Accept-Encoding")
+
+    // 5. HEAD access logs record bytes_out == 0 on both 200 (execute_request_compiled) and early 405 (finish_early_response).
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 80u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(81u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let ring = log.Ring.Buffer.new(16u64)
+    defer ring.close()
+    let compiled = CompiledRoutes.compile(
+        [RouteSpec { id: 1u32, method: .Get, path: "/ping", lane: .Inline, body_plan: .Discard }],
+        [],
+        "Content-Type",
+    )?
+    let no_rt: Option<RealtimeHandle> = .None
+    defer RealtimeHandle.release_opt(move no_rt)
+    let no_lc: Option<LifecycleHandle> = .None
+    defer LifecycleHandle.release_if_some(move no_lc)
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        log.Ring(ring),
+        http.SseHub.None,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        AdapterTestDispatcher,
+    } {
+        let req_head_ok = make_raw_req(http.TestReq.new(.Head, "/ping"))?
+        let meta_head_ok = http.RequestMeta { route_id: 1u32, match_status: 200u16, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 1u64 }
+        let _ = execute_request_compiled(meta_head_ok, mut req_head_ok, ServerOptions {}, compiled, false, no_rt, no_lc)
+
+        let req_head_405 = make_raw_req(http.TestReq.new(.Head, "/ping"))?
+        let meta_head_405 = http.RequestMeta { route_id: 0u32, match_status: 405u16, conn_id: http.ConnId { slot: 2u32, gen: 1u32 }, request_id: 2u64 }
+        let _ = execute_request_compiled(meta_head_405, mut req_head_405, ServerOptions {}, compiled, false, no_rt, no_lc)
+    }
+    let head_logs = ring.drain()
+    let head_records_seen: u64 = 0u64
+    for li in 0..head_logs.len() {
+        if head_logs[li].target == "vein.access" {
+            head_records_seen += 1u64
+            for fi in 0..head_logs[li].fields.len() {
+                if head_logs[li].fields[fi].key == "bytes_out" {
+                    assert head_logs[li].fields[fi].value == .Uint(0u64)
+                }
+            }
+        }
+    }
+    assert head_records_seen == 2u64
 }

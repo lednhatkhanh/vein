@@ -70,11 +70,11 @@ pub struct ServiceOptions {
     pub unlink_stale_socket: bool = true
 }
 
-/// Result of `ServiceRuntime.init`: either run the initialized service or exit immediately
-/// (e.g., after `--export-registry`, `--export-openapi`, or a config validation error).
+/// Result of `ServiceRuntime.init`: either run the initialized service or exit `0`
+/// after handling `--export-registry` / `--export-openapi`.
 pub enum ServiceInit {
     Run(ServiceRuntime)
-    Exit(u8)
+    Exported
 }
 
 /// Zero-closure, `Shareable + Portable` runtime context mirroring `vein.test.Harness`.
@@ -95,6 +95,7 @@ pub struct ServiceRuntime {
     pub config: ServeConfig
     pub unix_socket: Option<str>
     pub lifecycle: LifecycleHandle
+    priv sip_key: std.crypto.SipKey
     priv raw_host: str
     priv query_cache_cfg: vein.config.QueryCacheConfig
     priv readiness: Option<ReadinessOptions>
@@ -109,6 +110,12 @@ pub struct ServiceRuntime {
     priv otlp_config: Option<otel.http.Config>
     priv otlp_export_interval_ms: u64
     priv batch_options: vein.trace.BatchOptions
+}
+
+/// Returns the CSPRNG `SipKey` generated during `ServiceRuntime.init`.
+/// Reuse this key for `QueryCache.new(svc.sip_key(), svc.query_cache_config())`, `WsHub.new`, and `http.SseHub.MemoryWithKey`.
+pub fn ServiceRuntime.sip_key(rt: ServiceRuntime) -> std.crypto.SipKey {
+    rt.sip_key
 }
 
 /// Returns the validated `QueryCacheConfig` loaded by `ServiceRuntime.init`.
@@ -139,12 +146,38 @@ priv fn has_cli_flag(args: [str], flag: str) -> bool {
     false
 }
 
-priv fn write_stdout_and_exit(text: str, svc_name: str) -> u8 needs { std.sys.Stdio } {
+priv fn write_stdout_or_fail(text: str) needs { std.sys.Stdio } fails { vein.core.Error } {
     match try std.sys.Stdio.write_out(text) {
-        .Ok(()) => 0u8,
-        .Err(e) => {
-            std.sys.Stdio.eprintln("$svc_name: failed to write stdout: $e")
-            1u8
+        .Ok(()) => (),
+        .Err(e) => fail vein.core.internal("failed to write stdout: $e"),
+    }
+}
+
+priv fn report_startup_error(service_name: str, code: str, raw_detail: str) needs { std.sys.Stdio } {
+    let clean_service = vein.core.sanitize_str(service_name)
+    let clean_code = vein.core.sanitize_str(code)
+    let clean_detail = sanitize_diagnostic_detail(raw_detail)
+    std.sys.Stdio.eprintln("$clean_service: startup error [$clean_code]: $clean_detail")
+}
+
+/// Canonical `Stdio`-only startup exit helper for `main()`.
+/// On `.Ok(code)`, returns `code` unchanged.
+/// On `.Err(err)`, scrubs CRI/URL/auth secrets via `sanitize_diagnostic_detail`, writes
+/// `"$service: startup error [$code]: $detail\n"` to `stderr`, and returns exit `2` for
+/// config/input/auth misconfiguration or `1` for runtime/IO/internal failures.
+pub fn exit_on_startup(service_name: str, res: Result<u8, vein.core.Error>) -> u8 needs { std.sys.Stdio } {
+    match res {
+        .Ok(code) => code,
+        .Err(err) => {
+            let raw_detail: str = match err {
+                .Internal { detail } => if !detail.is_empty() { detail.clone() } else { "internal error" },
+                _ => err.message(),
+            }
+            report_startup_error(service_name, err.code(), raw_detail)
+            match err {
+                .InvalidInput | .Unprocessable | .UnsupportedMediaType | .NotAcceptable | .Conflict | .Unauthenticated | .Forbidden => 2u8,
+                .Internal | .Unavailable | .Timeout | .NotFound | .PreconditionFailed | .RateLimited => 1u8,
+            }
         },
     }
 }
@@ -444,9 +477,11 @@ priv fn run_service_transport(
 
 /// Initializes `ServiceRuntime` from CLI flags, `.env`/TOML/env config, async CRI logging,
 /// CSPRNG OTel tracing, and `LifecycleHandle`.
+/// Fails with `vein.core.Error` (`.InvalidInput` -> exit `2`, `.Internal` -> exit `1` via `exit_on_startup`)
+/// without printing directly to `stderr`.
 pub fn ServiceRuntime.init(
     options: ServiceOptions = ServiceOptions {},
-) -> ServiceInit needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+) -> ServiceInit needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { vein.core.Error } {
     let args = match options.args {
         .Some(a) => a.clone(),
         .None => std.os.args(),
@@ -454,10 +489,12 @@ pub fn ServiceRuntime.init(
     match options.registry {
         .Some(reg) => {
             if has_cli_flag(args.view_of(), "--export-registry") {
-                return .Exit(write_stdout_and_exit(vein.core.describe_json(reg), options.name))
+                write_stdout_or_fail(vein.core.describe_json(reg))?
+                return .Exported
             }
             if has_cli_flag(args.view_of(), "--export-openapi") {
-                return .Exit(write_stdout_and_exit(vein.core.openapi_json(reg), options.name))
+                write_stdout_or_fail(vein.core.openapi_json(reg))?
+                return .Exported
             }
         },
         .None => (),
@@ -470,28 +507,17 @@ pub fn ServiceRuntime.init(
     }
     let runtime_cfg = match try vein.config.load_runtime_config(cfg_opts) {
         .Ok(c) => c,
-        .Err(e) => {
-            std.sys.Stdio.eprintln("${options.name}: invalid config: ${std.text.show(e)}")
-            return .Exit(1u8)
-        },
+        .Err(e) => fail vein.core.invalid_input("invalid_config", "invalid config: ${std.text.show(e)}"),
     }
-    let serve_cfg = match try ServeConfig.from_runtime(runtime_cfg) {
-        .Ok(c) => c,
-        .Err(e) => {
-            std.sys.Stdio.eprintln("${options.name}: invalid server config: ${e.message()}")
-            return .Exit(1u8)
-        },
-    }
+    let serve_cfg = ServeConfig.from_runtime(runtime_cfg)?
     serve_cfg.max_ws_connections = options.max_ws_connections
     serve_cfg.ws_handover_queue = options.ws_handover_queue
     serve_cfg.unlink_stale_socket = options.unlink_stale_socket
-    match try std.crypto.SipKey.random() {
-        .Ok(k) => serve_cfg.sip_key = .Some(k),
-        .Err(_) => {
-            std.sys.Stdio.eprintln("${options.name}: failed to seed CSPRNG SipKey")
-            return .Exit(1u8)
-        },
+    let sip_key = match try std.crypto.SipKey.random() {
+        .Ok(k) => k,
+        .Err(_) => fail vein.core.internal("failed to seed CSPRNG SipKey"),
     }
+    serve_cfg.sip_key = .Some(sip_key)
     serve_cfg.options.problem_policy = options.problem_policy
     serve_cfg.options.problem_type_base_uri = options.problem_type_base_uri.clone()
     serve_cfg.options.www_authenticate = options.www_authenticate.clone()
@@ -499,8 +525,7 @@ pub fn ServiceRuntime.init(
     match options.readiness {
         .Some(ropts) => {
             if ropts.interval_ms == 0u64 || ropts.max_stale_ms <= ropts.interval_ms {
-                std.sys.Stdio.eprintln("${options.name}: invalid readiness options: interval_ms must be > 0 and max_stale_ms must be > interval_ms")
-                return .Exit(1u8)
+                fail vein.core.invalid_input("invalid_readiness_options", "invalid readiness options: interval_ms must be > 0 and max_stale_ms must be > interval_ms")
             }
         },
         .None => (),
@@ -538,16 +563,12 @@ pub fn ServiceRuntime.init(
                 if ep.is_empty() {
                     .None
                 } else if has_ascii_prefix_ci(ep, "https://") {
-                    std.sys.Stdio.eprintln("${options.name}: invalid OTLP configuration: https:// OTLP endpoints are unsupported under tls.Disabled (ADR-009/ADR-026); use a local http:// collector or Layer 0 proxy")
-                    return .Exit(1u8)
+                    fail vein.core.invalid_input("invalid_otlp_config", "https:// OTLP endpoints are unsupported under tls.Disabled (ADR-009/ADR-026); use a local http:// collector or Layer 0 proxy")
                 } else {
                     .Some(clamp_otlp_exporter_config(cfg, runtime_cfg.trace.otlp_shutdown_timeout_ms))
                 }
             },
-            .Err(err_msg) => {
-                std.sys.Stdio.eprintln("${options.name}: invalid OTLP configuration: $err_msg")
-                return .Exit(1u8)
-            },
+            .Err(err_msg) => fail vein.core.invalid_input("invalid_otlp_config", "invalid OTLP configuration: $err_msg"),
         }
     } else {
         .None
@@ -571,8 +592,7 @@ pub fn ServiceRuntime.init(
         .Err(_) => {
             log_writer.release()
             log_drain.close()
-            std.sys.Stdio.eprintln("${options.name}: failed to initialize CSPRNG tracer")
-            return .Exit(1u8)
+            fail vein.core.internal("failed to initialize CSPRNG tracer")
         },
     }
     let processor: Option<otel.SharedBatchProcessor> = if options.enable_otlp {
@@ -594,8 +614,7 @@ pub fn ServiceRuntime.init(
                         .None => (),
                     }
                     std.sync.Shared.release_mutex(move tracer_state)
-                    std.sys.Stdio.eprintln("${options.name}: invalid readiness options: ${e.message()}")
-                    return .Exit(1u8)
+                    fail e
                 },
             }
         },
@@ -608,6 +627,7 @@ pub fn ServiceRuntime.init(
         config: serve_cfg,
         unix_socket: unix_opt,
         lifecycle: lc,
+        sip_key,
         raw_host: runtime_cfg.server.host.clone(),
         query_cache_cfg: runtime_cfg.query_cache,
         readiness: options.readiness,

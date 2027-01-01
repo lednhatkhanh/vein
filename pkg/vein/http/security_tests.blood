@@ -441,11 +441,17 @@ test "security: QUERY parser differentials, duplicate/unicode keys, nesting, tra
         // Direct QueryCache.new rejects max_bytes == 0 and u64::MAX (fail-closed bounds).
         match try QueryCache.new(k1, vein.config.QueryCacheConfig { max_entries: 4u64, max_bytes: vein.config.ByteSize { bytes: 0u64 }, ttl: vein.config.DurationMs { ms: 1_000u64 } }) {
             .Ok(bad) => { bad.close(); bad.release(); assert false },
-            .Err(_) => (),
+            .Err(e) => {
+                assert e is .InvalidInput { .. }
+                assert e.code() == "invalid_query_cache"
+            },
         }
         match try QueryCache.new(k1, vein.config.QueryCacheConfig { max_entries: 4u64, max_bytes: vein.config.ByteSize { bytes: 0xffff_ffff_ffff_ffffu64 }, ttl: vein.config.DurationMs { ms: 1_000u64 } }) {
             .Ok(bad) => { bad.close(); bad.release(); assert false },
-            .Err(_) => (),
+            .Err(e) => {
+                assert e is .InvalidInput { .. }
+                assert e.code() == "invalid_query_cache"
+            },
         }
 
         // trust_body_keyed_shared_cache is public only for scope_key == "public"; private otherwise.
@@ -744,28 +750,31 @@ test "security: redirect rejects non-ASCII and C1 controls, and ServiceRuntime.i
     assert ok_res.status == 303u16
     assert ok_res.header("location") == .Some("/next?tab=1&x=a%20b")
 
-    // ServiceRuntime.init rejects >103-byte CLI --unix and trims valid CLI --unix.
+    // ServiceRuntime.init rejects >103-byte CLI --unix (InvalidInput -> exit 2 via exit_on_startup) and trims valid CLI --unix.
     let over_104 = std.text.repeat("s", 104u64)
     provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Random.Live } {
-        match ServiceRuntime.init(ServiceOptions {
-            name: "unix-cli-bad",
-            args: .Some(["--unix", over_104]),
-            config_options: vein.config.LoadOptions { base_dir: "/missing", load_toml: false, load_dotenv: false },
-        }) {
-            .Exit(rc) => assert rc == 1u8,
-            .Run(r) => { r.release(); assert false },
-        }
+        let bad_unix_rc = exit_on_startup("unix-cli-bad", try {
+            match ServiceRuntime.init(ServiceOptions {
+                name: "unix-cli-bad",
+                args: .Some(["--unix", over_104]),
+                config_options: vein.config.LoadOptions { base_dir: "/missing", load_toml: false, load_dotenv: false },
+            })? {
+                .Run(r) => { r.release(); 0u8 },
+                .Exported => 0u8,
+            }
+        })
+        assert bad_unix_rc == 2u8
 
         match ServiceRuntime.init(ServiceOptions {
             name: "unix-cli-trim",
             args: .Some(["--unix", "  /tmp/vein-ok.sock  "]),
             config_options: vein.config.LoadOptions { base_dir: "/missing", load_toml: false, load_dotenv: false },
-        }) {
+        })? {
             .Run(r) => {
                 assert r.unix_socket == .Some("/tmp/vein-ok.sock")
                 r.release()
             },
-            .Exit(_) => assert false,
+            .Exported => assert false,
         }
     }
 }

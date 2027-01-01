@@ -44,25 +44,48 @@ pub fn principal_log_fields(ctx: vein.core.Context) -> (str, str, str, str) {
     }
 }
 
-/// Merges `token` into an existing `Vary` header (case-insensitive dedup) instead of replacing it.
+/// Merges `token` across all existing `Vary` header lines (case-insensitive dedup) instead of replacing or losing secondary lines.
 pub fn merge_vary_header(move res: http.Response, token: str) -> http.Response {
-    match res.header("vary") {
-        .None => res.with_header("Vary", token),
-        .Some(existing) => {
-            let parts = existing.split(",")
-            for i in 0..parts.len() {
-                if std.text.eq_ignore_ascii_case(parts[i].trim(), token) {
-                    return res
-                }
-            }
-            let merged = if existing.trim().is_empty() {
-                token.clone()
-            } else {
-                "${existing.trim()}, $token"
-            }
-            res.with_header("Vary", merged)
-        },
+    let lines = response_header_values(res.headers, "vary")
+    if lines.len() == 0u64 {
+        return res.with_header("Vary", token)
     }
+    let merged: Vec<str> = []
+    let saw_token = false
+    for li in 0..lines.len() {
+        let parts = lines[li].split(",")
+        for pi in 0..parts.len() {
+            let item = parts[pi].trim()
+            if item.is_empty() { continue }
+            let dup = for mi in 0..merged.len() {
+                if std.text.eq_ignore_ascii_case(merged[mi], item) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !dup {
+                merged.push(item.clone())
+            }
+            if std.text.eq_ignore_ascii_case(item, token) {
+                saw_token = true
+            }
+        }
+    }
+    if lines.len() == 1u64 && saw_token {
+        return res
+    }
+    if !saw_token {
+        merged.push(token.clone())
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..merged.len() {
+        if i > 0u64 {
+            out.push_str(", ")
+        }
+        out.push_str(merged[i])
+    }
+    res.with_header("Vary", out.to_str() ?? token)
 }
 
 priv fn apply_req_trace_headers(mut ctx: vein.core.Context, req: http.Request, config: vein.trace.PropagationConfig) -> Option<otel.TraceContext> {
@@ -145,19 +168,16 @@ priv fn finalize_response(
     }
     let res4 = res3.with_header("X-Content-Type-Options", "nosniff")
     if config.cors_origins.len() > 0u64 && req.method() != .Options {
-        let prev_vary = res4.header("vary")
+        let prev_vary_lines = response_header_values(res4.headers, "vary")
         req.apply_cors(mut res4, cors_cfg)
-        match prev_vary {
-            .Some(pv) => {
-                let parts = pv.split(",")
-                for pi in 0..parts.len() {
-                    let tok = parts[pi].trim()
-                    if !tok.is_empty() {
-                        res4 = merge_vary_header(move res4, tok)
-                    }
+        for vi in 0..prev_vary_lines.len() {
+            let parts = prev_vary_lines[vi].split(",")
+            for pi in 0..parts.len() {
+                let tok = parts[pi].trim()
+                if !tok.is_empty() {
+                    res4 = merge_vary_header(move res4, tok)
                 }
-            },
-            .None => (),
+            }
         }
     }
     res4
@@ -398,7 +418,7 @@ priv fn finish_early_response(
 ) -> http.Response needs { vein.trace.Tracer, std.Log, std.sys.Clock } {
     let res = finalize_response(move raw_res, ctx, req, config, compiled.cors_config)
     let status = res.status
-    let bytes_out = res.body.len()
+    let bytes_out = if req.method() == .Head { 0u64 } else { res.body.len() }
     let end_ns = std.sys.Clock.now()
     let duration_ms = if end_ns >= info.start_ns { (end_ns - info.start_ns) / 1_000_000u64 } else { 0u64 }
     record_root_span_outcome(mut root_span, status, info.error_code)
@@ -843,7 +863,7 @@ pub fn execute_request_compiled(
 
     let res3 = finalize_response(move res, ctx, req, config, compiled.cors_config)
     let status = res3.status
-    let bytes_out = res3.body.len()
+    let bytes_out = if req.method() == .Head { 0u64 } else { res3.body.len() }
     let end_ns = std.sys.Clock.now()
     let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
 

@@ -144,9 +144,9 @@ priv fn make_pool(config: ServeConfig) -> http.WorkerPool needs { std.tasks.Task
     })?
 }
 
-priv fn report_startup_error(msg: str) needs { std.Log, std.sys.Stdio } {
+priv fn log_and_report_bind_error(msg: str) needs { std.Log, std.sys.Stdio } {
     std.Log.error(msg, [])
-    std.sys.Stdio.eprintln("vein.http: $msg")
+    report_startup_error("vein.http", "bind_error", msg)
 }
 
 /// Safely removes a stale Unix domain socket file (`stat.kind == .Other` only — never touches
@@ -256,15 +256,15 @@ priv fn run_pre_stop_watcher(
 priv fn report_route_conflict(err: http.RouteConflict) needs { std.Log, std.sys.Stdio } {
     match err {
         .Duplicate { method, path, .. } => {
-            report_startup_error("duplicate route conflict: ${http.method_name(method)} $path")
+            log_and_report_bind_error("duplicate route conflict: ${http.method_name(method)} $path")
         },
         .DuplicateRouteId { id } => {
-            report_startup_error("duplicate route id: $id")
+            log_and_report_bind_error("duplicate route id: $id")
         },
         .InvalidPattern { path, reason, .. } => {
-            report_startup_error("invalid route pattern '$path': $reason")
+            log_and_report_bind_error("invalid route pattern '$path': $reason")
         },
-        _ => report_startup_error("route conflict during startup"),
+        _ => log_and_report_bind_error("route conflict during startup"),
     }
 }
 
@@ -406,7 +406,7 @@ priv fn run_bound_tcp(
 
             let ran_ok: bool = if config.pre_stop_ms == 0u64 {
                 let r_ok = try { server.run_on_signals(sig)?; true } catch {
-                    std.sys.IoError { kind, path, .. } => { report_startup_error("tcp server io error ($kind, path='$path')"); false },
+                    std.sys.IoError { kind, path, .. } => { log_and_report_bind_error("tcp server io error ($kind, path='$path')"); false },
                     rc_err => { report_route_conflict(rc_err); false },
                 }
                 close_signal_watcher(move sig)
@@ -421,7 +421,7 @@ priv fn run_bound_tcp(
                     }
                 }
                 let srv_ok = try { server.run()?; true } catch {
-                    std.sys.IoError { kind, path, .. } => { report_startup_error("tcp server io error ($kind, path='$path')"); false },
+                    std.sys.IoError { kind, path, .. } => { log_and_report_bind_error("tcp server io error ($kind, path='$path')"); false },
                     rc_err => { report_route_conflict(rc_err); false },
                 }
                 std.sync.Shared.with(rt.stop_watch) { f => f.store(true, .Release) }
@@ -482,7 +482,7 @@ priv fn run_bound_unix(
 
             let ran_ok: bool = if config.pre_stop_ms == 0u64 {
                 let r_ok = try { server.run_unix_on_signals(sig)?; true } catch {
-                    std.sys.IoError { kind, path, .. } => { report_startup_error("unix server io error ($kind, path='$path')"); false },
+                    std.sys.IoError { kind, path, .. } => { log_and_report_bind_error("unix server io error ($kind, path='$path')"); false },
                     rc_err => { report_route_conflict(rc_err); false },
                 }
                 close_signal_watcher(move sig)
@@ -497,7 +497,7 @@ priv fn run_bound_unix(
                     }
                 }
                 let srv_ok = try { server.run_unix()?; true } catch {
-                    std.sys.IoError { kind, path, .. } => { report_startup_error("unix server io error ($kind, path='$path')"); false },
+                    std.sys.IoError { kind, path, .. } => { log_and_report_bind_error("unix server io error ($kind, path='$path')"); false },
                     rc_err => { report_route_conflict(rc_err); false },
                 }
                 std.sync.Shared.with(rt.stop_watch) { f => f.store(true, .Release) }
@@ -559,7 +559,7 @@ priv fn serve_tcp_core(
     let sig = match try std.sys.Signals.open([.Int, .Term]) {
         .Ok(s) => s,
         .Err(e) => {
-            report_startup_error("failed to open signal watcher: $e")
+            log_and_report_bind_error("failed to open signal watcher: $e")
             return 1u8
         },
     }
@@ -567,7 +567,7 @@ priv fn serve_tcp_core(
         .Ok(c) => c,
         .Err(e) => {
             close_signal_watcher(move sig)
-            report_startup_error("route compilation failed: $e")
+            log_and_report_bind_error("route compilation failed: $e")
             return 1u8
         },
     }
@@ -575,7 +575,7 @@ priv fn serve_tcp_core(
         .Ok(p) => p,
         .Err(_) => {
             close_signal_watcher(move sig)
-            report_startup_error("failed to create WorkerPool (worker limit exceeded)")
+            log_and_report_bind_error("failed to create WorkerPool (worker limit exceeded)")
             return 1u8
         },
     }
@@ -589,7 +589,7 @@ priv fn serve_tcp_core(
         .Err(e) => {
             pool.release()
             close_signal_watcher(move sig)
-            report_startup_error("bind tcp failed: $e")
+            log_and_report_bind_error("bind tcp failed: $e")
             1u8
         },
         .Ok((server, handle)) => {
@@ -614,7 +614,7 @@ priv fn serve_unix_core(
     let sig = match try std.sys.Signals.open([.Int, .Term]) {
         .Ok(s) => s,
         .Err(e) => {
-            report_startup_error("failed to open signal watcher: $e")
+            log_and_report_bind_error("failed to open signal watcher: $e")
             return 1u8
         },
     }
@@ -622,7 +622,7 @@ priv fn serve_unix_core(
         .Ok(c) => c,
         .Err(e) => {
             close_signal_watcher(move sig)
-            report_startup_error("route compilation failed: $e")
+            log_and_report_bind_error("route compilation failed: $e")
             return 1u8
         },
     }
@@ -631,7 +631,7 @@ priv fn serve_unix_core(
             .Ok(()) => (),
             .Err(msg) => {
                 close_signal_watcher(move sig)
-                report_startup_error(msg)
+                log_and_report_bind_error(msg)
                 return 1u8
             },
         }
@@ -640,7 +640,7 @@ priv fn serve_unix_core(
         .Ok(p) => p,
         .Err(_) => {
             close_signal_watcher(move sig)
-            report_startup_error("failed to create WorkerPool (worker limit exceeded)")
+            log_and_report_bind_error("failed to create WorkerPool (worker limit exceeded)")
             return 1u8
         },
     }
@@ -657,7 +657,7 @@ priv fn serve_unix_core(
             } else {
                 ""
             }
-            report_startup_error("bind_unix '$sock_path' failed: $e$hint")
+            log_and_report_bind_error("bind_unix '$sock_path' failed: $e$hint")
             1u8
         },
         .Ok((server, handle)) => {

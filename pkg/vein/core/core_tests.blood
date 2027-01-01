@@ -22,6 +22,10 @@ test "all 13 Error variants construct, code, and message" {
     assert errs[6].message() == "note 'n1' not found"
     assert errs[9].message() == "rate limited; retry after 5s"
     assert errs[12].message() == "internal error"
+    match internal() {
+        .Internal { detail } => assert detail == "",
+        _ => assert false,
+    }
 }
 
 test "Error JSON round-trip property" {
@@ -59,6 +63,7 @@ test "Context correlation envelope and defaults" {
     assert !ctx.cancelled
     assert ctx.trace.is_none()
     assert ctx.trace_id_hex().is_none()
+    assert ctx.correlation_id() == "req_123"
     assert ctx.baggage_get("tenant").is_none()
 
     let tid = std.log.TraceId.from_u64s(0x4bf92f3577b34da6u64, 0xa3ce929d0e0e4736u64)
@@ -69,6 +74,7 @@ test "Context correlation envelope and defaults" {
             ctx.parent_span_id = .Some(sv)
             ctx.baggage.push(("tenant", "acme"))
             assert ctx.trace_id_hex() == .Some("4bf92f3577b34da6a3ce929d0e0e4736")
+            assert ctx.correlation_id() == "4bf92f3577b34da6a3ce929d0e0e4736"
             assert ctx.span_id_hex() == .Some("00f067aa0ba902b7")
             assert ctx.parent_span_id_hex() == .Some("00f067aa0ba902b7")
             assert ctx.is_sampled()

@@ -45,13 +45,10 @@ pub fn error_to_response(
     let expose = policy.exposes_details()
     let detail: str = match err {
         .Internal if !expose => "an unexpected error occurred",
-        .Internal { trace_id, .. } => "internal error (trace_id=$trace_id)",
+        .Internal { detail, .. } => if !detail.is_empty() { detail.clone() } else { "internal error" },
         _ => err.message(),
     }
-    let trace_id = match err {
-        .Internal { trace_id, .. } if !trace_id.is_empty() => trace_id.clone(),
-        _ => ctx.trace_id_hex() ?? "",
-    }
+    let trace_id = ctx.trace_id_hex() ?? ""
     let violations: Vec<vein.core.FieldViolation> = match err {
         .InvalidInput { fields, .. } => fields.clone(),
         .Unprocessable { fields, .. } => fields.clone(),

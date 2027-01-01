@@ -274,57 +274,246 @@ pub fn has_cache_directive(header: Option<str>, directive: str) -> bool {
     false
 }
 
-priv fn strip_weak_etag_bounds(s: str, lo: u64, hi: u64) -> (u64, u64) {
-    let (a, b) = trim_ascii_ws_bounds(s, lo, hi)
-    if b - a >= 2u64 && (s.byte(a) == 'W' || s.byte(a) == 'w') && s.byte(a + 1u64) == '/' {
-        trim_ascii_ws_bounds(s, a + 2u64, b)
-    } else {
-        (a, b)
+priv fn trim_ows_bounds(s: str, lo_in: u64, hi_in: u64) -> (u64, u64) {
+    let lo = lo_in
+    let hi = hi_in
+    while lo < hi && (s.byte(lo) == ' ' || s.byte(lo) == '\t') {
+        lo += 1u64
     }
+    while hi > lo && (s.byte(hi - 1u64) == ' ' || s.byte(hi - 1u64) == '\t') {
+        hi -= 1u64
+    }
+    (lo, hi)
 }
 
-/// Zero-allocation non-consuming RFC 9110 §8.8.3 weak `If-None-Match` comparison supporting
-/// `*`, `W/`/`w/`, and comma-separated ETag lists.
+priv fn trim_ows_bytes_bounds(bs: [u8], lo_in: u64, hi_in: u64) -> (u64, u64) {
+    let lo = lo_in
+    let hi = hi_in
+    while lo < hi && (bs[lo] == ' ' || bs[lo] == '\t') {
+        lo += 1u64
+    }
+    while hi > lo && (bs[hi - 1u64] == ' ' || bs[hi - 1u64] == '\t') {
+        hi -= 1u64
+    }
+    (lo, hi)
+}
+
+priv fn is_valid_utf8_bytes(bs: [u8]) -> bool {
+    let n = bs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b0 = bs[i]
+        if b0 < 0x80u8 {
+            i += 1u64
+        } else if b0 >= 0xc2u8 && b0 <= 0xdfu8 {
+            if i + 1u64 >= n { return false }
+            let b1 = bs[i + 1u64]
+            if b1 < 0x80u8 || b1 > 0xbfu8 { return false }
+            i += 2u64
+        } else if b0 == 0xe0u8 {
+            if i + 2u64 >= n { return false }
+            let b1 = bs[i + 1u64]
+            let b2 = bs[i + 2u64]
+            if b1 < 0xa0u8 || b1 > 0xbfu8 || b2 < 0x80u8 || b2 > 0xbfu8 { return false }
+            i += 3u64
+        } else if (b0 >= 0xe1u8 && b0 <= 0xecu8) || (b0 >= 0xeeu8 && b0 <= 0xefu8) {
+            if i + 2u64 >= n { return false }
+            let b1 = bs[i + 1u64]
+            let b2 = bs[i + 2u64]
+            if b1 < 0x80u8 || b1 > 0xbfu8 || b2 < 0x80u8 || b2 > 0xbfu8 { return false }
+            i += 3u64
+        } else if b0 == 0xedu8 {
+            if i + 2u64 >= n { return false }
+            let b1 = bs[i + 1u64]
+            let b2 = bs[i + 2u64]
+            if b1 < 0x80u8 || b1 > 0x9fu8 || b2 < 0x80u8 || b2 > 0xbfu8 { return false }
+            i += 3u64
+        } else if b0 == 0xf0u8 {
+            if i + 3u64 >= n { return false }
+            let b1 = bs[i + 1u64]
+            let b2 = bs[i + 2u64]
+            let b3 = bs[i + 3u64]
+            if b1 < 0x90u8 || b1 > 0xbfu8 || b2 < 0x80u8 || b2 > 0xbfu8 || b3 < 0x80u8 || b3 > 0xbfu8 { return false }
+            i += 4u64
+        } else if b0 >= 0xf1u8 && b0 <= 0xf3u8 {
+            if i + 3u64 >= n { return false }
+            let b1 = bs[i + 1u64]
+            let b2 = bs[i + 2u64]
+            let b3 = bs[i + 3u64]
+            if b1 < 0x80u8 || b1 > 0xbfu8 || b2 < 0x80u8 || b2 > 0xbfu8 || b3 < 0x80u8 || b3 > 0xbfu8 { return false }
+            i += 4u64
+        } else if b0 == 0xf4u8 {
+            if i + 3u64 >= n { return false }
+            let b1 = bs[i + 1u64]
+            let b2 = bs[i + 2u64]
+            let b3 = bs[i + 3u64]
+            if b1 < 0x80u8 || b1 > 0x8fu8 || b2 < 0x80u8 || b2 > 0xbfu8 || b3 < 0x80u8 || b3 > 0xbfu8 { return false }
+            i += 4u64
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates an RFC 9110 §8.8.3 entity-tag (`"opaque"` or `W/"opaque"`, strict uppercase `W/`
+/// with zero intervening whitespace before `"`, no embedded `"`, `< 0x20` CTLs, or `0x7F` DEL)
+/// and returns its quoted opaque-tag `(start, end)` bounds (zero heap allocations).
+priv fn parse_entity_tag_bounds_str(s: str, lo_in: u64, hi_in: u64) -> Option<(u64, u64)> {
+    let (a, b) = trim_ows_bounds(s, lo_in, hi_in)
+    if b <= a {
+        return .None
+    }
+    let qstart = if b - a >= 2u64 && s.byte(a) == 'W' && s.byte(a + 1u64) == '/' {
+        a + 2u64
+    } else {
+        a
+    }
+    if b - qstart < 2u64 || s.byte(qstart) != '"' || s.byte(b - 1u64) != '"' {
+        return .None
+    }
+    for i in (qstart + 1u64)..(b - 1u64) {
+        let ch = s.byte(i)
+        if ch == '"' || ch < 0x20u8 || ch == 0x7fu8 {
+            return .None
+        }
+    }
+    .Some((qstart, b))
+}
+
+priv fn parse_entity_tag_bounds_bytes(bs: [u8], lo_in: u64, hi_in: u64) -> Option<(u64, u64)> {
+    let (a, b) = trim_ows_bytes_bounds(bs, lo_in, hi_in)
+    if b <= a {
+        return .None
+    }
+    let qstart = if b - a >= 2u64 && bs[a] == 'W' && bs[a + 1u64] == '/' {
+        a + 2u64
+    } else {
+        a
+    }
+    if b - qstart < 2u64 || bs[qstart] != '"' || bs[b - 1u64] != '"' {
+        return .None
+    }
+    for i in (qstart + 1u64)..(b - 1u64) {
+        let ch = bs[i]
+        if ch == '"' || ch < 0x20u8 || ch == 0x7fu8 {
+            return .None
+        }
+    }
+    .Some((qstart, b))
+}
+
+priv fn bytes_eq_str_range(bs: [u8], blo: u64, bhi: u64, s: str, slo: u64, shi: u64) -> bool {
+    let blen = bhi - blo
+    if blen != (shi - slo) {
+        return false
+    }
+    for i in 0..blen {
+        if bs[blo + i] != s.byte(slo + i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_entity_tag(s: str) -> bool {
+    parse_entity_tag_bounds_str(s, 0u64, s.len()).is_some()
+}
+
+priv fn match_if_none_match_line_bytes(inm: [u8], target: str, tlo: u64, thi: u64) -> bool {
+    let n = inm.len()
+    let start: u64 = 0u64
+    let in_quotes: bool = false
+    for i in 0..n {
+        let b = inm[i]
+        if b == '"' {
+            in_quotes = !in_quotes
+        } else if b == ',' && !in_quotes {
+            let (clo, chi) = trim_ows_bytes_bounds(inm, start, i)
+            if clo < chi {
+                if chi - clo == 1u64 && inm[clo] == '*' {
+                    return true
+                }
+                match parse_entity_tag_bounds_bytes(inm, clo, chi) {
+                    .Some((wlo, whi)) if bytes_eq_str_range(inm, wlo, whi, target, tlo, thi) => return true,
+                    _ => (),
+                }
+            }
+            start = i + 1u64
+        }
+    }
+    if start < n {
+        let (clo, chi) = trim_ows_bytes_bounds(inm, start, n)
+        if clo < chi {
+            if chi - clo == 1u64 && inm[clo] == '*' {
+                return true
+            }
+            match parse_entity_tag_bounds_bytes(inm, clo, chi) {
+                .Some((wlo, whi)) if bytes_eq_str_range(inm, wlo, whi, target, tlo, thi) => return true,
+                _ => (),
+            }
+        }
+    }
+    false
+}
+
+// STOP-GAP(blood): delete when http.Request exposes zero-alloc multi-value header iteration.
+priv fn match_if_none_match_headers(req: http.Request, target_str: str, tlo: u64, thi: u64) -> bool {
+    let raw_buf = req.rx.view_of()
+    let sp = req.head.headers
+    let start = sp.off.to_u64()
+    let end = start + sp.len.to_u64()
+    if end > raw_buf.len() || start >= end {
+        return false
+    }
+    let matched = false
+    let pos: u64 = start
+    while pos < end {
+        let line_end: u64 = pos
+        while line_end < end && raw_buf[line_end] != '\n' {
+            line_end += 1u64
+        }
+        let line = trim_ascii_ws(raw_buf[pos..line_end])
+        pos = if line_end < end { line_end + 1u64 } else { end }
+        if line.len() == 0u64 {
+            continue
+        }
+        let colon: Option<u64> = for k in 0..line.len() {
+            if line[k] == ':' {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        match colon {
+            .Some(c) => {
+                let name = trim_ascii_ws(line[0u64..c])
+                if slice_eq_ascii_ci(name, "if-none-match") {
+                    let val_bytes = trim_ascii_ws(line[(c + 1u64)..line.len()])
+                    if !is_valid_utf8_bytes(val_bytes) {
+                        return false
+                    }
+                    if !matched && match_if_none_match_line_bytes(val_bytes, target_str, tlo, thi) {
+                        matched = true
+                    }
+                }
+            },
+            .None => (),
+        }
+    }
+    matched
+}
+
+/// Zero-allocation non-consuming RFC 9110 §8.8.3 / §13.1.2 weak `If-None-Match` comparison across
+/// all `If-None-Match` request header lines. Validates the target `etag` (failing closed on malformed
+/// tags even against `*`), enforces strict uppercase `W/` with no post-`W/` whitespace, and fails
+/// closed on invalid UTF-8 (`obs-text`) header lines.
 pub fn matches_if_none_match(req: http.Request, etag: Option<str>) -> bool {
-    match (req.header("if-none-match"), etag) {
-        (.Some(inm), .Some(tag)) => {
-            let (tlo, thi) = strip_weak_etag_bounds(tag, 0u64, tag.len())
-            let target = tag[tlo..thi]
-            let n = inm.len()
-            let start: u64 = 0u64
-            let in_quotes: bool = false
-            for i in 0..n {
-                let b = inm.byte(i)
-                if b == '"' {
-                    in_quotes = !in_quotes
-                } else if b == ',' && !in_quotes {
-                    let (clo, chi) = trim_ascii_ws_bounds(inm, start, i)
-                    if clo < chi {
-                        if inm[clo..chi] == "*" {
-                            return true
-                        }
-                        let (wlo, whi) = strip_weak_etag_bounds(inm, clo, chi)
-                        if inm[wlo..whi] == target {
-                            return true
-                        }
-                    }
-                    start = i + 1u64
-                }
-            }
-            if start < n {
-                let (clo, chi) = trim_ascii_ws_bounds(inm, start, n)
-                if clo < chi {
-                    if inm[clo..chi] == "*" {
-                        return true
-                    }
-                    let (wlo, whi) = strip_weak_etag_bounds(inm, clo, chi)
-                    if inm[wlo..whi] == target {
-                        return true
-                    }
-                }
-            }
-            false
+    match etag {
+        .None => false,
+        .Some(tag) => match parse_entity_tag_bounds_str(tag, 0u64, tag.len()) {
+            .None => false,
+            .Some((tlo, thi)) => match_if_none_match_headers(req, tag, tlo, thi),
         },
-        _ => false,
     }
 }

@@ -353,7 +353,7 @@ test "tasks-api store separates sql.sqlite.Open 503 from inner sql.Error mapping
         _ => assert false,
     }
     match map_sql_result<i64>(.Err(.Usage), "task", "1", "trace-1") {
-        .Err(.Internal { trace_id }) => assert trace_id == "trace-1",
+        .Err(.Internal { detail }) => assert detail == "trace-1",
         _ => assert false,
     }
 
@@ -378,8 +378,8 @@ test "tasks-api store separates sql.sqlite.Open 503 from inner sql.Error mapping
         // routes through map_sql_result -> map_sql_error (Internal), not Open unavailable (503).
         provide { TaskStore.Sqlite(uninit_db, db_lock) } {
             match try TaskStore.get("alice", 1i64, "trace-inner") {
-                .Err(.Internal { trace_id }) => {
-                    assert trace_id == "trace-inner"
+                .Err(.Internal { detail }) => {
+                    assert detail == "trace-inner"
                 },
                 _ => assert false,
             }

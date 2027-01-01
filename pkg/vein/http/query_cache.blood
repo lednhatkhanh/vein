@@ -181,17 +181,21 @@ pub struct QueryCache {
 pub fn QueryCache.new(
     sip_key: std.crypto.SipKey,
     config: vein.config.QueryCacheConfig,
-) -> QueryCache fails { cache.Error } {
+) -> QueryCache fails { vein.core.Error } {
     if config.max_bytes.bytes == 0u64 || config.max_bytes.bytes == 0xffff_ffff_ffff_ffffu64 {
-        fail .InvalidConfig
+        fail vein.core.invalid_input("invalid_query_cache", "QueryCache max_bytes must be > 0 and < u64::MAX")
     }
     let ttl_ns = config.ttl.ms.saturating_mul(1_000_000u64)
-    let inner = cache.Loading.new<QueryCacheKey, CachedQueryResponse, vein.core.Error>(cache.Loading.Config {
-        max_entries: config.max_entries,
-        max_weight: config.max_bytes.bytes,
-        ttl_ns,
-        stale_ns: 0u64,
-    })?
+    let inner = try {
+        cache.Loading.new<QueryCacheKey, CachedQueryResponse, vein.core.Error>(cache.Loading.Config {
+            max_entries: config.max_entries,
+            max_weight: config.max_bytes.bytes,
+            ttl_ns,
+            stale_ns: 0u64,
+        })?
+    } catch {
+        _ => fail vein.core.invalid_input("invalid_query_cache", "invalid QueryCache configuration"),
+    }
     let ttl_secs = if config.ttl.ms == 0u64 { 0u64 } else { config.ttl.ms / 1_000u64 }
     QueryCache {
         inner,
