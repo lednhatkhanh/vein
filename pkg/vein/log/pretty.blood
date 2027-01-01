@@ -2,7 +2,7 @@ namespace vein.log
 
 /// Formats a human-readable development log line with optional short trace/span correlation,
 /// span duration/status, and `key=value` structured fields.
-pub fn format_pretty_record(rec: log.OwnedRecord, include_trace: bool = true) -> str {
+pub fn format_pretty_record(rec: std.log.Record, include_trace: bool = true) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_byte('[')
     out.push_str(rec.level.as_str())

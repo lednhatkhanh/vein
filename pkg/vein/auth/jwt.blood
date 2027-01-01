@@ -491,9 +491,8 @@ priv fn verify_jwt_inner(config: JwtConfig, token: str) -> Result<JwtClaims, Ver
     val.require_exp = true
     val.require_sub = true
     val.require_iss = true
-    val.require_aud = true
     val.issuer = .Some(config.issuer.clone())
-    val.audience = .None
+    val.audience = .RequireNonEmpty
     val.required_typ = config.expected_typ.clone()
     val.limits = limits
 

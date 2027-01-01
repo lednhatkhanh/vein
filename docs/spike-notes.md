@@ -383,3 +383,45 @@
   - `blood-0.0.28-linux-x86_64.tar.gz`: `6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b`
   - `blood-0.0.28-linux-arm64.tar.gz`: `657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce`
   - `blood-0.0.28-macos-arm64.tar.gz`: `67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1`
+
+---
+
+## `v0.5.0` Blood `0.0.30` Empirical Spike (`Slice 0`)
+
+> **Design spec:** `docs/designs/vein-v050-roadmap.md` (`Slice 0`, Issue `#85` — Blood `0.0.30` baseline before `#79` and `#81`)
+> **Toolchain:** `blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)` on macOS arm64 (`Apple clang version 21.0.0`).
+> **Outcome:** All 6 probes verified directly against Blood `0.0.30` compiler/stdlib/packages and workspace `blood check`/`blood lint`. Every gate decision for Slices `1`–`4` is resolved.
+
+### Probe 1 — Blood `0.0.30` Toolchain, Lockfile, CI AArch64 Clang Floor & Workspace Sweep
+- **`blood pkg update`:** 25 package entries updated to Blood `0.0.30` commit `c28f09053cb2`; **zero `awslc` or `allow_ffi` entries** in `package.lock`.
+- **Workspace `blood check --all-errors` sweep:** Zero `view_escapes`, zero `sql.where_all`, and zero `pub impl`/`priv impl` regressions. All load/typecheck failures matched expected `0.0.29`/`0.0.30` deltas (`log.OwnedRecord` -> `std.log.Record`, `log.OwnedField` -> `std.log.OwnedField`, `log.Record.Kind` -> `std.log.Record.Kind`, `log.own_fields` -> `std.log.own_fields`, `http.Duplex.from_detached` `Result`, `jwt.Validation.AudiencePolicy`, and `FailingCrypto` missing 9 new `crypto.Crypto` ops).
+- **Verified official Blood `0.0.30` CI archive SHA-256 checksums** (`https://anoma.ly/release/blood/files/${SHA256}/${ARCHIVE}`, all 3 verified HTTP `200` and matching `anomalyco/blood` `v0.0.30/SHA256SUMS.txt`):
+  - `blood-0.0.30-linux-x86_64.tar.gz`: `634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab`
+  - `blood-0.0.30-linux-arm64.tar.gz`: `db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387`
+  - `blood-0.0.30-macos-arm64.tar.gz`: `302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed`
+- **AArch64 Clang floor:** `.github/actions/setup-blood/action.yml` verifies `clang >= 18` on `Linux-ARM64` (installing `clang-19`/`lld-19` or `clang-18`/`lld-18` and setting `BLOOD_CC` when default `clang < 18`) and verifies `Apple clang >= 17` on `macOS-ARM64`.
+- **Blood `0.0.30` lexicon lint note:** `blood lint` emits `advice lint[lex_banned_suffix]` on public functions ending in `_opt` (recommending `*_if_some` for setters/releasers skipping `.None`); Slice 2 uses `LifecycleHandle.release_if_some`.
+
+### Probe 2 — `crypto.Disabled`, `jwt.Validation.AudiencePolicy` & `http.Duplex.from_detached`
+- **`crypto.Disabled`:** Zero host caps, zero FFI, every fallible op fails `crypto.Error.Unsupported` and `ed25519_verify` returns `false`. Replaces `priv layer FailingCrypto: crypto.Crypto` in `pkg/vein/auth/auth_tests.blood` cleanly, allowing deletion of `allow_custom_crypto_layer` in `cmd/vein-cli/doctor.blood`.
+- **`jwt.Validation.AudiencePolicy`:** Default `.Absent` rejects any present `aud` claim per RFC 7519 §4.1.3; `.RequireNonEmpty` requires `aud` present and non-empty (`[]` rejected), pairing with Vein's `accepted_audiences` allowlist check.
+- **`http.Duplex.from_detached(move detached)`:** Returns `Result<http.Duplex, http.DetachedConn>`. On `.Err(rejected)`, `ws.blood` releases the WS permit, closes `rejected` via `rejected.close()`, logs `ws.detach_failed`, and returns without invoking `on_ws_close`. (`http.DetachedConn` has private fields with no public constructor, and `SocketTransport` always sets `owned: .Some(fd)`, so the `.Err` arm is unreachable under `SocketTransport` and verified statically by Blood's linear type checker.)
+
+### Probe 3 — `STOP-GAP(blood)` Retirement Check & `std.log.Value`
+- **`otel.http.Config.from_env(.Traces)` (`pkg/vein/http/otlp.blood`):** Verified in Blood `0.0.30` docs (`blood show --docs otel.http.Config.from_env`): `"Values are trimmed of ASCII space and tab (OWS) only; OWS-only values count as unset."` **Retain** `pkg/vein/http/otlp.blood`'s `build_otlp_config_from_env` `STOP-GAP(blood)` guard.
+- **`http.Request.header` (`pkg/vein/http/headers.blood`):** Remains single-value `Option<str>`; **retain** `headers.blood` `STOP-GAP(blood)` scanner.
+- **`blood fmt`:** Still unshipped (`unknown command 'fmt'\nformatting is not implemented yet`); **retain** `scripts/fmt-check.sh`.
+- **`std.log.Value` / `std.log.Field`:** Exact 5 variants (`Str`, `Int`, `Uint`, `Float`, `Bool`), all covered in `vein.log.Redactor` (`redact.blood`), `write_record_json` (`sink.blood`), and `format_pretty_record` (`pretty.blood`).
+
+### Probe 4 — `pkg/http` `HEAD`, `Body.SizedEmpty` & `http.Response.empty(304)`
+- **`http.Response.empty(304u16)`:** Confirmed `content_type: ""`, empty `headers`, and `Body.Empty`.
+- **`http.Body.SizedEmpty(n)`:** Confirmed bodyless variant carrying only a declared length for `HEAD` responses (`BodyMode.HeadOnly`); `with_conditional_etag` must return `res` untouched for `Body.SizedEmpty(_)` when no `ETag` is set.
+
+### Probe 5 — `sql.sqlite.Open`, `readers: 0u64`, `sql.Db` Non-Shareability & Linux `sigprocmask`
+- **`pub service sql.Db`:** Remains non-`shareable` (task-local) in Blood `0.0.30`, confirming the single long-lived DB actor in `examples/tasks-api` (Slice 3b).
+- **`sql.sqlite.Open` & `OpenOptions`:** Confirmed `sql.sqlite.Open` configures WAL, `synchronous = NORMAL`, and `foreign_keys = ON` automatically, and `readers: 0u64` uses the single writer connection cleanly without opening an idle second reader connection (`busy_ms: 1_500u64`, `stmt_cache: .Lru { cap: 64u64 }`). `sql.sqlite` exports no standalone `Conn` type for `pkg/pool`.
+- **Linux `sigprocmask` inheritance (`ADR-006`):** `ServiceRuntime.serve*` already forks `AsyncDrain`/OTLP inside `scope`; Slice 2 hoists/verifies signal handling and Slice 3b runs `--asan` + `--tsan` on the DB actor (with Wait-for-Upstream fallback noted in `docs/designs/vein-v050-roadmap.md` if Linux CI surfaces any pre-`Signals.open` `sigprocmask` regression).
+
+### Probe 6 — `std.sys.Clock.now()` Monotonicity & Readiness Loop
+- **`std.sys.Clock.now() -> u64`:** Documented as `"Nanoseconds from an arbitrary fixed point, for measuring elapsed time"` (monotonic), backed by the 1-line `now_ns < last_ok_ns` fail-closed rollback guard in `LifecycleHandle.readiness_status`.
+

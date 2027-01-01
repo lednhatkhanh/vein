@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Blood v0.0.28 does not ship `blood fmt` yet. This script enforces repo
+# Blood v0.0.30 does not ship `blood fmt` yet. This script enforces repo
 # formatting/hygiene rules on .blood/.sh files and strict duplicate-key-free
 # JSON parsing on .json files.
 

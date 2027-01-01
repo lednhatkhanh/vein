@@ -1,6 +1,6 @@
 namespace vein.log
 
-priv fn find_field_str(rec: log.OwnedRecord, key: str) -> Option<str> {
+priv fn find_field_str(rec: std.log.Record, key: str) -> Option<str> {
     for i in 0..rec.fields.len() {
         let f = rec.fields[i]
         if f.key == key {
@@ -14,7 +14,7 @@ priv fn find_field_str(rec: log.OwnedRecord, key: str) -> Option<str> {
 }
 
 test "format_jsonl_line escapes newlines and enforces 14 KiB CRI cap" {
-    let rec = log.OwnedRecord {
+    let rec = std.log.Record {
         kind: .Event,
         level: .Info,
         target: "vein.test",
@@ -22,7 +22,7 @@ test "format_jsonl_line escapes newlines and enforces 14 KiB CRI cap" {
         ctx: .None,
         parent_id: .None,
         msg: "line1\nline2\"quoted\"",
-        fields: [log.OwnedField.str("k", "a\nb")],
+        fields: [std.log.OwnedField.str("k", "a\nb")],
         duration_ns: 0u64,
         status: .Unset,
     }
@@ -37,7 +37,7 @@ test "format_jsonl_line escapes newlines and enforces 14 KiB CRI cap" {
     for _ in 0..2000 {
         big.push_str("abcdefgh")
     }
-    let big_rec = log.OwnedRecord {
+    let big_rec = std.log.Record {
         kind: .Event,
         level: .Warn,
         target: "vein.big",
@@ -60,7 +60,7 @@ test "format_jsonl_line escapes newlines and enforces 14 KiB CRI cap" {
     for _ in 0..80 {
         utf8_buf.push_str("é€")
     }
-    let utf8_rec = log.OwnedRecord {
+    let utf8_rec = std.log.Record {
         kind: .Event,
         level: .Info,
         target: "vein.utf8",
@@ -226,7 +226,7 @@ test "format_jsonl_line preserves request_id, orig_bytes, and escapes heavy trun
     for _ in 0..500 {
         heavy.push_str("\"a\nb\"é")
     }
-    let rec = log.OwnedRecord {
+    let rec = std.log.Record {
         kind: .Event,
         level: .Warn,
         target: "vein.heavy",
@@ -234,7 +234,7 @@ test "format_jsonl_line preserves request_id, orig_bytes, and escapes heavy trun
         ctx: sc,
         parent_id: .None,
         msg: heavy.to_str()?,
-        fields: [log.OwnedField.str("request_id", "req_keep_123\n\x1b[31m")],
+        fields: [std.log.OwnedField.str("request_id", "req_keep_123\n\x1b[31m")],
         duration_ns: 0u64,
         status: .Unset,
     }
@@ -270,7 +270,7 @@ priv fn count_occurrences(haystack: str, needle: str) -> u64 {
 test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with parent_id, PrettyDev, and deduplicates trace fields" {
     let nan_val = 0.0f64 / 0.0f64
     let inf_val = 1.0f64 / 0.0f64
-    let float_rec = log.OwnedRecord {
+    let float_rec = std.log.Record {
         kind: .Event,
         level: .Info,
         target: "vein.float",
@@ -278,7 +278,7 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
         ctx: .None,
         parent_id: .None,
         msg: "floats",
-        fields: [log.OwnedField.float("nan", nan_val), log.OwnedField.float("inf", inf_val), log.OwnedField.float("ok", 1.5f64)],
+        fields: [std.log.OwnedField.float("nan", nan_val), std.log.OwnedField.float("inf", inf_val), std.log.OwnedField.float("ok", 1.5f64)],
         duration_ns: 0u64,
         status: .Unset,
     }
@@ -365,7 +365,7 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
     }
 
     // RFC 7493 (I-JSON): reserved envelope keys are prefixed and duplicate user keys are deduplicated.
-    let ijson_rec = log.OwnedRecord {
+    let ijson_rec = std.log.Record {
         kind: .Event,
         level: .Info,
         target: "vein.ijson",
@@ -374,11 +374,11 @@ test "Sink emits CRI-safe JSONL, safe non-finite floats, root/child spans with p
         parent_id: .None,
         msg: "real_msg",
         fields: [
-            log.OwnedField.str("level", "error"),
-            log.OwnedField.str("msg", "spoofed"),
-            log.OwnedField.int("ts_ns", 123i64),
-            log.OwnedField.str("k", "first"),
-            log.OwnedField.str("k", "second"),
+            std.log.OwnedField.str("level", "error"),
+            std.log.OwnedField.str("msg", "spoofed"),
+            std.log.OwnedField.int("ts_ns", 123i64),
+            std.log.OwnedField.str("k", "first"),
+            std.log.OwnedField.str("k", "second"),
         ],
         duration_ns: 0u64,
         status: .Unset,
@@ -499,7 +499,7 @@ test "security: adversarial CRI/ECMA-48/C1/U+2028/RFC 7493 log injection and sec
     assert vein.core.sanitize_str("x\x1b]0;forged\x1b\\y") == "xy"
 
     // RFC 7493 reserved and duplicate keys never corrupt envelope structure.
-    let dup_rec = log.OwnedRecord {
+    let dup_rec = std.log.Record {
         kind: .Event,
         level: .Warn,
         target: "vein.sec",
@@ -508,11 +508,11 @@ test "security: adversarial CRI/ECMA-48/C1/U+2028/RFC 7493 log injection and sec
         parent_id: .None,
         msg: "sec check",
         fields: [
-            log.OwnedField.str("level", "fake_debug"),
-            log.OwnedField.str("target", "fake.target"),
-            log.OwnedField.str("msg", "fake msg"),
-            log.OwnedField.str("custom", "one"),
-            log.OwnedField.str("custom", "two"),
+            std.log.OwnedField.str("level", "fake_debug"),
+            std.log.OwnedField.str("target", "fake.target"),
+            std.log.OwnedField.str("msg", "fake msg"),
+            std.log.OwnedField.str("custom", "one"),
+            std.log.OwnedField.str("custom", "two"),
         ],
         duration_ns: 0u64,
         status: .Unset,
@@ -530,7 +530,7 @@ test "fuzz: sanitize_str and format_jsonl_line produce valid single-line CRI JSO
     let raw_val = t.utf8(64u64)
     let clean_msg = vein.core.sanitize_str(raw_msg)
     let clean_val = vein.core.sanitize_str(raw_val)
-    let rec = log.OwnedRecord {
+    let rec = std.log.Record {
         kind: .Event,
         level: .Info,
         target: "vein.fuzz",
@@ -538,7 +538,7 @@ test "fuzz: sanitize_str and format_jsonl_line produce valid single-line CRI JSO
         ctx: .None,
         parent_id: .None,
         msg: clean_msg,
-        fields: [log.OwnedField.str("k", clean_val)],
+        fields: [std.log.OwnedField.str("k", clean_val)],
         duration_ns: 0u64,
         status: .Unset,
     }

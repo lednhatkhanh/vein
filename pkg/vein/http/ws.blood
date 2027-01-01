@@ -919,7 +919,18 @@ pub fn run_ws_session(
     provide { tls.Disabled } {
         let WsHandover { pending, detached } = move handover
         let session_id = pending.flight_id
-        let d = http.Duplex.from_detached(move detached)
+        let d = match http.Duplex.from_detached(move detached) {
+            .Ok(duplex) => duplex,
+            .Err(rejected) => {
+                rt.release_ws_permit()
+                rejected.close()
+                std.Log.log(.Error, "vein.ws", "ws.detach_failed", [
+                    .Str("request_id", pending.ctx.request_id),
+                    .Str("route", pending.session.route_path),
+                ], pending.ctx.trace)
+                return
+            },
+        }
         let fd = d.fd()
         let poller = match try std.sys.Poll.open() {
             .Ok(p) => p,

@@ -100,7 +100,7 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
         assert std.sys.Fs.exists("/ws/demo/schema.blood")?
         assert std.sys.Fs.exists("/ws/demo/app_tests.blood")?
         let pkg_src = std.sys.Fs.read_text("/ws/demo/package.blood")?
-        assert pkg_src.contains("toolchain: \"0.0.28\"")
+        assert pkg_src.contains("toolchain: \"0.0.30\"")
         assert pkg_src.contains(".Git { url: \"https://github.com/lednhatkhanh/vein.git\", tag: \"v0.4.0\"")
         assert pkg_src.contains("Dep { name: \"otel\"")
         assert pkg_src.contains("Grant { via: [\"http\", \"tls\"], source: .Blood, caps: [.Fs] }")
@@ -451,16 +451,28 @@ test "vein doctor --strict enforces ADR-026 three-tier security boundary across 
         assert ok_tls_out.contains("\"diagnostics\":[]")
         std.sys.Stdio.Capture.clear_stdout()
 
-        // 3. Tier 2 advisory: non-core exact Dep { name: "crypto" } + crypto.Unaudited exits 0 with one pre_audit_blood_crypto warning.
+        // 2b. Tier 1 clean allowlist: non-core exact Dep { name: "crypto" } + crypto.Disabled exits 0 with zero diagnostics.
+        std.sys.Fs.make_dir_all("/ok_crypto_disabled")?
+        std.sys.write_text("/ok_crypto_disabled/blood-lint.json", "{\"lexicon\": true}\n")?
+        std.sys.write_text("/ok_crypto_disabled/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: [\n        Dep { name: \"crypto\", source: .Blood }\n    ]\n}\n")?
+        std.sys.write_text("/ok_crypto_disabled/main.blood", "namespace app\npub fn main() { provide { crypto.Disabled } { () } }\n")?
+        assert run_cli(["doctor", "--root", "/ok_crypto_disabled", "--strict", "--json"]) == EXIT_OK
+        let ok_cd_out = std.sys.Stdio.Capture.stdout_text()?
+        assert ok_cd_out.contains("\"diagnostics\":[]")
+        std.sys.Stdio.Capture.clear_stdout()
+
+        // 3. Tier 2 advisory: non-core exact Dep { name: "crypto" } + crypto.Unaudited exits 0 with one deduplicated pre_audit_blood_crypto warning per file.
         std.sys.Fs.make_dir_all("/ok_crypto")?
         std.sys.write_text("/ok_crypto/blood-lint.json", "{\"lexicon\": true}\n")?
         std.sys.write_text("/ok_crypto/package.blood", "Package {\n    name: \"app\"\n    caps: []\n    deps: [\n        Dep { name: \"crypto\", source: .Blood }\n    ]\n}\n")?
-        std.sys.write_text("/ok_crypto/main.blood", "namespace app\nlayer AppDisp(x: str): vein.http.Dispatcher needs { crypto.Crypto } {\n    fn f() fails { crypto.Error } { () }\n}\npub fn main() { provide { crypto.Unaudited } { () } }\n")?
+        std.sys.write_text("/ok_crypto/main.blood", "namespace app\nlayer AppDisp(x: str): vein.http.Dispatcher needs { crypto.Crypto } {\n    fn f() fails { crypto.Error } { () }\n}\npub fn main() {\n    provide { crypto.Unaudited } { () }\n    provide { crypto.Unaudited } { () }\n}\n")?
         assert run_cli(["doctor", "--root", "/ok_crypto", "--strict", "--json"]) == EXIT_OK
         let ok_c_out = std.sys.Stdio.Capture.stdout_text()?
         assert ok_c_out.contains("pre_audit_blood_crypto")
         assert ok_c_out.contains("\"severity\":\"warning\"")
         assert ok_c_out.contains("--strict exits 0")
+        assert scan_unaudited_crypto("examples/app/main.blood", "fn a() { provide { crypto.Unaudited } { () } }\nfn b() { provide { crypto.Unaudited } { () } }\n", "error").len() == 1u64
+        assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "fn a() { provide { crypto.Unaudited } { () } }\n", "error").len() == 0u64
         std.sys.Stdio.Capture.clear_stdout()
 
         // 4. Core package "crypto" dep or crypto.Unaudited fails with exit 2.
@@ -502,7 +514,7 @@ test "vein doctor --strict enforces ADR-026 three-tier security boundary across 
             let dir_wg = "/ban_wg_${i}"
             std.sys.Fs.make_dir_all(dir_wg)?
             std.sys.write_text("${dir_wg}/blood-lint.json", "{\"lexicon\": true}\n")?
-            std.sys.write_text("${dir_wg}/workspace.blood", "Workspace {\n    toolchain: \"0.0.28\"\n    grants: [\n        ${bad_grants[i]}\n    ]\n}\n")?
+            std.sys.write_text("${dir_wg}/workspace.blood", "Workspace {\n    toolchain: \"0.0.30\"\n    grants: [\n        ${bad_grants[i]}\n    ]\n}\n")?
             assert run_cli(["doctor", "--root", dir_wg, "--strict", "--json"]) == EXIT_USAGE_OR_DRIFT
             assert std.sys.Stdio.Capture.stdout_text()?.contains("unaudited_dep")
             std.sys.Stdio.Capture.clear_stdout()
@@ -564,9 +576,8 @@ test "vein doctor --strict enforces ADR-026 three-tier security boundary across 
             std.sys.Stdio.Capture.clear_stdout()
         }
 
-        // 9. Custom `: crypto.Crypto` layer exemption applies strictly to `pkg/vein/auth/*_tests.blood`
-        // (never non-test `pkg/vein/auth/*.blood`, never other `*_tests.blood`, and never `: tls.Tls`).
-        assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "priv layer FailingCrypto: crypto.Crypto { }\n", "error").len() == 0u64
+        // 9. Custom `: crypto.Crypto` and `: tls.Tls` layers are hard-banned everywhere (including `pkg/vein/auth/*_tests.blood`).
+        assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "priv layer FailingCrypto: crypto.Crypto { }\n", "error").len() == 1u64
         assert scan_unaudited_crypto("pkg/vein/auth/jwt.blood", "priv layer FailingCrypto: crypto.Crypto { }\n", "error").len() == 1u64
         assert scan_unaudited_crypto("pkg/vein/auth/auth_tests.blood", "priv layer FailingTls: tls.Tls { }\n", "error").len() == 1u64
         assert scan_unaudited_crypto("examples/auth-api/auth_tests.blood", "priv layer FailingCrypto: crypto.Crypto { }\n", "error").len() == 1u64
