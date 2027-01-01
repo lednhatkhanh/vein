@@ -1,9 +1,14 @@
 namespace tasks_api
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { vein.core.Error } {
+priv fn run(args: Option<Vec<str>> = .None) -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { vein.core.Error } {
     let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
         name: "tasks-api",
         registry: .Some(tasks_registry()),
+        args: args.clone(),
+        readiness: .Some(vein.http.ReadinessOptions {
+            interval_ms: 2_000u64,
+            max_stale_ms: 6_000u64,
+        }),
     })? {
         .Run(s) => s,
         .Exported => return 0u8,
@@ -15,9 +20,6 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.
         .Some(_) => .Some(vein.config.env_secret("VEIN_PROXY_SECRET")?),
         .None => .None,
     }
-    init_db(db_path)?
-    let db_lock = std.sync.Shared.new_mutex<bool>(false)
-    defer std.sync.Shared.release_mutex(move db_lock)
     let qc = vein.http.QueryCache.new(svc.sip_key(), svc.query_cache_config())?
     defer { qc.close(); qc.release() }
     let auth_cfg = vein.http.ProxyAuthConfig.init(vein.http.ProxyAuthConfig {
@@ -27,16 +29,36 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.
     let routes = tasks_routes()?
     let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_TASKS)?
     let policy = vein.http.AuthPolicy.from_registry(tasks_registry(), routes.view_of())?
-    provide {
-        vein.http.ServiceRuntime.Runtime(svc),
-        http.SseHub.None,
-        TaskStore.Sqlite(db_path, db_lock),
-        vein.http.Authenticator.None,
-        vein.http.ProxyAuth(auth_cfg),
-        TasksDispatcher(qc, search_route),
-        vein.http.AuthLayer(policy),
-    } {
-        svc.serve()
+
+    let db = TaskDb.new()
+    defer db.close()
+    scope {
+        let db_task = fork { run_task_db_actor(db_path, db) }
+        let boot_res: Result<(), vein.core.Error> = try db.wait_ready()
+        match boot_res {
+            .Ok(()) => (),
+            .Err(e) => {
+                db.stop()
+                std.tasks.Task.join_ok(move db_task)
+                fail e
+            },
+        }
+        let rc = provide {
+            vein.http.ServiceRuntime.Runtime(svc),
+            http.SseHub.None,
+            TaskStore.Actor(db),
+            vein.http.Authenticator.None,
+            vein.http.ProxyAuth(auth_cfg),
+            TasksDispatcher(qc, search_route),
+            vein.http.AuthLayer(policy),
+        } {
+            provide { TaskReadiness(db) } {
+                svc.serve()
+            }
+        }
+        db.stop()
+        std.tasks.Task.join_ok(move db_task)
+        rc
     }
 }
 

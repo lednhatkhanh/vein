@@ -66,8 +66,10 @@ test "vein guide and completion under Stdio.Capture" {
         let rc_db = run_cli(["guide", "db", "--json"])
         assert rc_db == EXIT_OK
         let out_db = std.sys.Stdio.Capture.stdout_text()?
+        assert std.json.Cursor.new(std.bytes.of_str(out_db).view_of()).field("ok")?.as_bool()?
         assert out_db.contains("pkg/sql")
         assert out_db.contains("shareable service")
+        assert out_db.contains("sql.pg.Pool")
         assert !out_db.contains("marrow")
         std.sys.Stdio.Capture.clear_stdout()
 

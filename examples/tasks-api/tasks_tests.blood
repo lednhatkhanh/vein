@@ -5,7 +5,7 @@ priv fn release_query_cache(move qc: vein.http.QueryCache) {
     qc.release()
 }
 
-test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation, QueryCache, and OpenAPI 3.2.0" {
+test "tasks-api end-to-end: WAL SQLite actor CRUD, ProxyAuth scopes, conditional ETag/304, readiness, QueryCache, and OpenAPI 3.2.0" {
     let reg = tasks_registry()
     reg.validate()?
     let routes = tasks_routes()?
@@ -18,15 +18,12 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
     assert oa.contains("\"in\": \"query\"")
     assert oa.contains("\"name\": \"done\"")
 
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "vt")?
         defer { let _ = try std.r#test.TempDir.close(move tmp) }
         let db_path = tmp.join("tasks.db")?
-        init_db(db_path)?
 
         let sip_key = std.crypto.SipKey.from_bytes([7u8; 16])
-        let db_lock = std.sync.Shared.new_mutex<bool>(false)
-        defer std.sync.Shared.release_mutex(move db_lock)
         let qc = vein.http.QueryCache.new(sip_key, vein.config.QueryCacheConfig { max_entries: 64u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
         defer release_query_cache(move qc)
         let qc_stats = qc.share()
@@ -39,350 +36,524 @@ test "tasks-api end-to-end: sql.sqlite CRUD, ProxyAuth scopes, tenant isolation,
             proxy_secret: .Some(secret),
         }
         let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of())?
-        let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+        let h = vein.test.Harness.new(vein.test.HarnessConfig {
+            ready: true,
+            readiness_max_stale_ms: .Some(5_000u64),
+        })
         defer h.close()
 
-        provide {
-            std.sys.Clock.Test,
-            std.sys.Random.Fixed,
-            vein.test.Harness.Runtime(h),
-            TaskStore.Sqlite(db_path, db_lock),
-            vein.http.Authenticator.None,
-            vein.http.ProxyAuth(auth_cfg),
-            TasksDispatcher(qc, search_route),
-            vein.http.AuthLayer(policy),
-        } {
-            vein.test.with_app(h) { app =>
-                // 1. Public probe works without auth.
-                vein.test.expect_status(app.get("/healthz"), 200u16)?
+        let db = TaskDb.new()
+        defer db.close()
+        let test_ok: bool = scope {
+            let db_task = fork { run_task_db_actor(db_path, db) }
+            let inner_res: Option<()> = try {
+                db.wait_ready()?
+                provide {
+                    std.sys.Clock.Test,
+                    std.sys.Random.Fixed,
+                    vein.test.Harness.Runtime(h),
+                    TaskStore.Actor(db),
+                    TaskReadiness(db),
+                    vein.http.Authenticator.None,
+                    vein.http.ProxyAuth(auth_cfg),
+                    TasksDispatcher(qc, search_route),
+                    vein.http.AuthLayer(policy),
+                } {
+                    std.sys.Clock.Test.reset()
+                    std.sys.Clock.Test.advance(std.time.millis(1_000i64))
+                    vein.test.with_app(h) { app =>
+                        // 1. Public /healthz is 200; /readyz flips 503 -> 200 after TaskReadiness poll.
+                        vein.test.expect_status(app.get("/healthz"), 200u16)?
+                        vein.test.expect_status(app.get("/readyz"), 503u16)?
+                        assert h.poll_readiness()
+                        let r_ready = app.get("/readyz")
+                        vein.test.expect_status(r_ready, 200u16)?
+                        assert r_ready.header("cache-control") == .Some("no-store")
 
-                // 2. Missing or spoofed auth returns 401.
-                vein.test.expect_problem(app.get("/tasks"), 401u16, "unauthenticated")?
-                vein.test.expect_problem(
-                    app.call(http.TestReq.get("/tasks").header("X-Auth-Subject", "alice").header("X-Auth-Scopes", "tasks:read")),
-                    401u16,
-                    "unauthenticated",
-                )?
+                        // 2. Missing or spoofed auth returns 401.
+                        vein.test.expect_problem(app.get("/tasks"), 401u16, "unauthenticated")?
+                        vein.test.expect_problem(
+                            app.call(http.TestReq.get("/tasks").header("X-Auth-Subject", "alice").header("X-Auth-Scopes", "tasks:read")),
+                            401u16,
+                            "unauthenticated",
+                        )?
 
-                // 3. Missing tasks:write scope returns 403.
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.post("/tasks")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "alice")
-                            .header("X-Auth-Scopes", "tasks:read")
-                            .header("Content-Type", "application/json")
-                            .body_json("{\"title\":\"nope\"}")
-                    ),
-                    403u16,
-                    "forbidden",
-                )?
+                        // 3. Missing tasks:write scope returns 403.
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.post("/tasks")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "alice")
+                                    .header("X-Auth-Scopes", "tasks:read")
+                                    .header("Content-Type", "application/json")
+                                    .body_json("{\"title\":\"nope\"}")
+                            ),
+                            403u16,
+                            "forbidden",
+                        )?
 
-                // 4. Empty title fails 422 Violations.
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.post("/tasks")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "alice")
-                            .header("X-Auth-Scopes", "tasks:read tasks:write")
-                            .header("Content-Type", "application/json")
-                            .body_json("{\"title\":\"   \"}")
-                    ),
-                    422u16,
-                    "invalid_title",
-                )?
+                        // 4. Empty title fails 422 Violations.
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.post("/tasks")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "alice")
+                                    .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                    .header("Content-Type", "application/json")
+                                    .body_json("{\"title\":\"   \"}")
+                            ),
+                            422u16,
+                            "invalid_title",
+                        )?
 
-                // 5. Alice creates a task, reads it, filters by ?done=false, and updates it.
-                let created_res = app.call(
-                    http.TestReq.post("/tasks")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read tasks:write")
-                        .header("Content-Type", "application/json")
-                        .body_json("{\"title\":\"Ship Vein v0.1.0\"}")
-                )
-                let created = vein.test.expect_json<Task>(created_res, 201u16)?
-                assert created.owner == "alice"
-                assert !created.done
+                        // 5. Alice creates a task, reads it (with ETag + 304), filters by ?done=false, and updates it.
+                        let created_res = app.call(
+                            http.TestReq.post("/tasks")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                .header("Content-Type", "application/json")
+                                .body_json("{\"title\":\"Ship Vein v0.5.0\"}")
+                        )
+                        let created = vein.test.expect_json<Task>(created_res, 201u16)?
+                        assert created.owner == "alice"
+                        assert !created.done
 
-                // Cross-tenant isolation: bob cannot read, update, or delete alice's task.
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.get("/tasks/${created.id}")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "bob")
-                            .header("X-Auth-Scopes", "tasks:read tasks:write")
-                    ),
-                    404u16,
-                    "not_found",
-                )?
+                        // Conditional GET /tasks/{id}: Cache-Control: private, no-cache + weak ETag -> 304 Not Modified.
+                        let get_res = app.call(
+                            http.TestReq.get("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                        )
+                        assert get_res.header("cache-control") == .Some("private, no-cache")
+                        let task_etag = match get_res.header("etag") {
+                            .Some(t) => t.to_owned(),
+                            .None => { assert false; "" },
+                        }
+                        assert task_etag.starts_with("W/\"")
+                        let got_task = vein.test.expect_json<Task>(get_res, 200u16)?
+                        assert got_task.id == created.id
 
-                let list_res = app.call(
-                    http.TestReq.get("/tasks?done=false")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read")
-                )
-                let listed = vein.test.expect_json<TaskListOutput>(list_res, 200u16)?
-                assert listed.tasks.len() == 1u64
+                        let get_304 = app.call(
+                            http.TestReq.get("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                                .header("If-None-Match", task_etag)
+                        )
+                        vein.test.expect_status(get_304, 304u16)?
+                        assert get_304.header("etag") == .Some(task_etag.clone())
+                        assert get_304.header("cache-control") == .Some("private, no-cache")
 
-                // Unfiltered GET /tasks verifies sql.opt(.None) elision.
-                let list_all_res = app.call(
-                    http.TestReq.get("/tasks")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read")
-                )
-                let listed_all = vein.test.expect_json<TaskListOutput>(list_all_res, 200u16)?
-                assert listed_all.tasks.len() == 1u64
+                        // Cross-tenant isolation: bob cannot read, update, or delete alice's task.
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.get("/tasks/${created.id}")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "bob")
+                                    .header("X-Auth-Scopes", "tasks:read tasks:write")
+                            ),
+                            404u16,
+                            "not_found",
+                        )?
 
-                // Empty PATCH {} follows RFC 7396 no-op read fallback: 200 owner, 404 other tenant.
-                let empty_patch_res = app.call(
-                    http.TestReq.patch("/tasks/${created.id}")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read tasks:write")
-                        .header("Content-Type", "application/json")
-                        .body_json("{}")
-                )
-                let empty_patched = vein.test.expect_json<Task>(empty_patch_res, 200u16)?
-                assert empty_patched.title == "Ship Vein v0.1.0"
-                assert !empty_patched.done
+                        let list_res = app.call(
+                            http.TestReq.get("/tasks?done=false")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                        )
+                        assert list_res.header("cache-control") == .Some("private, no-cache")
+                        assert list_res.header("etag").is_some()
+                        let listed = vein.test.expect_json<TaskListOutput>(list_res, 200u16)?
+                        assert listed.tasks.len() == 1u64
 
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.patch("/tasks/${created.id}")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "bob")
-                            .header("X-Auth-Scopes", "tasks:read tasks:write")
-                            .header("Content-Type", "application/json")
-                            .body_json("{}")
-                    ),
-                    404u16,
-                    "not_found",
-                )?
+                        // Unfiltered GET /tasks verifies sql.opt(.None) elision.
+                        let list_all_res = app.call(
+                            http.TestReq.get("/tasks")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                        )
+                        let listed_all = vein.test.expect_json<TaskListOutput>(list_all_res, 200u16)?
+                        assert listed_all.tasks.len() == 1u64
 
-                // Title-only PATCH retains "Vein" and keeps done == false.
-                let title_patch_res = app.call(
-                    http.TestReq.patch("/tasks/${created.id}")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read tasks:write")
-                        .header("Content-Type", "application/json")
-                        .body_json("{\"title\":\"Ship Vein v0.1.1\"}")
-                )
-                let title_patched = vein.test.expect_json<Task>(title_patch_res, 200u16)?
-                assert title_patched.title == "Ship Vein v0.1.1"
-                assert !title_patched.done
+                        // Empty PATCH {} follows RFC 7396 no-op read fallback: 200 owner, 404 other tenant.
+                        let empty_patch_res = app.call(
+                            http.TestReq.patch("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                .header("Content-Type", "application/json")
+                                .body_json("{}")
+                        )
+                        let empty_patched = vein.test.expect_json<Task>(empty_patch_res, 200u16)?
+                        assert empty_patched.title == "Ship Vein v0.5.0"
+                        assert !empty_patched.done
 
-                // Cross-tenant PATCH and DELETE return 404 and leave alice's task intact.
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.patch("/tasks/${created.id}")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "bob")
-                            .header("X-Auth-Scopes", "tasks:read tasks:write")
-                            .header("Content-Type", "application/json")
-                            .body_json("{\"done\":true}")
-                    ),
-                    404u16,
-                    "not_found",
-                )?
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.delete("/tasks/${created.id}")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "bob")
-                            .header("X-Auth-Scopes", "tasks:write")
-                    ),
-                    404u16,
-                    "not_found",
-                )?
-                let alice_check_res = app.call(
-                    http.TestReq.get("/tasks/${created.id}")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read")
-                )
-                let alice_check = vein.test.expect_json<Task>(alice_check_res, 200u16)?
-                assert alice_check.title == "Ship Vein v0.1.1"
-                assert !alice_check.done
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.patch("/tasks/${created.id}")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "bob")
+                                    .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                    .header("Content-Type", "application/json")
+                                    .body_json("{}")
+                            ),
+                            404u16,
+                            "not_found",
+                        )?
 
-                // Done-only PATCH, filtered ?done=true / ?done=false, title-only PATCH keeping done == true.
-                let patched_res = app.call(
-                    http.TestReq.patch("/tasks/${created.id}")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read tasks:write")
-                        .header("Content-Type", "application/json")
-                        .body_json("{\"done\":true}")
-                )
-                let patched = vein.test.expect_json<Task>(patched_res, 200u16)?
-                assert patched.done
-                assert patched.title == "Ship Vein v0.1.1"
+                        // Title-only PATCH retains "Vein" and keeps done == false.
+                        let title_patch_res = app.call(
+                            http.TestReq.patch("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                .header("Content-Type", "application/json")
+                                .body_json("{\"title\":\"Ship Vein v0.5.1\"}")
+                        )
+                        let title_patched = vein.test.expect_json<Task>(title_patch_res, 200u16)?
+                        assert title_patched.title == "Ship Vein v0.5.1"
+                        assert !title_patched.done
 
-                let list_done_res = app.call(
-                    http.TestReq.get("/tasks?done=true")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read")
-                )
-                let listed_done = vein.test.expect_json<TaskListOutput>(list_done_res, 200u16)?
-                assert listed_done.tasks.len() == 1u64
+                        // Cross-tenant PATCH and DELETE return 404 and leave alice's task intact.
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.patch("/tasks/${created.id}")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "bob")
+                                    .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                    .header("Content-Type", "application/json")
+                                    .body_json("{\"done\":true}")
+                            ),
+                            404u16,
+                            "not_found",
+                        )?
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.delete("/tasks/${created.id}")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "bob")
+                                    .header("X-Auth-Scopes", "tasks:write")
+                            ),
+                            404u16,
+                            "not_found",
+                        )?
+                        let alice_check_res = app.call(
+                            http.TestReq.get("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                        )
+                        let alice_check = vein.test.expect_json<Task>(alice_check_res, 200u16)?
+                        assert alice_check.title == "Ship Vein v0.5.1"
+                        assert !alice_check.done
 
-                let list_open_res = app.call(
-                    http.TestReq.get("/tasks?done=false")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read")
-                )
-                let listed_open = vein.test.expect_json<TaskListOutput>(list_open_res, 200u16)?
-                assert listed_open.tasks.len() == 0u64
+                        // Done-only PATCH, filtered ?done=true / ?done=false, title-only PATCH keeping done == true.
+                        let patched_res = app.call(
+                            http.TestReq.patch("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                .header("Content-Type", "application/json")
+                                .body_json("{\"done\":true}")
+                        )
+                        let patched = vein.test.expect_json<Task>(patched_res, 200u16)?
+                        assert patched.done
+                        assert patched.title == "Ship Vein v0.5.1"
 
-                let title_patch2_res = app.call(
-                    http.TestReq.patch("/tasks/${created.id}")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read tasks:write")
-                        .header("Content-Type", "application/json")
-                        .body_json("{\"title\":\"Ship Vein v0.1.2\"}")
-                )
-                let title_patched2 = vein.test.expect_json<Task>(title_patch2_res, 200u16)?
-                assert title_patched2.done
-                assert title_patched2.title == "Ship Vein v0.1.2"
+                        let list_done_res = app.call(
+                            http.TestReq.get("/tasks?done=true")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                        )
+                        let listed_done = vein.test.expect_json<TaskListOutput>(list_done_res, 200u16)?
+                        assert listed_done.tasks.len() == 1u64
 
-                // Missing-ID PATCH returns 404 for both empty and non-empty bodies.
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.patch("/tasks/999999")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "alice")
-                            .header("X-Auth-Scopes", "tasks:read tasks:write")
-                            .header("Content-Type", "application/json")
-                            .body_json("{}")
-                    ),
-                    404u16,
-                    "not_found",
-                )?
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.patch("/tasks/999999")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "alice")
-                            .header("X-Auth-Scopes", "tasks:read tasks:write")
-                            .header("Content-Type", "application/json")
-                            .body_json("{\"done\":true}")
-                    ),
-                    404u16,
-                    "not_found",
-                )?
+                        let list_open_res = app.call(
+                            http.TestReq.get("/tasks?done=false")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                        )
+                        let listed_open = vein.test.expect_json<TaskListOutput>(list_open_res, 200u16)?
+                        assert listed_open.tasks.len() == 0u64
 
-                // 6. QUERY search miss, hit, tenant isolation, and 304 ETag.
-                let q_alice = app.call(
-                    vein.test.query("/tasks/search")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read")
-                        .header("Content-Type", "application/json")
-                        .body_json("{\"q\":\"Vein\"}")
-                )
-                let found_a = vein.test.expect_json<TaskListOutput>(q_alice, 200u16)?
-                assert found_a.tasks.len() == 1u64
-                vein.test.expect_private_cache(q_alice)?
+                        let title_patch2_res = app.call(
+                            http.TestReq.patch("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                .header("Content-Type", "application/json")
+                                .body_json("{\"title\":\"Ship Vein v0.5.2\"}")
+                        )
+                        let title_patched2 = vein.test.expect_json<Task>(title_patch2_res, 200u16)?
+                        assert title_patched2.done
+                        assert title_patched2.title == "Ship Vein v0.5.2"
 
-                let q_bob = app.call(
-                    vein.test.query("/tasks/search")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "bob")
-                        .header("X-Auth-Scopes", "tasks:read")
-                        .header("Content-Type", "application/json")
-                        .body_json("{\"q\":\"Vein\"}")
-                )
-                let found_b = vein.test.expect_json<TaskListOutput>(q_bob, 200u16)?
-                assert found_b.tasks.len() == 0u64
+                        // Missing-ID PATCH returns 404 for both empty and non-empty bodies.
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.patch("/tasks/999999")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "alice")
+                                    .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                    .header("Content-Type", "application/json")
+                                    .body_json("{}")
+                            ),
+                            404u16,
+                            "not_found",
+                        )?
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.patch("/tasks/999999")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "alice")
+                                    .header("X-Auth-Scopes", "tasks:read tasks:write")
+                                    .header("Content-Type", "application/json")
+                                    .body_json("{\"done\":true}")
+                            ),
+                            404u16,
+                            "not_found",
+                        )?
 
-                // Second equivalent QUERY hits QueryCache.
-                let _ = app.call(
-                    vein.test.query("/tasks/search")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:read")
-                        .header("Content-Type", "application/json")
-                        .body_json("{  \"q\" : \"Vein\"  }")
-                )
-                assert qc_stats.stats().hits_fresh >= 1u64
+                        // 6. QUERY search miss, hit, tenant isolation, and 304 ETag.
+                        let q_alice = app.call(
+                            vein.test.query("/tasks/search")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                                .header("Content-Type", "application/json")
+                                .body_json("{\"q\":\"Vein\"}")
+                        )
+                        let found_a = vein.test.expect_json<TaskListOutput>(q_alice, 200u16)?
+                        assert found_a.tasks.len() == 1u64
+                        vein.test.expect_private_cache(q_alice)?
 
-                // 7. Delete and verify 404 thereafter.
-                let del_res = app.call(
-                    http.TestReq.delete("/tasks/${created.id}")
-                        .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                        .header("X-Auth-Subject", "alice")
-                        .header("X-Auth-Scopes", "tasks:write")
-                )
-                let del_out = vein.test.expect_json<DeleteTaskOutput>(del_res, 200u16)?
-                assert del_out.deleted
-                vein.test.expect_problem(
-                    app.call(
-                        http.TestReq.get("/tasks/${created.id}")
-                            .header("X-Vein-Proxy-Secret", "edge-task-secret")
-                            .header("X-Auth-Subject", "alice")
-                            .header("X-Auth-Scopes", "tasks:read")
-                    ),
-                    404u16,
-                    "not_found",
-                )?
-            }?
+                        let q_bob = app.call(
+                            vein.test.query("/tasks/search")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "bob")
+                                .header("X-Auth-Scopes", "tasks:read")
+                                .header("Content-Type", "application/json")
+                                .body_json("{\"q\":\"Vein\"}")
+                        )
+                        let found_b = vein.test.expect_json<TaskListOutput>(q_bob, 200u16)?
+                        assert found_b.tasks.len() == 0u64
+
+                        // Second equivalent QUERY hits QueryCache.
+                        let _ = app.call(
+                            vein.test.query("/tasks/search")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                                .header("Content-Type", "application/json")
+                                .body_json("{  \"q\" : \"Vein\"  }")
+                        )
+                        assert qc_stats.stats().hits_fresh >= 1u64
+
+                        // 7. Delete and verify 404 thereafter.
+                        let del_res = app.call(
+                            http.TestReq.delete("/tasks/${created.id}")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:write")
+                        )
+                        let del_out = vein.test.expect_json<DeleteTaskOutput>(del_res, 200u16)?
+                        assert del_out.deleted
+                        vein.test.expect_problem(
+                            app.call(
+                                http.TestReq.get("/tasks/${created.id}")
+                                    .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                    .header("X-Auth-Subject", "alice")
+                                    .header("X-Auth-Scopes", "tasks:read")
+                            ),
+                            404u16,
+                            "not_found",
+                        )?
+
+                        // 8. Concurrent actor requests from parallel tasks succeed cleanly under --asan/--tsan.
+                        let conc_ok = scope {
+                            let t1 = fork { try TaskStore.create("alice", "concurrent-1") }
+                            let t2 = fork { try TaskStore.create("bob", "concurrent-2") }
+                            let r1 = std.tasks.Task.join_ok(move t1)
+                            let r2 = std.tasks.Task.join_ok(move t2)
+                            r1.is_ok() && r2.is_ok()
+                        }
+                        assert conc_ok
+
+                        // 9. Stopping the DB actor flips /readyz to 503 {"status":"not_ready"} + emits vein.readiness Warn.
+                        let _ = h.drain_logs()
+                        db.stop()
+                        assert !h.poll_readiness()
+                        let r_down = app.get("/readyz")
+                        vein.test.expect_status(r_down, 503u16)?
+                        assert r_down.body_text()? == "{\"status\":\"not_ready\"}"
+                        let down_logs = h.drain_logs()
+                        let saw_warn = for li in 0..down_logs.len() {
+                            if down_logs[li].target == "vein.readiness" && down_logs[li].msg == "readiness.check_failed" {
+                                break true
+                            }
+                        } else {
+                            false
+                        }
+                        assert saw_warn
+                    }?
+                }
+            }
+            db.stop()
+            std.tasks.Task.join_ok(move db_task)
+            inner_res.is_some()
         }
+        assert test_ok
     }
 }
 
-test "tasks-api store separates sql.sqlite.Open 503 from inner sql.Error mapping" {
-    match map_sql_result<i64>(.Err(.Constraint), "task", "1", "trace-1") {
+test "tasks-api store error mapping, boot failure, unmigrated table 500, and hermetic --export-openapi" {
+    match map_sql_result<i64>(.Err(.Constraint), "create", "task", "1") {
         .Err(.Conflict { code, .. }) => assert code == "sql_constraint",
         _ => assert false,
     }
-    match map_sql_result<i64>(.Err(.NotFound), "task", "1", "trace-1") {
+    match map_sql_result<i64>(.Err(.NotFound), "get", "task", "1") {
         .Err(.NotFound { resource, id }) => {
             assert resource == "task"
             assert id == "1"
         },
         _ => assert false,
     }
-    match map_sql_result<i64>(.Err(.Busy), "task", "1", "trace-1") {
+    match map_sql_result<i64>(.Err(.Busy), "list", "task", "1") {
         .Err(.Unavailable { message }) => assert message == "database busy",
         _ => assert false,
     }
-    match map_sql_result<i64>(.Err(.Usage), "task", "1", "trace-1") {
-        .Err(.Internal { detail }) => assert detail == "trace-1",
+    match map_sql_result<i64>(.Err(.Connection), "open", "database", "/tmp/db") {
+        .Err(.Unavailable { message }) => assert message == "database unavailable",
+        _ => assert false,
+    }
+    match map_sql_result<i64>(.Err(.Usage), "get", "task", "1") {
+        .Err(.Internal { detail }) => assert detail == "sql_get_usage",
         _ => assert false,
     }
 
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new_in("/tmp", "ve")?
         defer { let _ = try std.r#test.TempDir.close(move tmp) }
         let uninit_db = tmp.join("empty.db")?
         let dir_as_db = tmp.path()
 
-        let db_lock = std.sync.Shared.new_mutex<bool>(false)
-        defer std.sync.Shared.release_mutex(move db_lock)
-
-        // Open failure (directory path instead of SQLite file) returns unavailable ("database unavailable").
-        provide { TaskStore.Sqlite(dir_as_db, db_lock) } {
-            match try TaskStore.get("alice", 1i64, "trace-open") {
-                .Err(.Unavailable { message }) => assert message == "database unavailable",
-                _ => assert false,
-            }
+        // 1. Open failure (directory path instead of SQLite file) fails wait_ready() cleanly.
+        let db_bad = TaskDb.new()
+        defer db_bad.close()
+        let bad_boot: Result<(), vein.core.Error> = scope {
+            let t = fork { run_task_db_actor(dir_as_db, db_bad) }
+            let r = try db_bad.wait_ready()
+            db_bad.stop()
+            std.tasks.Task.join_ok(move t)
+            r
         }
+        assert bad_boot.is_err()
 
-        // Inner sql.Error (missing table on uninitialized DB maps to sql.Error.Usage in Blood 0.0.26 sql.sqlite)
-        // routes through map_sql_result -> map_sql_error (Internal), not Open unavailable (503).
-        provide { TaskStore.Sqlite(uninit_db, db_lock) } {
-            match try TaskStore.get("alice", 1i64, "trace-inner") {
-                .Err(.Internal { detail }) => {
-                    assert detail == "trace-inner"
-                },
-                _ => assert false,
-            }
+        // 2. Inner sql.Error (missing table on unmigrated DB) maps to Internal { detail: "sql_get_usage" },
+        // redacts detail on the HTTP wire (500, no trace_id leak when untraced), and logs tasks.store_error with correlation_id.
+        let reg = tasks_registry()
+        let routes = tasks_routes()?
+        let search_route = vein.http.require_route(routes.view_of(), ROUTE_SEARCH_TASKS)?
+        let qc = vein.http.QueryCache.new(std.crypto.SipKey.from_bytes([8u8; 16]), vein.config.QueryCacheConfig { max_entries: 16u64, ttl: vein.config.DurationMs { ms: 60_000u64 } })?
+        defer release_query_cache(move qc)
+        let secret = config.Value.from_config<vein.config.NonEmptySecret>("edge-task-secret", "proxy_secret", .Default { key: "proxy_secret" })?
+        let auth_cfg = vein.http.ProxyAuthConfig {
+            tenant_header: "x-auth-tenant",
+            proxy_secret_header: "x-vein-proxy-secret",
+            proxy_secret: .Some(secret),
         }
+        let policy = vein.http.AuthPolicy.from_registry(reg, routes.view_of())?
+        let h_err = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+        defer h_err.close()
+
+        let db_uninit = TaskDb.new()
+        defer db_uninit.close()
+        let uninit_ok: bool = scope {
+            let t = fork { run_task_db_actor(uninit_db, db_uninit, false) }
+            let ok_opt: Option<()> = try {
+                db_uninit.wait_ready()?
+                provide {
+                    std.sys.Clock.Test,
+                    std.sys.Random.Fixed,
+                    vein.test.Harness.Runtime(h_err),
+                    TaskStore.Actor(db_uninit),
+                    vein.http.Authenticator.None,
+                    vein.http.ProxyAuth(auth_cfg),
+                    TasksDispatcher(qc, search_route),
+                    vein.http.AuthLayer(policy),
+                } {
+                    match try TaskStore.get("alice", 1i64) {
+                        .Err(.Internal { detail }) => assert detail == "sql_get_usage",
+                        _ => assert false,
+                    }
+                    vein.test.with_app(h_err) { app =>
+                        let r500 = app.call(
+                            http.TestReq.get("/tasks/1")
+                                .header("X-Vein-Proxy-Secret", "edge-task-secret")
+                                .header("X-Auth-Subject", "alice")
+                                .header("X-Auth-Scopes", "tasks:read")
+                        )
+                        vein.test.expect_problem(r500, 500u16, "internal")?
+                        let body500 = r500.body_text()?
+                        assert body500.contains("an unexpected error occurred")
+                        assert !body500.contains("sql_get_usage")
+                        let logs = h_err.drain_logs()
+                        let saw_store_err = for li in 0..logs.len() {
+                            if logs[li].msg == "tasks.store_error" {
+                                let has_detail = false
+                                let has_corr = false
+                                for fi in 0..logs[li].fields.len() {
+                                    if logs[li].fields[fi].key == "detail" && logs[li].fields[fi].value == .Str("sql_get_usage") {
+                                        has_detail = true
+                                    }
+                                    if logs[li].fields[fi].key == "correlation_id" {
+                                        match logs[li].fields[fi].value {
+                                            .Str(cid) if !cid.is_empty() => { has_corr = true },
+                                            _ => (),
+                                        }
+                                    }
+                                }
+                                if has_detail && has_corr {
+                                    break true
+                                }
+                            }
+                        } else {
+                            false
+                        }
+                        assert saw_store_err
+                    }?
+                }
+            }
+            db_uninit.stop()
+            std.tasks.Task.join_ok(move t)
+            ok_opt.is_some()
+        }
+        assert uninit_ok
+    }
+
+    // 3. Hermetic --export-openapi succeeds (exit 0) even when VEIN_PROXY_SECRET is invalid whitespace,
+    // proving ServiceRuntime.init runs before secret/DB startup checks.
+    provide {
+        std.sys.Env.Test,
+        std.sys.MemFs(),
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+    } {
+        std.sys.Env.Test.set("VEIN_PROXY_SECRET", "   ")
+        let rc = vein.http.exit_on_startup("tasks-api", try run(.Some(["--export-openapi"])))
+        assert rc == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"openapi\": \"3.2.0\"")
     }
 }
