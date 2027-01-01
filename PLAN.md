@@ -1,18 +1,18 @@
-# Vein Architecture Reference (`blood 0.0.28`)
+# Vein Architecture Reference (`blood 0.0.30`)
 
-> **Toolchain:** `blood 0.0.28` (`#43475fb3`, store vintage `#b6a0044a`).
+> **Toolchain:** `blood 0.0.30` (`#76630ce8`, store vintage `#0a10e4f8`).
 >
-> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-026`), [docs/spike-notes.md](./docs/spike-notes.md) (Blood `0.0.23`–`0.0.28` empirical probes), [docs/upstream-blood.md](./docs/upstream-blood.md) (upstream Blood blockers & stopgaps), [AGENTS.md](./AGENTS.md) (agent work-loop).
+> **Companion Docs:** [README.md](./README.md) (quick start, package & CLI reference), [ROADMAP.md](./ROADMAP.md) (official tracker & milestones), [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) (7 core principles & 10-point checklist), [docs/DECISIONS.md](./docs/DECISIONS.md) (`ADR-001`–`ADR-027`), [docs/spike-notes.md](./docs/spike-notes.md) (Blood `0.0.23`–`0.0.30` empirical probes), [docs/upstream-blood.md](./docs/upstream-blood.md) (upstream Blood blockers & stopgaps), [AGENTS.md](./AGENTS.md) (agent work-loop).
 
-Vein is an **agent-first, human-ergonomic** backend framework layered directly over Blood `v0.0.28`'s `std` and first-party `pkg/*` primitives (`ADR-019`, `ADR-024`, `ADR-025`, `ADR-026`). Framework internals stay strictly explicit (`caps`, lanes, budgets, linear teardown), while consumer APIs expose **one canonical, statically inspectable (`blood map --sig`), low-ceremony path** per task — zero hidden magic, zero speculative dead seams.
+Vein is an **agent-first, human-ergonomic** backend framework layered directly over Blood `v0.0.30`'s `std` and first-party `pkg/*` primitives (`ADR-019`, `ADR-024`, `ADR-025`, `ADR-026`, `ADR-027`). Framework internals stay strictly explicit (`caps`, lanes, budgets, linear teardown), while consumer APIs expose **one canonical, statically inspectable (`blood map --sig`), low-ceremony path** per task — zero hidden magic, zero speculative dead seams.
 
 ---
 
-## 1. Blood `v0.0.28` Reuse vs. Vein-Owned Gaps
+## 1. Blood `v0.0.30` Reuse vs. Vein-Owned Gaps
 
 ### Reused Directly (Do Not Rebuild)
 
-| Concern | Blood `v0.0.28` Primitive | Nuance |
+| Concern | Blood `v0.0.30` Primitive | Nuance |
 |---|---|---|
 | HTTP verbs & conditions | `http.Method` (incl. `.Query`), `http.parse_method`, `http.redirects_to_get`, `http.ProblemDetails`, `http.Response.problem_json`, `http.MethodSet`, `http.CorsConfig`, `http.check_conditions` | `redirects_to_get` returns `false` on `301`/`302`/`307`/`308` for `.Query`; `CorsConfig` default omits `QUERY` (`cors_config_for_routes` adds it). |
 | Routing, lanes & server | `http.RouterBuilder`, `http.RouteConflict`, `http.BodyPlan`, `http.Exchange`, `http.WorkerPool`, `http.WorkerLane`, `http.OffloadGate`, `http.BoundServer` (`bind`/`bind_unix`), `std.sys.Signals.Test` | Worker handlers require `shareable service` on all `needs`. `std.sys.Unix` uses `.Net`; `Signals` uses `.Process`. |
@@ -22,10 +22,10 @@ Vein is an **agent-first, human-ergonomic** backend framework layered directly o
 
 ### Owned by Vein
 
-- **`vein.core` (`caps: []`, `deps: []`):** lean `SchemaIR` (symmetric `OpDef.output_type: Option<str>`), `Context`, 13-variant `Error`, `@derive(std.Json)` `Registry`, single-source OpenAPI `3.2.0` / JSON Schema `2020-12` export (`openapi_json`, `check_openapi`, SSE `itemSchema`, WS `101`, `{param}` extraction), and pure `sanitize_str` (ANSI/ECMA-48/bidi/C0/C1).
+- **`vein.core` (`caps: []`, `deps: []`):** lean `SchemaIR` (symmetric `OpDef.output_type: Option<str>`), `Context` (`correlation_id()`), 13-variant `Error` (`Error.Internal { detail }`), `@derive(std.Json)` `Registry`, single-source OpenAPI `3.2.0` / JSON Schema `2020-12` export (`openapi_json`, `check_openapi`, SSE `itemSchema`, WS `101`, `{param}` extraction), and pure `sanitize_str` (ANSI/ECMA-48/bidi/C0/C1).
 - **`vein.config` (`caps: [.Env, .Fs]`):** `VEIN_ENV` env/TOML loader, `env_secret`, secret-safe `config.Value` decoders (`DurationMs`, `ByteSize`, `CommaList`, `SampleRatio`, `NonEmptySecret`), composable `RuntimeConfig` + `*_ENV_KEYS`, `enable_otlp`, `VEIN_QUERY_CACHE_MAX_BYTES`, `VEIN_OTLP_SHUTDOWN_TIMEOUT_MS`, and `explain_sources`.
-- **`vein.log` & `vein.trace`:** CRI-safe `<= 14 KiB` JSONL, `Pretty`, priority-drop `AsyncSink`/`AsyncDrain`, `Redactor` (`vein.core.sanitize_str`), `AccessRecord` (`2xx` probe demotion); 3-cap `vein.trace` (`[.Clock, .Random, .Env]`) owning `RequestIdPolicy`, W3C `traceparent`/`tracestate`/allowlisted `baggage`, `in_span*`, CSPRNG `Tracer.Batch` (`BatchOptions`), and `MemoryCollector`.
-- **`vein.http`:** `otel.http` integration (`ClientPropagator`, `inject_trace_headers`, `sanitize_url_credentials`, fail-fast `https://` OTLP check, steady-state retries capped at `otlp_shutdown_timeout_ms / 2`, private `flush_traces_bounded` with `.Identity` default), internal `provide { tls.Disabled }` absorption inside `ws.blood`, `headers.blood` (`STOP-GAP(blood)` fail-closed multi-value/UTF-8 header inspection), `routes.blood` (`CompiledRoutes` body-limit normalization, `routes_from_registry`, `RouteEntry`, `CsrfMode`), pre-buffering `413` in `check_request_head`, `realtime.blood` (`RealtimeHandle`), `ws_hub.blood` (`WsHub`, `WsEnqueueOutcome`), zero-closure `ServiceRuntime` (opt-in `enable_otlp` / `serve_with_otlp()`), all-4-hook `AuthLayer` (pre-`.Public` CSRF) + `Authenticator` + `ProxyAuth` (`ProxyAuthConfig.init`) + `require_tenant` + `CookiePolicy`/`CsrfPolicy`, `cors_allow_credentials`, unified `400`/`422`/`406` extractors (`decode_json<T>`, `decode_json_bytes<T>`, `path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`; static files call Blood's `http.serve_file` with `DotfilePolicy.Forbid` directly), `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, 5-stage graceful shutdown (`ServerLifecycle`), binary RFC 10008 `QUERY` + pod-local `QueryCache` (`application/json` & `*+json`, `invalidate_route`, cross-pod `Xxh64` weak `ETag`), SSE & RFC 6455 WebSockets.
+- **`vein.log` & `vein.trace`:** CRI-safe `<= 14 KiB` JSONL (`std.log.Record`/`OwnedField`/`Value`), `Pretty`, priority-drop `AsyncSink`/`AsyncDrain`, `Redactor` (`vein.core.sanitize_str`), `AccessRecord` (`2xx` probe demotion, `bytes_out = 0` on `HEAD`); 3-cap `vein.trace` (`[.Clock, .Random, .Env]`) owning `RequestIdPolicy`, W3C `traceparent`/`tracestate`/allowlisted `baggage`, `in_span*`, CSPRNG `Tracer.Batch` (`BatchOptions`), and `MemoryCollector`.
+- **`vein.http`:** `otel.http` integration (`ClientPropagator`, `inject_trace_headers`, `sanitize_url_credentials`, fail-fast `https://` OTLP exit `2`, steady-state retries capped at `otlp_shutdown_timeout_ms / 2`, private `flush_traces_bounded` with `.Identity` default), internal `provide { tls.Disabled }` absorption inside `ws.blood`, `headers.blood` (`STOP-GAP(blood)` fail-closed multi-value/UTF-8 header inspection), `routes.blood` (`CompiledRoutes` body-limit & probe-ID enforcement, `routes_from_registry`, `RouteEntry`, `CsrfMode`), pre-buffering `413` in `check_request_head`, `readiness.blood` (`ReadinessCheck`, `ReadinessOptions`, `poll_readiness_once`, background lease loop), `conditional.blood` (`with_conditional_etag`, multi-line `Vary`), `realtime.blood` (`RealtimeHandle`), `ws_hub.blood` (`WsHub`, `WsEnqueueOutcome`), zero-closure `ServiceRuntime` (`init -> ServiceInit fails { vein.core.Error }`, `sip_key()`, `exit_on_startup`, opt-in `enable_otlp` / `serve_with_otlp()`), all-4-hook `AuthLayer` (pre-`.Public` CSRF) + `Authenticator` + `ProxyAuth` (`ProxyAuthConfig.init`) + `require_tenant` + `CookiePolicy`/`CsrfPolicy`, `cors_allow_credentials`, unified `400`/`422`/`406` extractors (`decode_json<T>`, `decode_json_bytes<T>`, `path_param<T>`, `decode_query<Q>`, `decode_form<Q>`, `redirect`; static files call Blood's `http.serve_file` with `DotfilePolicy.Forbid` directly), `AdapterExchangeCompiled`/`AdapterWorkerCompiled`, framework-owned `/healthz` & `/readyz` + 5-stage graceful shutdown (`ServerLifecycle`, Stage-1 `draining`), binary RFC 10008 `QUERY` + pod-local `QueryCache` (`application/json` & `*+json`, `invalidate_route`, cross-pod `Xxh64` weak `ETag`), SSE & RFC 6455 WebSockets.
 - **`vein.auth` (opt-in quarantined, `ADR-023`, `ADR-024`, `ADR-026`):** Thin pre-audit adapter over `pkg/jwt` (threading `needs { crypto.Crypto }` publicly on `jwt.blood` for `JwtSigningKey`/`JwtVerifyKey`, `accepted_audiences`/`default_audience`, `HS256`/`HS384`/`HS512`/`Ed25519`), schema-less SHA-256 opaque sessions (`shareable service SessionResolver`, linear `SessionToken` / `mint_session_token`, zero SQL deps), and concurrency-capped OWASP `Argon2id` (`PasswordHasher.verify_optional` w/ startup `dummy_phc`, `max_verify_*` caps, `ctx.trace` parenting, `503` + `Retry-After`, on `std.crypto.argon2id`).
 - **`vein.test` (`test_deps` only) & `vein-cli`:** `Harness` (`HarnessConfig.max_body_bytes` forwarded to `CompiledRoutes` & `http.TestServer`), `with_app`, `StaticAuth`, dual-lane `TestExchange`, loopback TCP/Unix SSE & WS helpers, and `.Process`-free fail-closed `std.cli` commands (`--json` envelopes, `doctor --strict`).
 
@@ -37,7 +37,7 @@ Vein is an **agent-first, human-ergonomic** backend framework layered directly o
 vein/
   workspace.blood              // members: ["pkg/vein/*", "cmd/*", "examples/*", "benchmarks/vein", "site"] + deduplicated grants
   blood-lint.json              // { "lexicon": true }
-  CHANGELOG.md                 // Release notes (v0.1.0, v0.2.0, v0.3.0, v0.4.0)
+  CHANGELOG.md                 // Release notes (v0.1.0–v0.5.0)
   LICENSE                      // MIT License
   SECURITY.md                  // Threat model, boundary & vulnerability reporting
   README.md                    // Overview, quick start, package & CLI reference
@@ -56,8 +56,8 @@ vein/
     log/                       // deps: [log, vein.core] — sink, redact, access, pretty, async
     trace/                     // caps: [.Clock, .Random, .Env], deps: [otel, vein.core] — request_id, context, spans, memory, batch
     http/                      // deps: [http, tls, cache, log, otel, otel.http, vein.core, vein.config, vein.log, vein.trace]
-                               //   adapter, auth, client_trace, codec, cookies, cors, extract, headers, lifecycle,
-                               //   otlp, problem, query, query_cache, realtime, routes, runtime, server, sse, ws, ws_hub
+                               //   adapter, auth, client_trace, codec, conditional, cookies, cors, extract, headers, lifecycle,
+                               //   otlp, problem, query, query_cache, readiness, realtime, routes, runtime, server, sse, ws, ws_hub
     auth/                      // opt-in quarantined (ADR-023, ADR-026); deps: [crypto, jwt, vein.core, vein.config, vein.log, vein.trace, vein.http]
                                //   jwt, session, password
     test/                      // test_deps only; deps include tls — auth, client, assertions, harness, realtime
@@ -65,7 +65,7 @@ vein/
   examples/
     notes-api/                 // HTTP + RFC 10008 QUERY + QueryCache + trace chain + OpenAPI 3.2 drift check
     realtime-chat/             // SSE (GET + QUERY) + RFC 6455 WebSocket WsHub fan-out + SIGTERM 1001 drain
-    tasks-api/                 // Authenticated pkg/sql (sql.sqlite) CRUD + AuthLayer/ProxyAuth + scopes + OpenAPI {id}
+    tasks-api/                 // Authenticated long-lived WAL sql.sqlite.Open DB actor + TaskReadiness + ETag/304 + ProxyAuth
     auth-api/                  // End-to-end opt-in vein.auth (register/login/logout/me/QUERY) over sql.sqlite (ADR-023)
   site/                        // vein-docs — static-first pure-Blood docs, --export-static, pkg/mermaid & /llms.txt (ADR-022)
 ```
@@ -130,7 +130,7 @@ Exact tasks and exit criteria live in [ROADMAP.md](./ROADMAP.md):
 - **`M3.4` (Done, `ADR-018` & `ADR-019`):** pruned `v0.2+` seams, `handles.blood`/`openapi.blood`, and test-only/duplicate helpers; added OpenAPI `{param}` export + `RouteSpec.from_op`/`verify_registry_routes`, zero-closure `ServiceRuntime` + `ServeConfig.from_runtime`, all-4-hook `ProxyAuth`, typed extractors/`Violations`/`QueryCache.get_or_compute`, `vein.test` typed JSON + `@inline with_live_tcp`/`with_live_unix`, standalone `.Git` `vein new`, `vein guide realtime`, and zero-FP `vein doctor`.
 - **`M3.5` (Done, `v0.1.0` Release Gate):** adversarial security & ASan/UBSan/VM-fuzz suite (`pkg/vein/http/security_tests.blood`, `scripts/security-check.sh`, `SECURITY.md`), reproducible 2×3 benchmarks (Vein `--release --opt 3` vs. Go `net/http` & Rust Axum in `benchmarks/` + `docs/benchmarks.md`), authenticated `pkg/sql` (`sql.sqlite`) CRUD example (`examples/tasks-api`, `vein guide db`), and `LICENSE`/`CHANGELOG.md`/`vein --version`.
 - **`M3.6` (Shipped in `v0.1.0`, polish in `v0.1.1`, `ADR-022` superseding `ADR-020`):** static-first pure-Blood documentation site in `site/` (`vein-docs`) using Blood `md`/`html`/`syntax`/`mermaid`/`color` + `http.Response.html` + `http.serve_file` (`.Worker`), `SiteSnapshot`, unified client-side subsequence search (`#vein-search-index`), `Accept: text/markdown` in local preview (`Vary: Accept`), `/llms.txt`, `/llms-full.txt`, and `--export-static <dir>` on GitHub Pages.
-- **Post-`v0.4.0` Planned Milestones (`v0.5.0`–`v0.7.0`) & Backlog:** `v0.5.0` everyday HTTP/startup DX & `/readyz` dependency checks (`#79`, `#81`), `v0.6.0` thin outbound HTTP JSON/BFF error helpers (`#80`), and `v0.7.0` graceful `pkg/schedule` background workers & shared runtime seam (`#78`), followed by Backlog tracks (`vein.grpc` `#2`, code-first `vein.gql` `#5`, and optional multi-replica Redis `#10`; SQL apps use Blood `pkg/sql` directly).
+- **Post-`v0.5.0` Planned Milestones (`v0.6.0`–`v0.7.0`) & Backlog:** `v0.5.0` shipped Blood `0.0.30` (`#85`), framework-owned `/healthz` & `/readyz` + `ReadinessCheck` (`#79`), `exit_on_startup`, W3C `ProblemBody.trace_id` isolation, `with_conditional_etag`, and the WAL SQLite DB actor (`#81`, `ADR-027`). Next up: `v0.6.0` thin outbound HTTP JSON/BFF error helpers (`#80`), and `v0.7.0` graceful `pkg/schedule` background workers & shared runtime seam (`#78`), followed by Backlog tracks (`vein.grpc` `#2`, code-first `vein.gql` `#5`, and optional multi-replica Redis `#10`; SQL apps use Blood `pkg/sql` directly).
 
 ---
 

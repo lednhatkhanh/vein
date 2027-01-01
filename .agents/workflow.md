@@ -16,8 +16,8 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
   - `v0.1.1 — Docs Polish & Post-Launch` (closed)
   - `v0.2.0 — Framework Boundary, Multi-Pod Caching & Standard Web Ergonomics` (closed)
   - `v0.3.0 — Blood 0.0.26 Upgrade, Unified Decoding, Core HTTP/OpenAPI & Governance` (`#53`–`#58`, closed)
-  - `v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary & Stopgap Retirement` (`#69`–`#72`, shipped)
-  - `v0.5.0 — Everyday HTTP, Startup DX & /readyz Checks` (`#79`, `#81`, `needs-spec`)
+  - `v0.4.0 — Blood 0.0.28 Upgrade, ADR-026 Security Boundary & Stopgap Retirement` (`#69`–`#72`, closed)
+  - `v0.5.0 — Blood 0.0.30 Upgrade, Everyday HTTP, Startup DX & /readyz Checks` (`#85`, `#79`, `#81`, shipped)
   - `v0.6.0 — Outbound HTTP Safety & BFF Client Ergonomics` (`#80`, `needs-spec`)
   - `v0.7.0 — Background Workers, Scheduled Jobs & Shared Runtime` (`#78`, `needs-spec`)
   - `Backlog — Future Tracks` (`vein.grpc` `#2`, `vein.gql` `#5`, Redis `#10`)
@@ -32,7 +32,7 @@ Repo-specific configuration for Antigravity workflows, the Elephant-Goldfish Mod
 ## Architectural Memory
 
 - **Design Specs (EGM):** `docs/designs/<slug>.md` (see `docs/designs/README.md`)
-- **ADRs:** `docs/DECISIONS.md` (`ADR-001`–`ADR-026`)
+- **ADRs:** `docs/DECISIONS.md` (`ADR-001`–`ADR-027`)
 - **Principles & 10-Point Gate:** `docs/PHILOSOPHY.md`
 - **Strategic Roadmap:** `ROADMAP.md` (links to GitHub Milestones & Issues; do not duplicate live checkboxes)
 - **Blood Mechanics & Pitfalls:** `docs/spike-notes.md` and `skills/vein/SKILL.md` (`<= 250` lines)

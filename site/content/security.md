@@ -1,4 +1,4 @@
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.28`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.30`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
 Vein keeps your production attack surface small by terminating **TLS, HTTP/2, HTTP/3, and edge auth** at a battle-tested reverse proxy (**Caddy**, **Envoy `v1.40+`**, or **nginx**), while hardening cookies, CSRF, CORS, redirects, static files, and logs inside your app.
 
@@ -53,7 +53,8 @@ The `production-proxy` preset also includes a hardened Deployment template cover
 | Cross-site request forgery (CSRF) | `AuthLayer` enforces `CsrfMode` (`.Auto`, `.RequireBrowserOrigin`, `.Exempt`) before `.Public` short-circuiting |
 | Insecure session cookies | `CookiePolicy` enforces `__Host-` prefix + `HttpOnly; Secure; SameSite=Lax; Path=/` in `Production` |
 | Open redirects | `vein.http.redirect` allows only single-leading-slash relative paths without control bytes |
-| Dotfile leaks | Blood `0.0.28` `http.serve_file` defaults to `DotfilePolicy.Forbid` + `SymlinkPolicy.Forbid` and returns uniform `404` for `.env` / `%2eenv` / `%252eenv` / symlinks |
+| Dotfile leaks | Blood `0.0.30` `http.serve_file` defaults to `DotfilePolicy.Forbid` + `SymlinkPolicy.Forbid` and returns uniform `404` for `.env` / `%2eenv` / `%252eenv` / symlinks |
+| Probe & startup secret leaks | Framework-owned `/readyz` returns opaque JSON with `Cache-Control: no-store`; `vein.readiness`, `otlp.blood`, and `exit_on_startup` scrub multi-URL credentials/queries, `Bearer`/`Basic` tokens, and CRI bytes; `ProblemBody.trace_id` never echoes `Error.Internal.detail` |
 | MIME sniffing | Unconditional `X-Content-Type-Options: nosniff` on every response (including SSE `200` and WS `101`) |
 | Cross-site WebSocket hijacking | `WsOptions.allowed_origins` must list exact origins (never `"*"`) |
 | Oversized request bodies | Pre-buffering `413 Content Too Large` (aligned with Layer 0 `1MiB` proxy caps) + zero-body/WS route caps |
@@ -61,14 +62,14 @@ The `production-proxy` preset also includes a hardened Deployment template cover
 
 ## 4. Three-Tier Crypto & TLS Boundary
 
-Blood `0.0.28` turns TLS and cryptography into explicit effect services (`tls.Tls` with `tls.Disabled` vs `tls.Unaudited` vs `tls.awslc`, and `crypto.Crypto` with `crypto.Unaudited` vs `crypto.awslc`). Vein enforces a three-tier security boundary via `vein doctor --strict`:
+Blood `0.0.30` turns TLS and cryptography into explicit effect services (`tls.Tls` with `tls.Disabled` vs `tls.Unaudited` vs `tls.awslc`, and `crypto.Crypto` with `crypto.Disabled` vs `crypto.Unaudited` vs `crypto.awslc`). Vein enforces a three-tier security boundary via `vein doctor --strict`:
 
 - **Hard-banned everywhere (`exit 2`):**
   - Unaudited **TLS** and **QUIC/HTTP3**: `tls.Unaudited`, `tls.openssl`, `tls.awslc`, `tls.Tls.<op>`, `http.tls`, `http.h3`, `quic`/`quic.*`, custom `: tls.Tls` layers, native `pkg/http` TLS hooks (`run_tls*`, `http.accept_tls(`, `http.ReactorTls`, `http.H2Socket`, `http.sse_request_tls(`, `http.request_text_tls(`, `http.Socket.from_tls(`, `http.Socket.handshake(`, `http.HttpStream.open_tls`, `http.Duplex.from_tls(`, `http.Tls.connect`, `http.tls.Live`), and all `tls.*` dependencies/grants other than exact `tls` (for `tls.Disabled`) or non-FFI transitive `tls`/`tls.io` grants.
   - **C-FFI AWS-LC providers (`allow_ffi: true`):** `crypto.awslc`, `tls.awslc`, `allow_ffi: true` on crypto/TLS `Grant`s (plus CI rejection of any `awslc` or `allow_ffi` entry in `package.lock`) — Vein stays pure-Blood with zero C-FFI attack surface.
-  - **Other unaudited crypto & primitives:** `crypto.openssl`, `crypto.Crypto.<op>`, `bls`, `kzg`, `merkle`, `secp256k1`, `std.hash.blake3`/`std.hash.Blake3`, `std.crypto.Secret.ed25519_*`, custom `: crypto.Crypto` layers (except test stubs under `pkg/vein/auth/*_tests.blood`), and manifest `rename:` aliases on `tls`, `crypto`, or `http`.
-- **Safe & silent everywhere:** `tls.Disabled` (absorbed internally by `vein.http`'s WebSocket transport so plaintext services never need a `tls` dependency), `http.TlsNone`, `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`, and `std.Redacted<T>`.
-- **Opt-in pre-audit advisory (warning, `exit 0`):** Pure-Blood `crypto` / `crypto.Unaudited` (used by opt-in `vein.auth` JWT verification/signing or `sql.pg` SCRAM-SHA-256) and `vein.auth` itself emit `pre_audit_blood_crypto` / `pre_audit_vein_auth` advisory warnings in `vein doctor --strict` and a `Production` startup `Warn` log while awaiting formal external audit — see [Auth, Sessions & JWTs](/docs/auth).
+  - **Other unaudited crypto & primitives:** `crypto.openssl`, `crypto.Crypto.<op>`, `bls`, `kzg`, `merkle`, `secp256k1`, `std.hash.blake3`/`std.hash.Blake3`, `std.crypto.Secret.ed25519_*`, all custom `: crypto.Crypto` layers, and manifest `rename:` aliases on `tls`, `crypto`, or `http`.
+- **Safe & silent everywhere:** `tls.Disabled` (absorbed internally by `vein.http`'s WebSocket transport so plaintext services never need a `tls` dependency), `crypto.Disabled` (fail-closed test provider), `http.TlsNone`, `std.crypto.SipKey`, `std.crypto.Secret`, `std.crypto.SecretBytes`, `std.crypto.Wipe`, and `std.Redacted<T>`.
+- **Opt-in pre-audit advisory (warning, `exit 0`):** Stateless per-file `crypto.Unaudited` (used by opt-in `vein.auth` JWT verification/signing or `sql.pg` SCRAM-SHA-256) and `vein.auth` itself emit `pre_audit_blood_crypto` / `pre_audit_vein_auth` advisory warnings in `vein doctor --strict` and a `Production` startup `Warn` log while awaiting formal external audit — see [Auth, Sessions & JWTs](/docs/auth).
 
 ## 5. Run `vein doctor --strict` in CI
 
@@ -82,11 +83,11 @@ vein doctor --strict --json
 
 ## 6. Supported Platforms & Security Gate
 
-| Target | OS Floor | CPU Floor (Blood `v0.0.28`) | Notes |
+| Target | OS Floor | CPU Floor (Blood `v0.0.30`) | Notes |
 |---|---|---|---|
 | `linux-x86_64` | Ubuntu 24.04+ (`glibc 2.39+`) | `x86-64-v3` | Full CI + release CLI + deep VM `--fuzz` |
-| `linux-arm64` | Ubuntu 24.04+ (`glibc 2.39+`) | `Armv8.2+dotprod` | Release CLI built with `BLOOD_CPU=generic` |
-| `macos-arm64` | macOS 15+ (Apple Silicon) | Apple Silicon | Full CI + release CLI |
+| `linux-arm64` | Ubuntu 24.04+ (`glibc 2.39+`, Clang `>= 18`) | `Armv8.2+dotprod` | Release CLI built with `BLOOD_CPU=generic` |
+| `macos-arm64` | macOS 15+ (Apple Silicon, Apple Clang `>= 17`) | Apple Silicon | Full CI + release CLI |
 
 Windows and `macos-x86_64` are **not supported**.
 

@@ -5,21 +5,24 @@ Fast, deterministic tests shouldn't require binding random ports or sprinkling `
 `with_app` compiles your routes once per test block and exercises both `.Inline` and `.Worker` lanes deterministically with `Clock.Test` and `Random.Fixed`:
 
 ```blood
-let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true })
+let h = vein.test.Harness.new(vein.test.HarnessConfig { ready: true, readiness_max_stale_ms: .Some(5_000u64) })
 defer h.close()
 
 provide {
     std.sys.Clock.Test,
     std.sys.Random.Fixed,
     vein.test.Harness.Runtime(h),
-    TaskStore.Sqlite(db_path, db_lock),
+    TaskStore.Actor(db),
+    TaskReadiness(db),
     vein.http.Authenticator.None,
     vein.http.ProxyAuth(auth_cfg),
-    TasksDispatcher(qc),
+    TasksDispatcher(qc, search_route),
     vein.http.AuthLayer(policy),
 } {
     vein.test.with_app(h) { app =>
         vein.test.expect_status(app.get("/healthz"), 200u16)?
+        assert h.poll_readiness()
+        vein.test.expect_status(app.get("/readyz"), 200u16)?
         vein.test.expect_problem(app.get("/tasks"), 401u16, "unauthenticated")?
 
         let created_res = app.call(
@@ -28,7 +31,7 @@ provide {
                 .header("X-Auth-Subject", "alice")
                 .header("X-Auth-Scopes", "tasks:read tasks:write")
                 .header("Content-Type", "application/json")
-                .body_json("{\"title\":\"Ship Vein v0.4.0\"}")
+                .body_json("{\"title\":\"Ship Vein v0.5.0\"}")
         )
         let created = vein.test.expect_json<Task>(created_res, 201u16)?
         assert created.owner == "alice"
@@ -62,7 +65,7 @@ provide {
     vein.test.Harness.Runtime(h),
     vein.http.Authenticator.None,
     vein.test.StaticAuth(alice, "bearer"),
-    TasksDispatcher(qc),
+    TasksDispatcher(qc, search_route),
     vein.http.AuthLayer(policy),
 } {
     vein.test.with_app(h) { app =>

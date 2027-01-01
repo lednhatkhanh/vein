@@ -100,10 +100,7 @@ Vein handles protocol invariants automatically: client masking (`1002`), fragmen
 ## 4. Wire `WsHub` & `SseHub` (`main.blood`)
 
 ```blood
-let sip_key = match try std.crypto.SipKey.random() {
-    .Ok(k) => k,
-    .Err(_) => return 1u8,
-}
+let sip_key = svc.sip_key()
 let ws_hub = vein.http.WsHub.new(sip_key)
 defer ws_hub.close()
 provide {
