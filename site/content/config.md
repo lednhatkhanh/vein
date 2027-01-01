@@ -33,17 +33,32 @@
 
 ## Read Secrets Safely (`env_secret`)
 
+Combine `vein.config.env_secret` with `vein.http.exit_on_startup` inside `priv fn run()` so missing or blank secrets fail fast with a scrubbed `stderr` diagnostic and exit code `2`:
+
 ```blood
-let jwt_secret = match try vein.config.env_secret("JWT_SIGNING_KEY") {
-    .Ok(s) => s,
-    .Err(e) => {
-        std.sys.Stdio.eprintln("auth-api: ${e.message()}")
-        return 2u8
-    },
+priv fn run() -> u8 needs { ... } fails { vein.core.Error } {
+    let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+        name: "auth-api",
+        registry: .Some(auth_registry()),
+    })? {
+        .Run(s) => s,
+        .Exported => return 0u8,
+    }
+    defer svc.release()
+
+    let jwt_secret = vein.config.env_secret("JWT_SIGNING_KEY")?
+    // ...
+    svc.serve()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        vein.http.exit_on_startup("auth-api", try run())
+    }
 }
 ```
 
-`env_secret` returns a `vein.config.NonEmptySecret` (wrapping `std.Redacted<str>`) — blank values fail fast at startup, and accidental formatting never prints the secret value.
+`env_secret` returns a `vein.config.NonEmptySecret` (wrapping `std.Redacted<str>`) — blank values fail fast at startup (exit `2`), and accidental formatting never prints the secret value.
 
 ## Debug Config Sources Without Leaking Secrets
 

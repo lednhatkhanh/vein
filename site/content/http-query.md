@@ -39,7 +39,7 @@ pub fn notes_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
 
 ## 3. Cache Safely Across Single or Multiple Pods
 
-Construct `QueryCache.new(sip_key, svc.query_cache_config())` **after** `ServiceRuntime.init` (sized via `VEIN_QUERY_CACHE_MAX_BYTES`).
+Construct `QueryCache.new(svc.sip_key(), svc.query_cache_config())?` **after** `ServiceRuntime.init` (sized via `VEIN_QUERY_CACHE_MAX_BYTES`).
 
 How Vein handles **multi-pod deployments** cleanly:
 - **Pod-local cache:** `QueryCache` keeps hot results inside each pod keyed by `(route_id, epoch, SipHash(framed inputs))`.

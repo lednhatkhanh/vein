@@ -88,7 +88,7 @@ provide {
     http.SseHub.None,
     vein.http.Authenticator.None,
     vein.http.ProxyAuth(auth_cfg),
-    TasksDispatcher(qc),
+    TasksDispatcher(qc, search_route),
     vein.http.AuthLayer(policy),
 } {
     svc.serve()
@@ -186,7 +186,7 @@ vein.http.routes_from_registry(auth_registry(), [
 
 ## 4. In-App JWTs (`vein.auth`)
 
-Load signing secrets straight from the environment with `vein.config.env_secret`, split signing vs verifying keys, and specify accepted audiences explicitly. On Blood `0.0.28`, JWT init/signing/verification (`JwtConfig.init`, `sign_jwt`, `verify_jwt`, `JwtAuth`) require `needs { crypto.Crypto }`, which your `main()` supplies explicitly with `provide { crypto.Unaudited }` (whereas `PasswordHasher` and `SessionAuth` use `std.crypto` directly and do **not** require `crypto.Crypto`):
+Load signing secrets straight from the environment with `vein.config.env_secret`, split signing vs verifying keys, and specify accepted audiences explicitly. On Blood `0.0.30`, JWT init/signing/verification (`JwtConfig.init`, `sign_jwt`, `verify_jwt`, `JwtAuth`) require `needs { crypto.Crypto }`, which your `main()` supplies explicitly with `provide { crypto.Unaudited }` (whereas `PasswordHasher` and `SessionAuth` use `std.crypto` directly and do **not** require `crypto.Crypto`):
 
 ```blood
 // Inside provide { crypto.Unaudited } { ... }
@@ -258,7 +258,7 @@ provide {
     vein.test.Harness.Runtime(h),
     vein.http.Authenticator.None,
     vein.test.StaticAuth(alice, "bearer"),
-    TasksDispatcher(qc),
+    TasksDispatcher(qc, search_route),
     vein.http.AuthLayer(policy),
 } {
     vein.test.with_app(h) { app =>

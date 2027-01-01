@@ -1,7 +1,7 @@
 # Vein v0.5.0 — Blood 0.0.30 Upgrade, Pluggable `/readyz` Readiness Checks & Everyday HTTP/SQL Ergonomics
 
 *   **Author:** Khanh Le (@lednhatkhanh)
-*   **Status:** Accepted
+*   **Status:** Implemented (`v0.5.0`)
 *   **Date:** 2027-01-01
 *   **Linked Milestone / Issues:** `v0.5.0 — Everyday HTTP, Startup Ergonomics & /readyz Checks` ([`#85`](https://github.com/lednhatkhanh/vein/issues/85), [`#79`](https://github.com/lednhatkhanh/vein/issues/79), [`#81`](https://github.com/lednhatkhanh/vein/issues/81))
 

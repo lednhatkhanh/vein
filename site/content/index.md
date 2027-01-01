@@ -1,17 +1,17 @@
 # Vein
 
-> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.28`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
+> **Pre-alpha — do not use in production.** Both **Vein** and **Blood (`v0.0.30`)** are pre-alpha and moving fast. Breaking changes can happen at any time with zero backwards-compatibility shims.
 
-Build fast, explicit backend services in **Blood `v0.0.28`** without hidden globals, silent magic, or guesswork.
+Build fast, explicit backend services in **Blood `v0.0.30`** without hidden globals, silent magic, or guesswork.
 
-Vein gives you **RFC 10008 HTTP `QUERY`** with multi-pod caching, everyday **forms / params / static files**, **Server-Sent Events & WebSockets**, **OpenAPI `3.2.0`**, **all-ingress Auth & CSRF**, **redacted structured logs**, **opt-in OTLP tracing**, and **5-stage graceful shutdown** — all under explicit Blood capability ceilings.
+Vein gives you **RFC 10008 HTTP `QUERY`** with multi-pod caching, everyday **forms / params / conditional `ETag`/`304` / static files**, **framework-owned `/healthz` & `/readyz` probes**, **Server-Sent Events & WebSockets**, **OpenAPI `3.2.0`**, **all-ingress Auth & CSRF**, **redacted structured logs**, **opt-in OTLP tracing**, and **5-stage graceful shutdown** — all under explicit Blood capability ceilings.
 
-**Current release:** `v0.4.0` · MIT License · terminate TLS & edge JWT externally (Caddy, Envoy `v1.40+`, nginx).
+**Current release:** `v0.5.0` · MIT License · terminate TLS & edge JWT externally (Caddy, Envoy `v1.40+`, nginx).
 
 ## Start Here
 
-- [Quickstart](/docs/quickstart) — build and run a Vein `v0.4.0` API in five minutes
-- [What's New & Upgrading](/docs/upgrading) — `v0.4.0` highlights and Before/After migration guide
+- [Quickstart](/docs/quickstart) — build and run a Vein `v0.5.0` API in five minutes
+- [What's New & Upgrading](/docs/upgrading) — `v0.5.0` highlights and Before/After migration guide
 - [How Vein Works](/docs/architecture) — request lifecycle, packages, and explicit capabilities
 - [AI Agents & `SKILL.md`](/docs/agent-setup) — give coding agents live Vein signatures and `/llms.txt`
 

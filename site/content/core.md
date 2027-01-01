@@ -8,7 +8,7 @@ Describe types, endpoints, parameters, and probes once. Vein uses the exact same
 namespace tasks_api
 
 pub fn tasks_registry() -> vein.core.Registry {
-    let reg = vein.core.Registry.new("tasks-api", "0.4.0")
+    let reg = vein.core.Registry.new("tasks-api", "0.5.0")
     reg.add_probes() // /healthz and /readyz
 
     reg.add_type(vein.core.TypeDef.output("Task", [
@@ -87,17 +87,18 @@ Fail with a domain error anywhere in your handler — Vein maps it straight to t
 | `vein.core.rate_limited(retry_after_secs)` | `429` | Rate limit exceeded (`Retry-After` attached) |
 | `vein.core.unavailable(msg)` | `503` | Downstream busy or draining |
 | `vein.core.timeout(msg)` | `504` | Upstream timeout |
-| `vein.core.internal(trace_id)` | `500` | Unexpected failure (`trace_id` is returned in `problem+json` — never pass secrets or raw internal errors) |
+| `vein.core.internal(detail = "")` | `500` | Unexpected failure (`detail` is redacted on the wire under `ProblemPolicy.Redact`; `ProblemBody.trace_id` always comes from W3C `ctx.trace_id_hex()`) |
 
 ## 4. Read Request Metadata from `Context`
 
-`vein.core.Context` is passed explicitly to every handler — zero thread-locals to lose across async work:
+`vein.core.Context` is passed explicitly to every handler — zero thread-locals to lose across async work. Use `ctx.correlation_id()` for server-side structured log correlation (returns the W3C trace ID when traced, or `ctx.request_id` otherwise):
 
 ```blood
-let trace_id = match ctx.trace {
-    .Some(sc) => sc.trace_id.to_hex(),
-    .None => ctx.request_id.clone(),
-}
+std.Log.error("tasks.store_error", [
+    .Str("op", "get"),
+    .Str("detail", detail),
+    .Str("correlation_id", ctx.correlation_id()),
+])
 ```
 
 Use `vein.http.require_principal(ctx)?` or `vein.http.require_scope(ctx, "tasks:write")?` to inspect the authenticated caller attached by `AuthLayer`.

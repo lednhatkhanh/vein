@@ -1,6 +1,6 @@
 namespace vein.cli
 
-pub const VEIN_VERSION: str = "0.4.0"
+pub const VEIN_VERSION: str = "0.5.0"
 
 @derive(Copy)
 priv struct CliCmds {

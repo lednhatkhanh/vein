@@ -3,6 +3,41 @@
 All notable changes to Vein are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2027-01-01
+
+Pre-alpha release upgrading directly to **Blood `v0.0.30`** (`#76630ce8`, store vintage `#0a10e4f8`), introducing **framework-owned `/healthz` and `/readyz` probes** with opt-in background **`ReadinessCheck`** polling leases, **`vein.http.exit_on_startup`** fail-loud startup error reporting, **`Context.correlation_id()`** & W3C **`ProblemBody.trace_id`** isolation, RFC 9110 **`with_conditional_etag`** (`GET`/`HEAD` `ETag`/`304`) with multi-line `Vary` merging and `HEAD` `bytes_out = 0`, and a **long-lived WAL `sql.sqlite.Open` DB actor** in `examples/tasks-api` (`docs/designs/vein-v050-roadmap.md`, `ADR-027`, Issues `#85`, `#79`, `#81`).
+
+### Added
+- **Framework-owned `/healthz` & `/readyz` probes + `ReadinessCheck` (`#79`, `ADR-027`):**
+  - `pkg/vein/http/readiness.blood`: `shareable service ReadinessCheck`, `ReadinessOptions`, `poll_readiness_once`, and `ServiceRuntime`-owned background `run_readiness_loop` (Stage-1 `LifecycleHandle.draining_source()` wake, single-snapshot monotonic-clock lease, fail-closed on staleness/clock rollback/draining, throttled scrubbed `vein.readiness` warnings & `readiness.recovered` logs, fail-fast default-sentinel guard when `readiness` is enabled without a custom `ReadinessCheck`).
+  - `execute_request_compiled` intercepts `PROBE_HEALTH_ID` / `PROBE_READY_ID` directly before `AuthLayer` and `Dispatcher` with `Cache-Control: no-store`, `vein.readiness.status` span attribute, and `SpanStatus.Error` on `503`; `CompiledRoutes.compile` enforces probe-ID invariants.
+  - `vein.test.Harness`: `HarnessConfig.readiness_max_stale_ms`, `Harness.poll_readiness()`, and `LifecycleHandle` threaded through `App` and `TestExchange`.
+- **Canonical startup exit helper & `ServiceRuntime.sip_key` (`#81`, `ADR-027`):**
+  - `vein.http.exit_on_startup(service_name, res)` (`Stdio`-only) mapping config/input/auth variants to exit `2` and runtime/IO/internal variants to exit `1`, scrubbing output with multi-URL/auth-scheme/CRI `sanitize_diagnostic_detail`.
+  - `vein.http.ServiceRuntime.sip_key()` exposing the CSPRNG `SipKey` generated during `ServiceRuntime.init` for `QueryCache.new`, `WsHub.new`, and `SseHub.MemoryWithKey`.
+- **Core correlation & RFC 9110 conditional `GET`/`HEAD` `ETag`/`304` (`#81`, `ADR-027`):**
+  - `vein.core.Context.correlation_id()` (`trace_id_hex() ?? request_id`) for server-side structured log correlation.
+  - `pkg/vein/http/conditional.blood`: `with_conditional_etag(req, move res, etag = .None)` for `200` `GET`/`HEAD` responses (zero-copy `res.body.as_bytes()`, skipping `no-store`, `Set-Cookie`, `Vary: *`, invalid/duplicate `ETag`, and `Body.SizedEmpty`; preserving multi-line RFC 9110 §15.4.5 headers on `304`).
+- **Long-lived WAL SQLite DB actor & Postgres guides (`#81`):**
+  - `examples/tasks-api`: single long-lived WAL `sql.sqlite.Open` DB actor (`readers: 0u64`, `busy_ms: 1_500u64`, `stmt_cache: .Lru { cap: 64u64 }`, bounded 64-slot `Channel<DbCommand>`, `Channel.close_drain`), `TaskReadiness`, `with_conditional_etag` (`Cache-Control: private, no-cache`), handler-boundary `tasks.store_error` logging (`ctx.correlation_id()`), and hermetic `--export-openapi` testing.
+  - `examples/auth-api/app.blood`: handler-boundary `auth.internal_error` logging with `ctx.correlation_id()`.
+  - Multi-line `vein guide db` and updated `site/content/{data-sql,http-lanes,quickstart,web}.md` covering SQLite actors, Postgres `sql.pg.Pool` (`pkg/pool`, `tls.Disabled`, `crypto.Unaudited`, `StmtCache.Off`, multi-replica DDL migrations), and scale-to-zero readiness tuning.
+- **`ADR-026` Tier 1 `crypto.Disabled` allowlist (`#85`):** `vein doctor --strict` adds `crypto.Disabled` to Tier 1 Clean Allowlist, moves `pre_audit_blood_crypto` to stateless per-file `crypto.Unaudited` checks, and removes the `allow_custom_crypto_layer` test exemption.
+
+### Changed
+- **Blood `0.0.30` toolchain upgrade (`#76630ce8`, store vintage `#0a10e4f8`, `#85`):** updated `workspace.blood`, `package.lock`, `.github/actions/setup-blood/action.yml` (verified 3-platform SHA-256s + non-Windows AArch64 Clang `>= 18` / Apple Clang `>= 17` floor), `vein new` scaffolds, and `scripts/check.sh`.
+- **Blood `0.0.29`–`0.0.30` API migrations (breaking):** migrated `log.OwnedRecord`/`OwnedField`/`OwnedValue` to `std.log.Record`/`OwnedField`/`Value` across `vein.log` and `vein.test`; migrated `jwt.Validation.require_aud` to `AudiencePolicy.RequireNonEmpty`; handled `http.Duplex.from_detached -> Result<http.Duplex, http.DetachedConn>` in `ws.blood` with explicit `rejected.close()` and WS permit release.
+- **`ServiceRuntime.init`, `ServiceInit` & `QueryCache.new` (breaking):** simplified `ServiceInit` to `Run(ServiceRuntime) | Exported`, changed `ServiceRuntime.init` and `QueryCache.new` to `fails { vein.core.Error }` (removing direct `Stdio.eprintln` from `init`; invalid config/readiness/`https://` OTLP now exit `2` via `exit_on_startup`), renamed `server.blood`'s internal `report_startup_error` to `log_and_report_bind_error`, and migrated all workspace callers.
+- **`Error.Internal` & `ProblemBody.trace_id` isolation (breaking):** replaced `Error.Internal { trace_id: str }` with `Error.Internal { detail: str = "" }` (`vein.core.internal(detail = "")`); populated `ProblemBody.trace_id` unconditionally from `ctx.trace_id_hex() ?? ""` under all `ProblemPolicy` modes (`Redact` emits `"an unexpected error occurred"`; `IncludeDetails` emits `detail` else `"internal error"`).
+
+### Removed
+- **Deleted `vein.http.dispatch_probe` & custom probe-ID parameters on `probe_routes()` (breaking):** `/healthz` and `/readyz` are now framework-owned; removed all `dispatch_probe` boilerplate from `vein new` scaffolds, `site/app.blood`, and all 4 examples.
+- Removed `examples/tasks-api`'s per-request `init_db` / `TaskStore.Sqlite` (`Mutex<bool>`) and trailing `trace_id` parameters on `TaskStore`.
+
+### Fixed
+- **Zero-allocation RFC 9110 `matches_if_none_match`:** hardened to scan all `If-None-Match` lines with zero heap allocations (`@budget(max_heap_allocs: 0)`), validating target quotes/CTLs/`0x7F` before `*`, enforcing strict uppercase `W/` with zero post-`W/` whitespace, and failing closed on invalid UTF-8 (`obs-text`).
+- **Multi-line `Vary` merging & `HEAD` `bytes_out = 0`:** updated `merge_vary_header` and `finalize_response` to collect across all `Vary` header lines; fixed `vein.access` to log `bytes_out = 0` on `HEAD` responses in both `execute_request_compiled` and `finish_early_response`.
+
 ## [0.4.0] - 2026-12-31
 
 Pre-alpha release upgrading directly to **Blood `v0.0.28`** (`#43475fb3`, store vintage `#b6a0044a`), codifying the **`ADR-026` three-tier security boundary** with stateless lexical allowlists and `grants:` auditing in `vein doctor --strict`, absorbing `tls.Disabled` inside `vein.http` so plaintext services stay `tls`-free, threading `needs { crypto.Crypto }` publicly on `vein.auth` JWT APIs, fixing the Blood `0.0.27` `unknown_service` OTel resource regression, retiring the `vein.http.serve_static` dotfile stopgap in favor of native `http.serve_file`, and hardening OTLP startup validation and steady-state retries (`docs/designs/vein-v040-roadmap.md`, Issues `#69`–`#72`, PRs `#73`–`#76`).
