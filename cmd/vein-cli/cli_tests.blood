@@ -110,6 +110,7 @@ test "vein new dry-run, runnable HTTP scaffold, and overwrite refusal (exit 3)" 
         assert !schema_src.contains(".Err(_) => ()")
         let main_src = std.sys.Fs.read_text("/ws/demo/main.blood")?
         assert main_src.contains("ServiceRuntime.init")
+        assert main_src.contains("exit_on_startup")
         assert !main_src.contains("dispatch_probe")
         assert !main_src.contains("http.Client.Host")
         assert scan_unaudited_crypto("/ws/demo/main.blood", main_src, "error").len() == 0u64
@@ -331,6 +332,7 @@ test "vein new production-proxy scaffold, .env.example, git URL preset rejection
         assert std.sys.Fs.read_text("/edge/.gitignore")?.contains(".env")
         let edge_main = std.sys.Fs.read_text("/edge/main.blood")?
         assert edge_main.contains("ServiceRuntime.init")
+        assert edge_main.contains("exit_on_startup")
         assert !edge_main.contains("http.Client.Host")
         std.sys.Stdio.Capture.clear_stdout()
 

@@ -99,32 +99,29 @@ priv layer BenchDispatcher(
     }
 }
 
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { vein.core.Error } {
+    let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+        name: "bench-vein",
+        probe_paths: ["/ping"],
+        unsample_probes: true,
+    })? {
+        .Run(s) => s,
+        .Exported => return 0u8,
+    }
+    defer svc.release()
+    let qc = vein.http.QueryCache.new(svc.sip_key(), svc.query_cache_config())?
+    defer { qc.close(); qc.release() }
+    provide {
+        vein.http.ServiceRuntime.Runtime(svc),
+        http.SseHub.None,
+        BenchDispatcher(qc),
+    } {
+        svc.serve()
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let sip_key = match try std.crypto.SipKey.random() {
-            .Ok(k) => k,
-            .Err(_) => return 1u8,
-        }
-        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
-            name: "bench-vein",
-            probe_paths: ["/ping"],
-            unsample_probes: true,
-        }) {
-            .Run(s) => s,
-            .Exit(code) => return code,
-        }
-        defer svc.release()
-        let qc = match try vein.http.QueryCache.new(sip_key, svc.query_cache_config()) {
-            .Ok(c) => c,
-            .Err(_) => return 1u8,
-        }
-        defer { qc.close(); qc.release() }
-        provide {
-            vein.http.ServiceRuntime.Runtime(svc),
-            http.SseHub.None,
-            BenchDispatcher(qc),
-        } {
-            svc.serve()
-        }
+        vein.http.exit_on_startup("bench-vein", try run())
     }
 }

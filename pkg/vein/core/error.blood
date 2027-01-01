@@ -21,7 +21,7 @@ pub enum Error {
     RateLimited { retry_after_secs: u64 }
     Timeout { message: str }
     Unavailable { message: str, retry_after_secs: Option<u64> = .None }
-    Internal { trace_id: str }
+    Internal { detail: str = "" }
 }
 
 pub fn invalid_input(code: str, message: str, fields: Vec<FieldViolation> = []) -> Error {
@@ -72,8 +72,8 @@ pub fn unavailable(message: str, retry_after_secs: Option<u64> = .None) -> Error
     .Unavailable { message: message.clone(), retry_after_secs }
 }
 
-pub fn internal(trace_id: str) -> Error {
-    .Internal { trace_id: trace_id.clone() }
+pub fn internal(detail: str = "") -> Error {
+    .Internal { detail: detail.clone() }
 }
 
 pub fn Error.code(err: Error) -> str {

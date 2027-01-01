@@ -1,0 +1,162 @@
+namespace vein.http
+
+/// Scans every `Name: Value` header line in `http.Response.headers` (case-insensitive on `target`)
+/// and returns all trimmed values in wire order.
+priv fn response_header_values(headers: str, target: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = headers.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        let line_end = pos
+        while line_end < n && headers.byte(line_end) != '\n' {
+            line_end += 1u64
+        }
+        let end_trim = if line_end > pos && headers.byte(line_end - 1u64) == '\r' {
+            line_end - 1u64
+        } else {
+            line_end
+        }
+        let colon: Option<u64> = for k in pos..end_trim {
+            if headers.byte(k) == ':' {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        match colon {
+            .Some(c) => {
+                let (nlo, nhi) = trim_ows_bounds(headers, pos, c)
+                if std.text.eq_ignore_ascii_case(headers[nlo..nhi], target) {
+                    let (vlo, vhi) = trim_ows_bounds(headers, c + 1u64, end_trim)
+                    out.push(headers[vlo..vhi].clone())
+                }
+            },
+            .None => (),
+        }
+        pos = if line_end < n { line_end + 1u64 } else { n }
+    }
+    out
+}
+
+priv fn is_304_preserved_header(name: str) -> bool {
+    std.text.eq_ignore_ascii_case(name, "cache-control")
+        || std.text.eq_ignore_ascii_case(name, "vary")
+        || std.text.eq_ignore_ascii_case(name, "expires")
+        || std.text.eq_ignore_ascii_case(name, "date")
+        || std.text.eq_ignore_ascii_case(name, "content-location")
+        || std.text.eq_ignore_ascii_case(name, "deprecation")
+        || std.text.eq_ignore_ascii_case(name, "sunset")
+}
+
+priv fn copy_304_headers(src_headers: str, move dst: http.Response) -> http.Response {
+    let out = move dst
+    let n = src_headers.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        let line_end = pos
+        while line_end < n && src_headers.byte(line_end) != '\n' {
+            line_end += 1u64
+        }
+        let end_trim = if line_end > pos && src_headers.byte(line_end - 1u64) == '\r' {
+            line_end - 1u64
+        } else {
+            line_end
+        }
+        let colon: Option<u64> = for k in pos..end_trim {
+            if src_headers.byte(k) == ':' {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        match colon {
+            .Some(c) => {
+                let (nlo, nhi) = trim_ows_bounds(src_headers, pos, c)
+                let hname = src_headers[nlo..nhi]
+                if is_304_preserved_header(hname) {
+                    let (vlo, vhi) = trim_ows_bounds(src_headers, c + 1u64, end_trim)
+                    out = out.with_added_header(hname.clone(), src_headers[vlo..vhi].clone())
+                }
+            },
+            .None => (),
+        }
+        pos = if line_end < n { line_end + 1u64 } else { n }
+    }
+    out
+}
+
+priv fn has_vary_wildcard(headers: str) -> bool {
+    let lines = response_header_values(headers, "vary")
+    for li in 0..lines.len() {
+        let parts = lines[li].split(",")
+        for pi in 0..parts.len() {
+            if parts[pi].trim() == "*" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Applies RFC 9110 weak/strong `ETag` and `If-None-Match` `304 Not Modified` handling to `200` `GET`/`HEAD` responses.
+///
+/// Safety guards (returns `res` untouched):
+/// - non-`GET`/non-`HEAD` requests or non-`200` responses
+/// - responses with `Cache-Control: no-store` (on any line), `Set-Cookie`, or `Vary: *`
+/// - invalid explicit `etag` argument, or duplicate/malformed pre-existing `ETag` when `etag == .None`
+/// - `http.Body.SizedEmpty(_)` when no `ETag` is supplied or pre-existing (never hashes 0 bytes for `HEAD`)
+///
+/// Does not synthesize `Cache-Control`; authenticated routes should explicitly set `Cache-Control: private, no-cache`.
+pub fn with_conditional_etag(
+    req: http.Request,
+    move res: http.Response,
+    etag: Option<str> = .None,
+) -> http.Response {
+    if (req.method() != .Get && req.method() != .Head) || res.status != 200u16 {
+        return res
+    }
+    let cc_lines = response_header_values(res.headers, "cache-control")
+    for ci in 0..cc_lines.len() {
+        if has_cache_directive(.Some(cc_lines[ci].clone()), "no-store") {
+            return res
+        }
+    }
+    if response_header_values(res.headers, "set-cookie").len() > 0u64 {
+        return res
+    }
+    if has_vary_wildcard(res.headers) {
+        return res
+    }
+
+    let tag: str = match etag {
+        .Some(explicit) => {
+            if !is_valid_entity_tag(explicit) {
+                return res
+            }
+            let (lo, hi) = trim_ows_bounds(explicit, 0u64, explicit.len())
+            explicit[lo..hi].clone()
+        },
+        .None => {
+            let existing = response_header_values(res.headers, "etag")
+            if existing.len() > 1u64 {
+                return res
+            } else if existing.len() == 1u64 {
+                if !is_valid_entity_tag(existing[0]) {
+                    return res
+                }
+                existing[0].clone()
+            } else {
+                if res.body is .SizedEmpty(_) {
+                    return res
+                }
+                compute_weak_etag(res.status, res.content_type, res.body.as_bytes())
+            }
+        },
+    }
+
+    if matches_if_none_match(req, .Some(tag.clone())) {
+        let out = copy_304_headers(res.headers, http.Response.empty(304u16))
+        return out.with_header("ETag", tag)
+    }
+    res.with_header("ETag", tag)
+}

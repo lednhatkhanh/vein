@@ -60,6 +60,12 @@ pub fn Context.trace_id_hex(ctx: Context) -> Option<str> {
     }
 }
 
+/// Returns the W3C trace ID hex string when a trace context is active, or `ctx.request_id` otherwise.
+/// Intended for server-side structured log correlation (not an `X-Correlation-Id` HTTP header).
+pub fn Context.correlation_id(ctx: Context) -> str {
+    ctx.trace_id_hex() ?? ctx.request_id.clone()
+}
+
 pub fn Context.span_id_hex(ctx: Context) -> Option<str> {
     match ctx.trace {
         .Some(sc) => .Some(sc.span_id.to_hex()),

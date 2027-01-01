@@ -1,27 +1,27 @@
 namespace realtime_chat
 
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { vein.core.Error } {
+    let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+        name: "realtime-chat",
+        registry: .Some(chat_registry()),
+    })? {
+        .Run(s) => s,
+        .Exported => return 0u8,
+    }
+    defer svc.release()
+    let ws_hub = vein.http.WsHub.new(svc.sip_key())
+    defer ws_hub.close()
+    provide {
+        vein.http.ServiceRuntime.Runtime(svc),
+        http.SseHub.MemoryWithKey(svc.sip_key(), http.SseHubConfig {}),
+        ChatDispatcher(ws_hub),
+    } {
+        svc.serve()
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let sip_key = match try std.crypto.SipKey.random() {
-            .Ok(k) => k,
-            .Err(_) => return 1u8,
-        }
-        let ws_hub = vein.http.WsHub.new(sip_key)
-        defer ws_hub.close()
-        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
-            name: "realtime-chat",
-            registry: .Some(chat_registry()),
-        }) {
-            .Run(s) => s,
-            .Exit(code) => return code,
-        }
-        defer svc.release()
-        provide {
-            vein.http.ServiceRuntime.Runtime(svc),
-            http.SseHub.MemoryWithKey(sip_key, http.SseHubConfig {}),
-            ChatDispatcher(ws_hub),
-        } {
-            svc.serve()
-        }
+        vein.http.exit_on_startup("realtime-chat", try run())
     }
 }

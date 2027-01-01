@@ -41,19 +41,26 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
     let snapshot = build_site_snapshot(content_root)
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
-            name: "vein-docs",
-        }) {
-            .Run(s) => s,
-            .Exit(code) => return code,
-        }
-        defer svc.release()
-        provide {
-            vein.http.ServiceRuntime.Runtime(svc),
-            http.SseHub.None,
-            DocsDispatcher(snapshot, static_root),
-        } {
-            svc.serve()
-        }
+        vein.http.exit_on_startup("vein-docs", try run_docs(snapshot, static_root))
+    }
+}
+
+priv fn run_docs(
+    snapshot: SiteSnapshot,
+    static_root: str,
+) -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { vein.core.Error } {
+    let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+        name: "vein-docs",
+    })? {
+        .Run(s) => s,
+        .Exported => return 0u8,
+    }
+    defer svc.release()
+    provide {
+        vein.http.ServiceRuntime.Runtime(svc),
+        http.SseHub.None,
+        DocsDispatcher(snapshot, static_root),
+    } {
+        svc.serve()
     }
 }
