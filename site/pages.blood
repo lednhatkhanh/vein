@@ -586,7 +586,7 @@ pub fn build_search_index_json(rendered: [RenderedPage]) -> str {
     w.field_str("title", "Performance & Benchmarks")
     w.field_str("group", "SITE")
     w.field_str("url", "/benchmarks")
-    w.field_str("summary", "2x3 benchmarks vs Go net/http and Rust Axum: 103,229 RPS GET /ping, 6.2 MiB RSS.")
+    w.field_str("summary", "2x3 benchmarks vs Go net/http and Rust Axum: 104,288 RPS GET /ping, 6.2 MiB RSS.")
     w.field_str("kind", "page")
     w.end_object()
     for i in 0..rendered.len() {
@@ -649,7 +649,7 @@ pub fn render_llms_txt(pages: [DocPage]) -> str {
     buf.push_str("# Vein\n\n> Agent-first, human-ergonomic backend framework for Blood v0.0.30 (v0.5.0, pre-alpha — do not use in production; breaking changes can happen anytime; Blood is also pre-alpha and moving fast).\n\n")
     buf.push_str("## Top-Level Endpoints\n\n")
     buf.push_str("- [Home](/index.md): Overview, routing, RFC 10008 QUERY, auth, realtime SSE/WS, and benchmarks.\n")
-    buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (103,229 RPS GET /ping, 6.2 MiB RSS).\n")
+    buf.push_str("- [Benchmarks](/benchmarks.md): Reproducible 2x3 benchmarks vs Go net/http and Rust Axum (104,288 RPS GET /ping, 6.2 MiB RSS).\n")
     buf.push_str("- [Guides](/guides.md): Task-oriented guides index mirrored in `vein guide <topic>`.\n")
     buf.push_str("- [Packages](/packages.md): Choose the right Vein v0.5.0 packages for your service.\n")
     buf.push_str("- [Full Documentation Bundle](/llms-full.txt): Combined Markdown corpus for coding agents.\n\n")

@@ -23,6 +23,7 @@ Pre-alpha release upgrading directly to **Blood `v0.0.30`** (`#76630ce8`, store 
   - `examples/auth-api/app.blood`: handler-boundary `auth.internal_error` logging with `ctx.correlation_id()`.
   - Multi-line `vein guide db` and updated `site/content/{data-sql,http-lanes,quickstart,web}.md` covering SQLite actors, Postgres `sql.pg.Pool` (`pkg/pool`, `tls.Disabled`, `crypto.Unaudited`, `StmtCache.Off`, multi-replica DDL migrations), and scale-to-zero readiness tuning.
 - **`ADR-026` Tier 1 `crypto.Disabled` allowlist (`#85`):** `vein doctor --strict` adds `crypto.Disabled` to Tier 1 Clean Allowlist, moves `pre_audit_blood_crypto` to stateless per-file `crypto.Unaudited` checks, and removes the `allow_custom_crypto_layer` test exemption.
+- **Refreshed `v0.5.0` (`blood 0.0.30`) 2×3 cross-framework benchmarks:** updated `docs/benchmarks.md`, `README.md`, and `site/` (`104,288` RPS `GET /ping` at `0.113 ms` p50 / `0.487 ms` p99, `63,290` / `62,939` RPS `QUERY /search` hit/miss at `0.625` / `0.618 ms` p99, `6.2 MiB` RSS across `882,071` Vein requests with `0` errors and zero safety shortcuts disabled).
 
 ### Changed
 - **Blood `0.0.30` toolchain upgrade (`#76630ce8`, store vintage `#0a10e4f8`, `#85`):** updated `workspace.blood`, `package.lock`, `.github/actions/setup-blood/action.yml` (verified 3-platform SHA-256s + non-Windows AArch64 Clang `>= 18` / Apple Clang `>= 17` floor), `vein new` scaffolds, and `scripts/check.sh`.
