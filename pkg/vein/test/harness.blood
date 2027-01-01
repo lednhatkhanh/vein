@@ -7,34 +7,58 @@ pub struct HarnessConfig {
     pub id_seed: u64 = 7u64
     pub redact: vein.log.RedactConfig = vein.log.RedactConfig {}
     pub ready: bool = true
+    pub readiness_max_stale_ms: Option<u64> = .None
     pub max_body_bytes: u64 = 1_048_576u64
 }
 
 /// Single-call ergonomic test harness encapsulating `log.Ring`, `vein.log.Redactor`,
-/// `vein.trace.MemoryCollector`, seeded `otel.Tracer` / `otel.IdGenerator`, and deterministic teardown.
+/// `vein.trace.MemoryCollector`, seeded `otel.Tracer` / `otel.IdGenerator`, `LifecycleHandle`, and deterministic teardown.
 pub struct Harness {
     pub config: HarnessConfig
     priv ring: log.Ring.Buffer
     priv collector: vein.trace.MemoryCollector
     priv tracer_state: std.sync.Shared<std.sync.Mutex<otel.Tracer>>
     priv id_state: std.sync.Shared<std.sync.Mutex<otel.IdGenerator>>
+    priv lifecycle: vein.http.LifecycleHandle
 }
 
 pub fn Harness.new(config: HarnessConfig = HarnessConfig {}) -> Harness {
+    let lc = vein.http.LifecycleHandle.new(config.ready)
+    if !config.ready {
+        lc.mark_shutting_down()
+        lc.cancel_workers()
+    }
+    match config.readiness_max_stale_ms {
+        .Some(ms) => {
+            assert ms > 0u64
+            match try lc.require_readiness(ms) {
+                .Ok(()) => (),
+                .Err(_) => (),
+            }
+        },
+        .None => (),
+    }
     Harness {
         config: config.clone(),
         ring: log.Ring.Buffer.new(config.ring_capacity),
         collector: vein.trace.MemoryCollector.new(),
         tracer_state: std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, config.tracer_seed)),
         id_state: std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(config.id_seed)),
+        lifecycle: lc,
     }
 }
 
 pub fn Harness.close(move h: Harness) {
+    h.lifecycle.release()
     h.collector.release()
     std.sync.Shared.release_mutex(move h.tracer_state)
     std.sync.Shared.release_mutex(move h.id_state)
     h.ring.close()
+}
+
+/// Executes one synchronous `vein.http.ReadinessCheck` poll against this harness's lifecycle lease.
+pub fn Harness.poll_readiness(h: Harness) -> bool needs { vein.http.ReadinessCheck, std.Log, std.sys.Clock } {
+    vein.http.poll_readiness_once(h.lifecycle)
 }
 
 pub fn Harness.logs(h: Harness) -> Vec<std.log.Record> {
@@ -101,21 +125,19 @@ pub layer Harness.Runtime(h: Harness): std.Log, vein.trace.Tracer, vein.http.Ser
         }
     }
     fn is_ready() -> bool {
-        h.config.ready
+        h.lifecycle.is_ready()
     }
     fn is_shutting_down() -> bool {
-        !h.config.ready
+        h.lifecycle.is_shutting_down()
     }
     fn listen_port() -> u16 {
-        0u16
+        h.lifecycle.listen_port()
     }
-    fn request_shutdown() {}
+    fn request_shutdown() {
+        h.lifecycle.request_shutdown()
+    }
     fn shutdown_source() -> std.tasks.CancelSource {
-        let src = std.tasks.CancelSource.new()
-        if !h.config.ready {
-            src.cancel()
-        }
-        src
+        h.lifecycle.shutdown_source()
     }
     fn is_active() -> bool { false }
     fn subscribe(_conn: http.ConnId, _topic: str) -> bool { false }
@@ -137,75 +159,81 @@ pub struct App {
     pub config: HarnessConfig
     priv compiled: vein.http.CompiledRoutes
     priv client: Client
+    priv lifecycle: Option<vein.http.LifecycleHandle>
+}
+
+priv fn release_app(move app: App) {
+    let App { config: _, compiled: _, client: _, lifecycle } = move app
+    vein.http.LifecycleHandle.release_if_some(move lifecycle)
 }
 
 pub fn App.call(app: App, req: http.TestReq) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.call(req)
     }
 }
 
 pub fn App.get(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.get(target)
     }
 }
 
 pub fn App.post_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.post_json(target, body)
     }
 }
 
 pub fn App.post_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.post_json_of<T>(target, payload)
     }
 }
 
 pub fn App.put_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.put_json(target, body)
     }
 }
 
 pub fn App.put_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.put_json_of<T>(target, payload)
     }
 }
 
 pub fn App.patch_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.patch_json(target, body)
     }
 }
 
 pub fn App.patch_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.patch_json_of<T>(target, payload)
     }
 }
 
 pub fn App.delete(app: App, target: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.delete(target)
     }
 }
 
 pub fn App.query_json(app: App, target: str, body: str) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.query_json(target, body)
     }
 }
 
 pub fn App.query_json_of<T: std.Json>(app: App, target: str, payload: T) -> http.TestRes needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
-    provide { TestExchange(app.config.server, app.compiled) } {
+    provide { TestExchange(app.config.server, app.compiled, app.lifecycle) } {
         app.client.query_json_of<T>(target, payload)
     }
 }
 
-/// Compiles `CompiledRoutes` once, builds `Client` under `TestExchange(h.config.server, compiled)`,
+/// Compiles `CompiledRoutes` once, builds `Client` under `TestExchange(h.config.server, compiled, lifecycle)`,
 /// and invokes `body(app)`.
 pub fn with_app<R: ?Discard>(
     h: Harness,
@@ -228,10 +256,18 @@ pub fn with_app<R: ?Discard>(
         h.config.server.cors_allow_credentials,
         h.config.max_body_bytes,
     )?
-    let client = provide { TestExchange(h.config.server, compiled) } {
+    let lc_init: Option<vein.http.LifecycleHandle> = .Some(h.lifecycle.share())
+    defer vein.http.LifecycleHandle.release_if_some(move lc_init)
+    let client = provide { TestExchange(h.config.server, compiled, lc_init) } {
         Client.new(h.config.max_body_bytes)?
     }
-    let app = App { config: h.config.clone(), compiled, client }
+    let app = App {
+        config: h.config.clone(),
+        compiled,
+        client,
+        lifecycle: .Some(h.lifecycle.share()),
+    }
+    defer release_app(move app)
     body(app)?
 }
 

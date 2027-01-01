@@ -58,15 +58,11 @@ priv fn serve_static_asset(static_root: str, sub: str, req: http.Request) -> htt
     )
 }
 
-pub layer DocsDispatcher(snapshot: SiteSnapshot, static_root: str): vein.http.Dispatcher needs { vein.http.ServerLifecycle, std.sys.Fs } {
+pub layer DocsDispatcher(snapshot: SiteSnapshot, static_root: str): vein.http.Dispatcher needs { std.sys.Fs } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         docs_routes()
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
-        match vein.http.dispatch_probe(route_id) {
-            .Some(res) => return res,
-            .None => (),
-        }
         match route_id {
             ROUTE_HOME => {
                 let home = find_rendered(snapshot, "index") ?? snapshot.pages[0].clone()

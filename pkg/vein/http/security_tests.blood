@@ -1,5 +1,6 @@
 namespace vein.http
 
+priv const SEC_ROUTE_PUBLIC: u32 = 5u32
 priv const SEC_ROUTE_INLINE_PRIV: u32 = 1u32
 priv const SEC_ROUTE_WORKER_PRIV: u32 = 2u32
 priv const SEC_ROUTE_SSE: u32 = 3u32
@@ -36,10 +37,11 @@ priv fn sec_json_resp(status: u16, json: str) -> http.Response {
     }
 }
 
-priv layer SecurityTestDispatcher: Dispatcher needs { ServerLifecycle, http.SseHub } {
+priv layer SecurityTestDispatcher: Dispatcher needs { http.SseHub } {
     fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         [
             RouteSpec { id: PROBE_HEALTH_ID, method: .Get, path: "/healthz", lane: .Inline, body_plan: .Discard, is_probe: true },
+            RouteSpec { id: SEC_ROUTE_PUBLIC, method: .Get, path: "/public", lane: .Inline, body_plan: .Discard },
             RouteSpec { id: SEC_ROUTE_INLINE_PRIV, method: .Get, path: "/priv/inline", lane: .Inline, body_plan: .Discard },
             RouteSpec { id: SEC_ROUTE_WORKER_PRIV, method: .Get, path: "/priv/worker", lane: .Worker, body_plan: .Discard },
             RouteSpec { id: SEC_ROUTE_SSE, method: .Get, path: "/priv/events", lane: .Inline, body_plan: .Discard, sse: .Some(sec_sse_opts()) },
@@ -47,7 +49,7 @@ priv layer SecurityTestDispatcher: Dispatcher needs { ServerLifecycle, http.SseH
         ]
     }
     fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        if route_id == PROBE_HEALTH_ID {
+        if route_id == SEC_ROUTE_PUBLIC {
             let sub = match ctx.principal {
                 .Some(p) => p.subject.clone(),
                 .None => "none",
@@ -223,6 +225,7 @@ test "security: CRLF and control-char injection rejected in Request-Id and Proxy
         registered_schemes: ["proxy"],
         routes: [
             CompiledRouteAuth { route_id: PROBE_HEALTH_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_PUBLIC, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
             CompiledRouteAuth { route_id: SEC_ROUTE_INLINE_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
             CompiledRouteAuth { route_id: SEC_ROUTE_WORKER_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
             CompiledRouteAuth { route_id: SEC_ROUTE_SSE, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
@@ -256,11 +259,11 @@ test "security: CRLF and control-char injection rejected in Request-Id and Proxy
         SecurityTestDispatcher,
         AuthLayer(sec_policy),
     } {
-        // Public healthz clears any pre-existing/spoofed principal.
-        let r_pub = sec_make_req(http.TestReq.get("/healthz").header("X-Auth-Subject", "admin").header("X-Auth-Scopes", "*"))?
+        // Public route clears any pre-existing/spoofed principal.
+        let r_pub = sec_make_req(http.TestReq.get("/public").header("X-Auth-Subject", "admin").header("X-Auth-Scopes", "*"))?
         let ctx_pub = vein.core.Context.new("req_pub", .Http)
         ctx_pub.principal = .Some(vein.core.Principal { subject: "preexisting", scopes: ["admin"] })
-        let res_pub = Dispatcher.dispatch_inline(PROBE_HEALTH_ID, mut ctx_pub, mut r_pub)?
+        let res_pub = Dispatcher.dispatch_inline(SEC_ROUTE_PUBLIC, mut ctx_pub, mut r_pub)?
         assert res_pub.status == 200u16
         assert sec_body_text(res_pub).contains("\"principal\":\"none\"")
 
@@ -528,6 +531,7 @@ test "security: live TCP ProxyAuth spoofing on SSE/WS, CSWSH origins, frame abus
         registered_schemes: ["proxy"],
         routes: [
             CompiledRouteAuth { route_id: PROBE_HEALTH_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
+            CompiledRouteAuth { route_id: SEC_ROUTE_PUBLIC, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
             CompiledRouteAuth { route_id: SEC_ROUTE_INLINE_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
             CompiledRouteAuth { route_id: SEC_ROUTE_WORKER_PRIV, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
             CompiledRouteAuth { route_id: SEC_ROUTE_SSE, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },

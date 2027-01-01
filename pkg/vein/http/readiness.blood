@@ -1,0 +1,103 @@
+namespace vein.http
+
+/// Opt-in dependency readiness check service polled off the HTTP request path by `ServiceRuntime`.
+/// Mount a custom `ReadinessCheck` layer in an inner `provide` block inside `ServiceRuntime.Runtime(svc)` when `ServiceOptions.readiness` is `.Some(...)`.
+pub shareable service ReadinessCheck {
+    fn check_name() -> str
+    fn check() -> Result<(), str>
+}
+
+/// Configuration for `ServiceRuntime`-owned background readiness polling.
+@derive(Copy, Eq, Show)
+pub struct ReadinessOptions {
+    pub interval_ms: u64 = 2_000u64
+    pub max_stale_ms: u64 = 6_000u64
+}
+
+priv const DEFAULT_READINESS_CHECK_NAME: str = "__vein_default"
+priv const READINESS_WARN_INTERVAL_NS: u64 = 30_000_000_000u64
+
+priv fn log_readiness_failure(check_name: str, duration_ms: u64, raw_detail: str) needs { std.Log } {
+    let clean_check = vein.core.sanitize_str(check_name)
+    let clean_detail = sanitize_diagnostic_detail(raw_detail)
+    std.Log.log(.Warn, "vein.readiness", "readiness.check_failed", [
+        .Str("check", clean_check),
+        .Uint("duration_ms", duration_ms),
+        .Str("detail", clean_detail),
+    ], .None)
+}
+
+priv fn log_readiness_recovered(check_name: str, duration_ms: u64) needs { std.Log } {
+    let clean_check = vein.core.sanitize_str(check_name)
+    std.Log.log(.Info, "vein.readiness", "readiness.recovered", [
+        .Str("check", clean_check),
+        .Uint("duration_ms", duration_ms),
+    ], .None)
+}
+
+/// Executes one synchronous readiness check and updates `lc`'s monotonic lease using `std.sys.Clock.now()`.
+/// Used by `vein.test.Harness.poll_readiness` and deterministic `Clock.Test` unit tests (zero `sleep`, zero `PoolTasks`).
+pub fn poll_readiness_once(lc: LifecycleHandle) -> bool needs { ReadinessCheck, std.Log, std.sys.Clock } {
+    let start_ns = std.sys.Clock.now()
+    let name = ReadinessCheck.check_name()
+    let res = ReadinessCheck.check()
+    let end_ns = std.sys.Clock.now()
+    let dur_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+    match res {
+        .Ok(()) => {
+            lifecycle_record_readiness(lc, true, end_ns)
+            true
+        },
+        .Err(detail) => {
+            lifecycle_record_readiness(lc, false, end_ns)
+            log_readiness_failure(name, dur_ms, detail)
+            false
+        },
+    }
+}
+
+priv fn run_readiness_loop(
+    lc: LifecycleHandle,
+    opts: ReadinessOptions,
+) needs { ReadinessCheck, std.Log, std.sys.Clock, std.tasks.Tasks } {
+    let drain_src = lc.draining_source()
+    defer drain_src.close()
+    let tok = drain_src.token()
+    let interval_ns = opts.interval_ms.saturating_mul(1_000_000u64)
+    let was_failing: bool = false
+    let has_warned: bool = false
+    let last_warn_ns: u64 = 0u64
+
+    loop {
+        if lc.is_shutting_down() {
+            break
+        }
+        let start_ns = std.sys.Clock.now()
+        let name = ReadinessCheck.check_name()
+        let res = ReadinessCheck.check()
+        let end_ns = std.sys.Clock.now()
+        let dur_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000u64 } else { 0u64 }
+        match res {
+            .Ok(()) => {
+                lifecycle_record_readiness(lc, true, end_ns)
+                if was_failing {
+                    log_readiness_recovered(name, dur_ms)
+                    was_failing = false
+                    has_warned = false
+                }
+            },
+            .Err(detail) => {
+                lifecycle_record_readiness(lc, false, end_ns)
+                was_failing = true
+                if !has_warned || end_ns.saturating_sub(last_warn_ns) >= READINESS_WARN_INTERVAL_NS {
+                    log_readiness_failure(name, dur_ms, detail)
+                    has_warned = true
+                    last_warn_ns = end_ns
+                }
+            },
+        }
+        if lc.is_shutting_down() || tok.wait_timeout(interval_ns) {
+            break
+        }
+    }
+}

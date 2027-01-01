@@ -31,15 +31,12 @@ priv fn fanout_message(hub: vein.http.WsHub, msg: ChatMessage) needs { http.SseH
     let _ = hub.broadcast_text(msg.room, encoded)
 }
 
-pub layer ChatDispatcher(hub: vein.http.WsHub): vein.http.Dispatcher needs { vein.http.ServerLifecycle, http.SseHub } {
+pub layer ChatDispatcher(hub: vein.http.WsHub): vein.http.Dispatcher needs { http.SseHub } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         chat_routes()?
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match vein.http.dispatch_probe(route_id) {
-            .Some(res) => return res,
-            .None => fail vein.core.not_found("route", std.text.show(route_id)),
-        }
+        fail vein.core.not_found("route", std.text.show(route_id))
     }
     fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         match route_id {

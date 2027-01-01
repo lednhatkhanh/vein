@@ -1,7 +1,7 @@
 namespace vein.http
 
-/// Shareable server lifecycle & readiness service exposed to handlers, `/readyz` probes,
-/// and workers across the reactor and `WorkerPool`.
+/// Shareable server lifecycle & readiness service exposed to handlers and workers
+/// across the reactor and `WorkerPool`.
 pub shareable service ServerLifecycle {
     fn is_ready() -> bool
     fn is_shutting_down() -> bool
@@ -10,26 +10,41 @@ pub shareable service ServerLifecycle {
     fn shutdown_source() -> std.tasks.CancelSource
 }
 
+@derive(Copy, Eq, Show)
+priv enum ReadinessStatus {
+    Ready
+    Draining
+    NotReadyFailed
+    NotReadyStale
+}
+
 @derive(Copy)
 pub struct LifecycleState {
     pub ready: bool = false
     pub shutting_down: bool = false
     pub port: u16 = 0u16
+    priv dep_required: bool = false
+    priv dep_ok: bool = false
+    priv has_ok: bool = false
+    priv last_ok_ns: u64 = 0u64
+    priv max_stale_ns: u64 = 0u64
 }
 
-/// Thread-safe, refcounted handle backing `ServerLifecycle.Live`.
+/// Thread-safe, refcounted handle backing `ServerLifecycle.Live` and `/readyz` leases.
 /// Created BEFORE `BoundServer.bind` so `provide { ServerLifecycle.Live(lc), MyDispatcher }`
 /// has zero circular dependency. Release every handle via `LifecycleHandle.release`.
 pub struct LifecycleHandle {
     priv state: std.sync.Shared<std.sync.Mutex<LifecycleState>>
     priv handle_slot: std.sync.Shared<std.sync.Mutex<Option<http.ServerHandle>>>
+    priv draining: std.tasks.CancelSource
     priv cancel: std.tasks.CancelSource
 }
 
-pub fn LifecycleHandle.new() -> LifecycleHandle {
+pub fn LifecycleHandle.new(ready: bool = false) -> LifecycleHandle {
     LifecycleHandle {
-        state: std.sync.Shared.new_mutex<LifecycleState>(LifecycleState {}),
+        state: std.sync.Shared.new_mutex<LifecycleState>(LifecycleState { ready }),
         handle_slot: std.sync.Shared.new_mutex<Option<http.ServerHandle>>(.None),
+        draining: std.tasks.CancelSource.new(),
         cancel: std.tasks.CancelSource.new(),
     }
 }
@@ -38,6 +53,7 @@ pub fn LifecycleHandle.share(lc: LifecycleHandle) -> LifecycleHandle {
     LifecycleHandle {
         state: lc.state.share(),
         handle_slot: lc.handle_slot.share(),
+        draining: lc.draining.share(),
         cancel: lc.cancel.share(),
     }
 }
@@ -74,6 +90,7 @@ pub fn LifecycleHandle.mark_shutting_down(lc: LifecycleHandle) {
         st.ready = false
         st.shutting_down = true
     }
+    lc.draining.cancel()
     std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
         match slot {
             .Some(h) => h.set_ready(false),
@@ -134,7 +151,64 @@ pub fn LifecycleHandle.shutdown_source(lc: LifecycleHandle) -> std.tasks.CancelS
     lc.cancel.share()
 }
 
+/// Returns a Stage-1 cancellation source cancelled immediately inside `mark_shutting_down()`.
+pub fn LifecycleHandle.draining_source(lc: LifecycleHandle) -> std.tasks.CancelSource {
+    lc.draining.share()
+}
+
+/// Enables fail-closed dependency readiness checking with a monotonic lease window `max_stale_ms`.
+pub fn LifecycleHandle.require_readiness(lc: LifecycleHandle, max_stale_ms: u64) fails { vein.core.Error } {
+    if max_stale_ms == 0u64 {
+        fail vein.core.invalid_input("invalid_readiness_options", "max_stale_ms must be > 0")
+    }
+    let stale_ns = max_stale_ms.saturating_mul(1_000_000u64)
+    std.sync.Shared.with_mutex(lc.state) { mut st =>
+        st.dep_required = true
+        st.dep_ok = false
+        st.has_ok = false
+        st.last_ok_ns = 0u64
+        st.max_stale_ns = stale_ns
+    }
+}
+
+priv fn lifecycle_record_readiness(lc: LifecycleHandle, ok: bool, now_ns: u64) {
+    std.sync.Shared.with_mutex(lc.state) { mut st =>
+        st.dep_ok = ok
+        if ok {
+            st.has_ok = true
+            st.last_ok_ns = now_ns
+        }
+    }
+}
+
+priv fn lifecycle_readiness_status(lc: LifecycleHandle, now_ns: u64) -> ReadinessStatus {
+    let st = std.sync.Shared.with_mutex(lc.state) { mut s => s }
+    if !st.ready || st.shutting_down {
+        return .Draining
+    }
+    let handle_ready = std.sync.Shared.with_mutex(lc.handle_slot) { mut slot =>
+        match slot {
+            .Some(h) => h.is_ready(),
+            .None => true,
+        }
+    }
+    if !handle_ready {
+        return .Draining
+    }
+    if !st.dep_required {
+        return .Ready
+    }
+    if st.dep_ok && st.has_ok {
+        if now_ns >= st.last_ok_ns && (now_ns - st.last_ok_ns) <= st.max_stale_ns {
+            return .Ready
+        }
+        return .NotReadyStale
+    }
+    .NotReadyFailed
+}
+
 pub fn LifecycleHandle.release(move lc: LifecycleHandle) {
+    lc.draining.close()
     lc.cancel.close()
     std.sync.Shared.release_mutex_with(move lc.handle_slot) { move slot =>
         match slot {
@@ -143,6 +217,13 @@ pub fn LifecycleHandle.release(move lc: LifecycleHandle) {
         }
     }
     std.sync.Shared.release_mutex(move lc.state)
+}
+
+pub fn LifecycleHandle.release_if_some(move opt: Option<LifecycleHandle>) {
+    match move opt {
+        .Some(lc) => lc.release(),
+        .None => (),
+    }
 }
 
 /// Live `ServerLifecycle` backed by `LifecycleHandle` (`ready`, `shutting_down`, `port`,

@@ -10,7 +10,11 @@ pub fn query(target: str) -> http.TestReq {
 /// Compiles `CompiledRoutes` once per `App` / `with_app` (never per request) and shares
 /// `vein.http.check_request_head` and `vein.http.execute_request_compiled` so tests match
 /// production `check_head`, `RequestIdPolicy`, `OPTIONS` discovery, and telemetry behavior verbatim.
-pub layer TestExchange(config: vein.http.ServerOptions, compiled: vein.http.CompiledRoutes): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
+pub layer TestExchange(
+    config: vein.http.ServerOptions,
+    compiled: vein.http.CompiledRoutes,
+    lifecycle: Option<vein.http.LifecycleHandle>,
+): http.Exchange needs { vein.http.Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         vein.http.register_compiled_routes(mut b, compiled)?
     }
@@ -24,7 +28,7 @@ pub layer TestExchange(config: vein.http.ServerOptions, compiled: vein.http.Comp
         }
         let no_rt: Option<vein.http.RealtimeHandle> = .None
         defer vein.http.RealtimeHandle.release_opt(move no_rt)
-        vein.http.execute_request_compiled(meta, mut req, config, compiled, use_worker, no_rt)
+        vein.http.execute_request_compiled(meta, mut req, config, compiled, use_worker, no_rt, lifecycle)
     }
     fn on_send(_meta: http.RequestMeta, mut _head: http.ResponseHead) {}
     fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {

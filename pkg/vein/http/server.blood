@@ -282,6 +282,7 @@ priv fn spawn_pool_runner(pool_ch: std.sync.Channel<http.WorkerPool>) needs { ht
 
 priv struct ServerRuntime {
     lc_sig: LifecycleHandle
+    lc_ex_opt: Option<LifecycleHandle>
     realtime: RealtimeHandle
     rt_ex_opt: Option<RealtimeHandle>
     rt_wk_opt: Option<RealtimeHandle>
@@ -302,6 +303,7 @@ priv fn init_server_runtime(lc: LifecycleHandle, handle: http.ServerHandle, conf
     let stop_watch = std.sync.Shared.new_atomic<bool>(false)
     ServerRuntime {
         lc_sig: lc.share(),
+        lc_ex_opt: .Some(lc.share()),
         rt_ex_opt: .Some(realtime.share()),
         rt_wk_opt: .Some(realtime.share()),
         rt_sup: realtime.share(),
@@ -323,6 +325,7 @@ priv fn release_server_runtime(
     std.sync.Shared.release_atomic(move rt.stop_watch)
     RealtimeHandle.release_opt(move rt.rt_ex_opt)
     RealtimeHandle.release_opt(move rt.rt_wk_opt)
+    LifecycleHandle.release_if_some(move rt.lc_ex_opt)
     rt.rt_sup.release()
     rt.realtime.release()
     rt.lc_sup.release()
@@ -390,7 +393,7 @@ priv fn run_bound_tcp(
     let ok: bool = provide {
         http.Ticker.None,
         http.PipeLane.None,
-        AdapterExchangeCompiled(config.options, compiled, rt.rt_ex_opt),
+        AdapterExchangeCompiled(config.options, compiled, rt.rt_ex_opt, rt.lc_ex_opt),
         AdapterWorkerCompiled(config.options, compiled, rt.rt_wk_opt),
         http.WorkerLane.FromPool(pool),
     } {
@@ -466,7 +469,7 @@ priv fn run_bound_unix(
     let ok: bool = provide {
         http.Ticker.None,
         http.PipeLane.None,
-        AdapterExchangeCompiled(config.options, compiled, rt.rt_ex_opt),
+        AdapterExchangeCompiled(config.options, compiled, rt.rt_ex_opt, rt.lc_ex_opt),
         AdapterWorkerCompiled(config.options, compiled, rt.rt_wk_opt),
         http.WorkerLane.FromPool(pool),
     } {
@@ -548,6 +551,10 @@ priv fn serve_tcp_core(
     on_ready: http.ServerHandle -> (),
     on_shutdown: () -> (),
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    defer {
+        lc.mark_shutting_down()
+        lc.cancel_workers()
+    }
     // Stage 0: open signal watcher BEFORE WorkerPool/PoolTasks threads spawn (Linux sigprocmask invariant).
     let sig = match try std.sys.Signals.open([.Int, .Term]) {
         .Ok(s) => s,
@@ -599,6 +606,10 @@ priv fn serve_unix_core(
     on_ready: http.ServerHandle -> (),
     on_shutdown: () -> (),
 ) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    defer {
+        lc.mark_shutting_down()
+        lc.cancel_workers()
+    }
     // Stage 0: open signal watcher BEFORE WorkerPool/PoolTasks threads spawn (Linux sigprocmask invariant).
     let sig = match try std.sys.Signals.open([.Int, .Term]) {
         .Ok(s) => s,

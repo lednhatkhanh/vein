@@ -443,6 +443,8 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
     )?
     let sig_rt: Option<RealtimeHandle> = .None
     defer RealtimeHandle.release_opt(move sig_rt)
+    let sig_lc: Option<LifecycleHandle> = .None
+    defer LifecycleHandle.release_if_some(move sig_lc)
     provide {
         std.sys.Clock.Live,
         std.sys.Net.Live,
@@ -451,7 +453,7 @@ test "built-in graceful shutdown works deterministically with Signals.Test on TC
         std.Log.Null,
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
         AdapterTestDispatcher,
-        AdapterExchangeCompiled(ServerOptions {}, sig_compiled, sig_rt),
+        AdapterExchangeCompiled(ServerOptions {}, sig_compiled, sig_rt, sig_lc),
         http.Ticker.None,
         http.PipeLane.None,
         http.SseHub.None,
@@ -587,6 +589,8 @@ test "AdapterExchangeCompiled enforces check_head, RouteConflict, CORS preflight
     )?
     let test_rt: Option<RealtimeHandle> = .None
     defer RealtimeHandle.release_opt(move test_rt)
+    let test_lc: Option<LifecycleHandle> = .None
+    defer LifecycleHandle.release_if_some(move test_lc)
 
     provide {
         std.sys.Clock.Test,
@@ -594,7 +598,7 @@ test "AdapterExchangeCompiled enforces check_head, RouteConflict, CORS preflight
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
         http.SseHub.None,
         AdapterTestDispatcher,
-        AdapterExchangeCompiled(opts, test_compiled, test_rt),
+        AdapterExchangeCompiled(opts, test_compiled, test_rt, test_lc),
     } {
         let srv = http.TestServer.new()?
         let bad_head = srv.call(
@@ -715,6 +719,8 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
 
     let no_rt: Option<RealtimeHandle> = .None
     defer RealtimeHandle.release_opt(move no_rt)
+    let no_lc: Option<LifecycleHandle> = .None
+    defer LifecycleHandle.release_if_some(move no_lc)
     provide {
         std.sys.Clock.Test,
         std.Log.Null,
@@ -723,7 +729,7 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
         http.SseHub.None,
         GuardTestDispatcher,
         TestGuardWrapper,
-        AdapterExchangeCompiled(opts, compiled, no_rt),
+        AdapterExchangeCompiled(opts, compiled, no_rt, no_lc),
     } {
         // Inline lane through AdapterExchangeCompiled.
         let srv = http.TestServer.new()?
@@ -748,7 +754,7 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
             trace: .None,
             cancelled: false,
         }
-        let out_ok = execute_request_compiled(meta_ok, mut req_ok, opts, compiled, true, no_rt)
+        let out_ok = execute_request_compiled(meta_ok, mut req_ok, opts, compiled, true, no_rt, no_lc)
         match out_ok {
             .Reply(res) => {
                 assert res.status == 200u16
@@ -773,7 +779,7 @@ test "wrapping Dispatcher layer intercepts both Inline and Worker lanes and maps
             trace: .None,
             cancelled: false,
         }
-        let out_401 = execute_request_compiled(meta_401, mut req_401, opts, compiled, true, no_rt)
+        let out_401 = execute_request_compiled(meta_401, mut req_401, opts, compiled, true, no_rt, no_lc)
         match out_401 {
             .Reply(res) => {
                 assert res.status == 401u16
@@ -1160,9 +1166,10 @@ priv struct FormLoginInput {
     pub remember: Option<bool> = .None
 }
 
-priv layer AuthProbeDispatcher: Dispatcher needs { ServerLifecycle } {
+priv layer AuthProbeDispatcher: Dispatcher {
     fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         let out = probe_routes()
+        out.push(RouteSpec { id: 9u32, method: .Get, path: "/public-ping", lane: .Inline, body_plan: .Discard })
         out.push(RouteSpec { id: 10u32, method: .Get, path: "/inline-priv", lane: .Inline, body_plan: .Discard })
         out.push(RouteSpec { id: 11u32, method: .Post, path: "/items/{id}", lane: .Worker, body_plan: .Worker {} })
         out.push(RouteSpec { id: 12u32, method: .Get, path: "/events", lane: .Inline, body_plan: .Discard, sse: .Some(SseOptions {}) })
@@ -1170,11 +1177,8 @@ priv layer AuthProbeDispatcher: Dispatcher needs { ServerLifecycle } {
         out
     }
     fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match dispatch_probe(route_id) {
-            .Some(res) => return res,
-            .None => (),
-        }
         match route_id {
+            9u32 => http.Response.ok("pong"),
             10u32 => {
                 let p = require_scope(ctx, "notes:read")?
                 http.Response.ok("hi:${p.subject}")
@@ -1249,6 +1253,7 @@ test "ProxyAuth guards HTTP inline/worker, SSE, and WS upgrade against spoofing,
         routes: [
             CompiledRouteAuth { route_id: PROBE_HEALTH_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
             CompiledRouteAuth { route_id: PROBE_READY_ID, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
+            CompiledRouteAuth { route_id: 9u32, is_public: true, alternatives: [], allowed_schemes: [], www_authenticate: "" },
             CompiledRouteAuth { route_id: 10u32, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
             CompiledRouteAuth { route_id: 11u32, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
             CompiledRouteAuth { route_id: 12u32, is_public: false, alternatives: [vein.core.SecurityRequirement { scheme: "proxy" }], allowed_schemes: ["proxy"], www_authenticate: "Header realm=\"x-auth-subject\"" },
@@ -1268,10 +1273,10 @@ test "ProxyAuth guards HTTP inline/worker, SSE, and WS upgrade against spoofing,
         AuthProbeDispatcher,
         AuthLayer(policy),
     } {
-        // 1. Public probe succeeds even without proxy secret or subject.
-        let r_health = make_raw_req(http.TestReq.get("/healthz"))?
+        // 1. Public inline route succeeds even without proxy secret or subject.
+        let r_pub = make_raw_req(http.TestReq.get("/public-ping"))?
         let ctx_h = vein.core.Context.new("req_h", .Http)
-        assert Dispatcher.dispatch_inline(PROBE_HEALTH_ID, mut ctx_h, mut r_health)?.status == 200u16
+        assert Dispatcher.dispatch_inline(9u32, mut ctx_h, mut r_pub)?.status == 200u16
 
         // 2. Spoofed identity without proxy secret fails 401 on inline, SSE, and WS upgrade.
         let r_spoof = make_raw_req(http.TestReq.get("/inline-priv").header("X-Auth-Subject", "admin").header("X-Auth-Scopes", "notes:read"))?
@@ -1493,6 +1498,8 @@ test "405 Method Not Allowed returns Problem Details, Allow, CORS, and low-cardi
     )?
     let test_rt: Option<RealtimeHandle> = .None
     defer RealtimeHandle.release_opt(move test_rt)
+    let test_lc: Option<LifecycleHandle> = .None
+    defer LifecycleHandle.release_if_some(move test_lc)
 
     provide {
         std.sys.Clock.Test,
@@ -1500,7 +1507,7 @@ test "405 Method Not Allowed returns Problem Details, Allow, CORS, and low-cardi
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
         http.SseHub.None,
         MethodNotAllowedTestDispatcher,
-        AdapterExchangeCompiled(opts, test_compiled, test_rt),
+        AdapterExchangeCompiled(opts, test_compiled, test_rt, test_lc),
     } {
         let srv = http.TestServer.new()?
 
@@ -1634,24 +1641,22 @@ priv layer ForcePrincipalAuth(principal: vein.core.Principal): Authenticator {
     }
 }
 
-priv layer Phase1AuthDispatcher: Dispatcher needs { ServerLifecycle } {
+priv layer Phase1AuthDispatcher: Dispatcher {
     fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
         let out = probe_routes()
+        out.push(RouteSpec { id: 19u32, method: .Get, path: "/public-info", lane: .Inline, body_plan: .Discard })
         out.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
         out.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
         out.push(RouteSpec { id: 22u32, method: .Get, path: "/tenant", lane: .Worker, body_plan: .Discard })
         out
     }
     fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match dispatch_probe(route_id) {
-            .Some(res) => {
-                // AuthLayer must have cleared any preexisting principal even on probes.
-                assert ctx.principal.is_none()
-                return res
-            },
-            .None => (),
-        }
         match route_id {
+            19u32 => {
+                // AuthLayer must have cleared any preexisting principal on .Public routes.
+                assert ctx.principal.is_none()
+                http.Response.ok("public")
+            },
             20u32 => {
                 let p = require_principal(ctx)?
                 http.Response.ok("${p.scheme}:${p.subject}")
@@ -1695,6 +1700,11 @@ priv fn phase1_test_registry() -> vein.core.Registry {
         security: .Public,
     })
     reg.add_op(vein.core.OpDef {
+        name: "public_info", kind: .Query, output_type: .Some("Out"),
+        http: .Some(vein.core.HttpBinding { method: "GET", path: "/public-info", lane: .Inline }),
+        security: .Public,
+    })
+    reg.add_op(vein.core.OpDef {
         name: "bearer_only", kind: .Query, output_type: .Some("Out"),
         http: .Some(vein.core.HttpBinding { method: "GET", path: "/bearer-only", lane: .Inline }),
         security: .Require { alternatives: [vein.core.SecurityRequirement { scheme: "bearer", scopes: ["items:read"] }] },
@@ -1714,6 +1724,7 @@ priv fn phase1_test_registry() -> vein.core.Registry {
 
 test "AuthPolicy.from_registry rejects ambiguous Inherit and blocking scheme on inline/WS routes" {
     let routes = probe_routes()
+    routes.push(RouteSpec { id: 19u32, method: .Get, path: "/public-info", lane: .Inline, body_plan: .Discard })
     routes.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
     routes.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
     routes.push(RouteSpec { id: 22u32, method: .Get, path: "/tenant", lane: .Worker, body_plan: .Discard })
@@ -1742,6 +1753,7 @@ test "AuthPolicy.from_registry rejects ambiguous Inherit and blocking scheme on 
 test "AuthLayer enforces AuthHint skip, fail-closed Rejected, compat_post_fallback, scheme mismatch, unknown route, and require_tenant" {
     let reg = phase1_test_registry()
     let routes = probe_routes()
+    routes.push(RouteSpec { id: 19u32, method: .Get, path: "/public-info", lane: .Inline, body_plan: .Discard })
     routes.push(RouteSpec { id: 20u32, method: .Get, path: "/bearer-only", lane: .Inline, body_plan: .Discard })
     routes.push(RouteSpec { id: 21u32, method: .Query, path: "/items/search", lane: .Worker, body_plan: .Worker {}, compat_post_fallback: true })
     routes.push(RouteSpec { id: 22u32, method: .Get, path: "/tenant", lane: .Worker, body_plan: .Discard })
@@ -1771,11 +1783,11 @@ test "AuthLayer enforces AuthHint skip, fail-closed Rejected, compat_post_fallba
         let ctx = vein.core.Context.new("r1", .Http)
         assert Dispatcher.dispatch_inline(20u32, mut ctx, mut r)?.status == 200u16
 
-        // Probe clears preexisting principal.
-        let r_p = make_raw_req(http.TestReq.get("/healthz"))?
+        // Public route clears preexisting principal.
+        let r_p = make_raw_req(http.TestReq.get("/public-info"))?
         let ctx_p = vein.core.Context.new("rp", .Http)
         ctx_p.principal = .Some(vein.core.Principal { subject: "stale", scheme: "bearer" })
-        assert Dispatcher.dispatch_inline(PROBE_HEALTH_ID, mut ctx_p, mut r_p)?.status == 200u16
+        assert Dispatcher.dispatch_inline(19u32, mut ctx_p, mut r_p)?.status == 200u16
         assert ctx_p.principal.is_none()
 
         // compat_post_fallback inherits QUERY route auth policy.
@@ -1954,8 +1966,10 @@ test "CompiledRoutes and SSE/OPTIONS enforce cors_allow_credentials with explici
         )?
         let no_rt: Option<RealtimeHandle> = .None
         defer RealtimeHandle.release_opt(move no_rt)
+        let no_lc: Option<LifecycleHandle> = .None
+        defer LifecycleHandle.release_if_some(move no_lc)
         let meta_ok = http.RequestMeta { route_id: ok.paths[0].options_route_id, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 1u64 }
-        match execute_request_compiled(meta_ok, mut pre_ok, cfg, ok, false, no_rt) {
+        match execute_request_compiled(meta_ok, mut pre_ok, cfg, ok, false, no_rt, no_lc) {
             .Reply(res) => {
                 assert res.header("access-control-allow-origin") == .Some("https://app.example")
                 assert res.header("access-control-allow-credentials") == .Some("true")
@@ -1971,7 +1985,7 @@ test "CompiledRoutes and SSE/OPTIONS enforce cors_allow_credentials with explici
         let meta_bad = http.RequestMeta { route_id: ok.paths[0].options_route_id, conn_id: http.ConnId { slot: 2u32, gen: 1u32 }, request_id: 2u64 }
         let no_rt2: Option<RealtimeHandle> = .None
         defer RealtimeHandle.release_opt(move no_rt2)
-        match execute_request_compiled(meta_bad, mut pre_bad, cfg, ok, false, no_rt2) {
+        match execute_request_compiled(meta_bad, mut pre_bad, cfg, ok, false, no_rt2, no_lc) {
             .Reply(res) => {
                 assert res.header("access-control-allow-origin").is_none()
                 assert res.header("access-control-allow-credentials").is_none()
@@ -2671,7 +2685,9 @@ test "4xx root spans record vein.error.code with SpanStatus.Unset and OTLP failu
         let meta = http.RequestMeta { route_id: 999u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 1u64 }
         let no_rt: Option<RealtimeHandle> = .None
         defer RealtimeHandle.release_opt(move no_rt)
-        match execute_request_compiled(meta, mut req, ServerOptions {}, compiled, false, no_rt) {
+        let no_lc: Option<LifecycleHandle> = .None
+        defer LifecycleHandle.release_if_some(move no_lc)
+        match execute_request_compiled(meta, mut req, ServerOptions {}, compiled, false, no_rt, no_lc) {
             .Reply(res) => assert res.status == 404u16,
             _ => assert false,
         }
@@ -3030,7 +3046,9 @@ test "multi-Accept, non-UTF-8 Accept, and duplicate/non-UTF-8 Content-Type ahead
         let sse_meta = http.RequestMeta { route_id: 2u32, conn_id: http.ConnId { slot: 1u32, gen: 1u32 }, request_id: 2u64 }
         let no_rt: Option<RealtimeHandle> = .None
         defer RealtimeHandle.release_opt(move no_rt)
-        match execute_request_compiled(sse_meta, mut req_sse_dup, ServerOptions {}, compiled, false, no_rt) {
+        let no_lc: Option<LifecycleHandle> = .None
+        defer LifecycleHandle.release_if_some(move no_lc)
+        match execute_request_compiled(sse_meta, mut req_sse_dup, ServerOptions {}, compiled, false, no_rt, no_lc) {
             .Reply(res) => {
                 assert res.status == 400u16
                 assert response_body_text(res).contains("duplicate_content_type")
@@ -3340,5 +3358,386 @@ test "CompiledRoutes normalizes zero-body limits, rejects max_body conflicts, an
             }
         }
         assert saw_bytes_in_zero
+    }
+}
+
+priv layer StubReadiness(state: std.sync.Shared<std.sync.Mutex<Result<(), str>>>): ReadinessCheck {
+    fn check_name() -> str {
+        "stub_db"
+    }
+    fn check() -> Result<(), str> {
+        std.sync.Shared.with_mutex(state) { mut s => s.clone() }
+    }
+}
+
+priv layer ProbeOnlyDispatcher: Dispatcher {
+    fn routes() -> Vec<RouteSpec> fails { vein.core.Error } {
+        probe_routes()
+    }
+    fn dispatch_inline(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", "unexpected")
+    }
+    fn dispatch_worker(_route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
+        fail vein.core.not_found("route", "unexpected")
+    }
+}
+
+test "framework-owned /healthz and /readyz enforce Cache-Control no-store, monotonic lease, clock rollback, draining precedence, and probe-ID invariants" {
+    // CompiledRoutes.compile rejects non-probe manual routes using reserved probe IDs.
+    let bad_probe_routes: Vec<RouteSpec> = [
+        RouteSpec { id: PROBE_HEALTH_ID, method: .Get, path: "/hijack", lane: .Inline, body_plan: .Discard, is_probe: false },
+    ]
+    assert (try CompiledRoutes.compile(bad_probe_routes, [], "Content-Type")).is_err()
+    let bad_probe_method: Vec<RouteSpec> = [
+        RouteSpec { id: PROBE_READY_ID, method: .Post, path: "/readyz", lane: .Inline, body_plan: .Discard, is_probe: true },
+    ]
+    assert (try CompiledRoutes.compile(bad_probe_method, [], "Content-Type")).is_err()
+
+    let compiled = CompiledRoutes.compile(probe_routes(), [], "Content-Type")?
+    let lc = LifecycleHandle.new(true)
+    defer lc.release()
+    assert (try lc.require_readiness(0u64)).is_err()
+    lc.require_readiness(5_000u64)?
+
+    let check_state = std.sync.Shared.new_mutex<Result<(), str>>(.Err("postgres://alice:s3cr3t@db.local/app?token=xyz Bearer tok123\r\nforged"))
+    defer std.sync.Shared.release_mutex(move check_state)
+
+    let collector = vein.trace.MemoryCollector.new()
+    defer collector.release()
+    let c_layer = collector.share()
+    defer c_layer.release()
+    let ts = std.sync.Shared.new_mutex<otel.Tracer>(otel.Tracer.seeded(otel.TracerConfig {}, 70u64))
+    defer std.sync.Shared.release_mutex(move ts)
+    let ts_layer = ts.share()
+    defer std.sync.Shared.release_mutex(move ts_layer)
+    let ids = std.sync.Shared.new_mutex<otel.IdGenerator>(otel.IdGenerator.seeded(71u64))
+    defer std.sync.Shared.release_mutex(move ids)
+    let ids_layer = ids.share()
+    defer std.sync.Shared.release_mutex(move ids_layer)
+    let ring = log.Ring.Buffer.new(32u64)
+    defer ring.close()
+
+    let lc_opt: Option<LifecycleHandle> = .Some(lc.share())
+    defer LifecycleHandle.release_if_some(move lc_opt)
+    let no_lc: Option<LifecycleHandle> = .None
+    defer LifecycleHandle.release_if_some(move no_lc)
+    let no_rt: Option<RealtimeHandle> = .None
+    defer RealtimeHandle.release_opt(move no_rt)
+
+    provide {
+        std.sys.Clock.Test,
+        std.Log.Null,
+        log.Ring(ring),
+        http.SseHub.None,
+        vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
+        ProbeOnlyDispatcher,
+        StubReadiness(check_state),
+    } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(10_000i64))
+
+        // 1. lifecycle == .None fails closed with 503 not_ready + Cache-Control: no-store.
+        let r_none = provide { AdapterExchangeCompiled(ServerOptions {}, compiled, no_rt, no_lc) } {
+            let srv = http.TestServer.new()?
+            srv.get("/readyz")
+        }
+        assert r_none.status == 503u16
+        assert r_none.body_text()? == "{\"status\":\"not_ready\"}"
+        assert r_none.header("cache-control") == .Some("no-store")
+
+        // 2. With lifecycle + require_readiness before first poll: /healthz 200, /readyz 503 not_ready.
+        provide { AdapterExchangeCompiled(ServerOptions {}, compiled, no_rt, lc_opt) } {
+            let srv = http.TestServer.new()?
+            let h_res = srv.get("/healthz")
+            assert h_res.status == 200u16
+            assert h_res.body_text()? == "{\"status\":\"ok\"}"
+            assert h_res.header("cache-control") == .Some("no-store")
+
+            let r_init = srv.get("/readyz")
+            assert r_init.status == 503u16
+            assert r_init.body_text()? == "{\"status\":\"not_ready\"}"
+            assert r_init.header("cache-control") == .Some("no-store")
+
+            // Failing poll keeps 503 and emits scrubbed vein.readiness Warn (no credentials/query/Bearer/CRLF).
+            assert !poll_readiness_once(lc)
+            let logs_fail = ring.drain()
+            let saw_scrubbed_warn = false
+            for li in 0..logs_fail.len() {
+                if logs_fail[li].target == "vein.readiness" && logs_fail[li].msg == "readiness.check_failed" {
+                    for fi in 0..logs_fail[li].fields.len() {
+                        if logs_fail[li].fields[fi].key == "detail" {
+                            match logs_fail[li].fields[fi].value {
+                                .Str(d) => {
+                                    assert !d.contains("s3cr3t")
+                                    assert !d.contains("token=xyz")
+                                    assert !d.contains("tok123")
+                                    assert !d.contains("\r")
+                                    assert !d.contains("\n")
+                                    assert d.contains("Bearer [REDACTED]")
+                                    saw_scrubbed_warn = true
+                                },
+                                _ => (),
+                            }
+                        }
+                    }
+                }
+            }
+            assert saw_scrubbed_warn
+
+            // Passing poll flips /readyz to 200 ready.
+            std.sync.Shared.with_mutex(check_state) { mut s => s = .Ok(()) }
+            assert poll_readiness_once(lc)
+            let r_ok = srv.get("/readyz")
+            assert r_ok.status == 200u16
+            assert r_ok.body_text()? == "{\"status\":\"ready\"}"
+            assert r_ok.header("cache-control") == .Some("no-store")
+
+            // Advancing Clock.Test past max_stale_ms (5_000ms) flips /readyz to 503 not_ready (readiness_stale).
+            let _ = ring.drain()
+            std.sys.Clock.Test.advance(std.time.millis(6_000i64))
+            let r_stale = srv.get("/readyz")
+            assert r_stale.status == 503u16
+            assert r_stale.body_text()? == "{\"status\":\"not_ready\"}"
+            let stale_logs = ring.drain()
+            let saw_stale_code = false
+            for li in 0..stale_logs.len() {
+                if stale_logs[li].target == "vein.access" {
+                    for fi in 0..stale_logs[li].fields.len() {
+                        if stale_logs[li].fields[fi].key == "error_code" && stale_logs[li].fields[fi].value == .Str("readiness_stale") {
+                            saw_stale_code = true
+                        }
+                    }
+                }
+            }
+            assert saw_stale_code
+
+            // Refresh lease, then simulate clock rollback -> fail-closed 503 not_ready.
+            assert poll_readiness_once(lc)
+            assert srv.get("/readyz").status == 200u16
+            std.sys.Clock.Test.reset()
+            assert srv.get("/readyz").status == 503u16
+
+            // Stage-1 mark_shutting_down cancels draining_source and forces 503 draining unconditionally.
+            let drain_src = lc.draining_source()
+            defer drain_src.close()
+            assert !drain_src.is_cancelled()
+            lc.mark_shutting_down()
+            assert drain_src.is_cancelled()
+            let r_drain = srv.get("/readyz")
+            assert r_drain.status == 503u16
+            assert r_drain.body_text()? == "{\"status\":\"draining\"}"
+            assert r_drain.header("cache-control") == .Some("no-store")
+        }
+    }
+
+    // Verify span attributes (`vein.readiness.status`) and `SpanStatus.Error` on 503 probes.
+    let spans = collector.drain()
+    let saw_ready_attr = false
+    let saw_not_ready_err = false
+    let saw_draining_err = false
+    for si in 0..spans.len() {
+        for ai in 0..spans[si].attributes.len() {
+            if spans[si].attributes[ai].key == "vein.readiness.status" {
+                match spans[si].attributes[ai].value {
+                    .Str(v) if v == "ready" => {
+                        assert !(spans[si].status is .Error { .. })
+                        saw_ready_attr = true
+                    },
+                    .Str(v) if v == "not_ready" => {
+                        assert spans[si].status is .Error { .. }
+                        saw_not_ready_err = true
+                    },
+                    .Str(v) if v == "draining" => {
+                        assert spans[si].status is .Error { .. }
+                        saw_draining_err = true
+                    },
+                    _ => (),
+                }
+            }
+        }
+    }
+    assert saw_ready_attr
+    assert saw_not_ready_err
+    assert saw_draining_err
+
+    // Multi-URL credential scrubbing, no-slash URL with trailing email, and tab-separated auth schemes.
+    let multi = sanitize_diagnostic_detail("primary http://ok.local/x failed; replica postgres://alice:s3cr3t@db.local/app?token=xyz")
+    assert !multi.contains("s3cr3t")
+    assert !multi.contains("alice:")
+    assert !multi.contains("token=xyz")
+    assert multi.contains("http://ok.local/x")
+    assert multi.contains("postgres://db.local/app")
+
+    let email_keep = sanitize_diagnostic_detail("connect http://db.local:5432 failed; contact ops@example.com")
+    assert email_keep.contains("http://db.local:5432")
+    assert email_keep.contains("ops@example.com")
+
+    let tab_auth = sanitize_diagnostic_detail("auth Bearer\ttok_secret_1 Basic\tdXNlcjpwYXNz")
+    assert !tab_auth.contains("tok_secret_1")
+    assert !tab_auth.contains("dXNlcjpwYXNz")
+    assert tab_auth.contains("[REDACTED]")
+}
+
+test "ServiceRuntime readiness options validation and default-sentinel fail-fast guard" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+    } {
+        // Invalid ReadinessOptions (max_stale_ms <= interval_ms) exits 1.
+        match ServiceRuntime.init(ServiceOptions {
+            name: "r-bad",
+            readiness: .Some(ReadinessOptions { interval_ms: 5_000u64, max_stale_ms: 5_000u64 }),
+        }) {
+            .Exit(code) => assert code == 1u8,
+            .Run(rt) => { rt.release(); assert false },
+        }
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("invalid readiness options")
+        std.sys.Stdio.Capture.clear_stderr()
+
+        // Valid ReadinessOptions without custom ReadinessCheck fails fast in serve() with exit 1.
+        let svc = match ServiceRuntime.init(ServiceOptions {
+            name: "r-miswired",
+            readiness: .Some(ReadinessOptions { interval_ms: 1_000u64, max_stale_ms: 3_000u64 }),
+        }) {
+            .Run(s) => s,
+            .Exit(_) => assert false,
+        }
+        defer svc.release()
+        provide { ServiceRuntime.Runtime(svc), http.SseHub.None, ProbeOnlyDispatcher } {
+            assert svc.serve() == 1u8
+        }
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("mount your ReadinessCheck layer in an inner provide block")
+        std.sys.Stdio.Capture.clear_stderr()
+
+        // Same fail-fast guard in serve_with_otlp().
+        let svc_otlp = match ServiceRuntime.init(ServiceOptions {
+            name: "r-miswired-otlp",
+            enable_otlp: true,
+            readiness: .Some(ReadinessOptions { interval_ms: 1_000u64, max_stale_ms: 3_000u64 }),
+        }) {
+            .Run(s) => s,
+            .Exit(_) => assert false,
+        }
+        defer svc_otlp.release()
+        provide { ServiceRuntime.Runtime(svc_otlp), http.SseHub.None, http.Client.Stub(http.ClientStubConfig {}), ProbeOnlyDispatcher } {
+            assert svc_otlp.serve_with_otlp() == 1u8
+        }
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("mount your ReadinessCheck layer in an inner provide block")
+    }
+}
+
+test "live ServiceRuntime background readiness loop flips /readyz and exits cleanly on SIGTERM and bind failure" {
+    let check_state = std.sync.Shared.new_mutex<Result<(), str>>(.Err("booting"))
+    defer std.sync.Shared.release_mutex(move check_state)
+    let check_client = check_state.share()
+    defer std.sync.Shared.release_mutex(move check_client)
+
+    provide {
+        std.sys.Env.Test,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Unix.Live,
+        std.sys.Poll.Live,
+        std.sys.Signals.Test,
+        std.tasks.PoolTasks,
+    } {
+        std.sys.Env.Test.set("VEIN_PORT", "0")
+        let svc = match ServiceRuntime.init(ServiceOptions {
+            name: "r-live",
+            readiness: .Some(ReadinessOptions { interval_ms: 20u64, max_stale_ms: 2_000u64 }),
+        }) {
+            .Run(s) => s,
+            .Exit(_) => assert false,
+        }
+        defer svc.release()
+        let port_ch = std.sync.Channel.new<u16>(1u64)
+        defer std.sync.Channel.close_drain(move port_ch) { move _ => () }
+        let client_ok = false
+        let rc = scope {
+            let srv_task = fork {
+                let port_sink = port_ch.sink()
+                provide {
+                    ServiceRuntime.Runtime(svc),
+                    http.SseHub.None,
+                    ProbeOnlyDispatcher,
+                } {
+                    provide { StubReadiness(check_state) } {
+                        svc.serve(.Some(move port_sink))
+                    }
+                }
+            }
+            let port = match try port_ch.recv() {
+                .Ok(p) => p,
+                .Err(_) => 0u16,
+            }
+            if port > 0u16 {
+                let r1_res = try raw_http_exchange(port, "GET /readyz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                let init_ok = match r1_res {
+                    .Ok(r1) => r1.starts_with("HTTP/1.1 503") && r1.contains("Cache-Control: no-store") && r1.contains("\"not_ready\""),
+                    .Err(_) => false,
+                }
+                if init_ok {
+                    std.sync.Shared.with_mutex(check_client) { mut s => s = .Ok(()) }
+                    match try std.sys.Poll.open() {
+                        .Ok(poller) => {
+                            defer { let _ = try std.sys.Poll.close(mut poller) }
+                            let evs: Vec<std.sys.PollEvent> = []
+                            for _ in 0..200 {
+                                match try raw_http_exchange(port, "GET /readyz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n") {
+                                    .Ok(r) if r.starts_with("HTTP/1.1 200") && r.contains("Cache-Control: no-store") && r.contains("\"ready\"") => {
+                                        client_ok = true
+                                        break
+                                    },
+                                    _ => (),
+                                }
+                                let _ = try std.sys.Poll.wait(mut poller, mut evs, .Some(10_000_000u64))
+                            }
+                        },
+                        .Err(_) => (),
+                    }
+                }
+            }
+            // Stage-1 SIGTERM terminates both HTTP server and background readiness loop cleanly.
+            std.sys.Signals.Test.inject(.Term)
+            std.tasks.Task.join_ok(move srv_task)
+        }
+        assert client_ok
+        assert rc == 0u8
+        let live_stdout = std.sys.Stdio.Capture.stdout_text()?
+        let live_stderr = std.sys.Stdio.Capture.stderr_text()?
+        assert live_stdout.contains("readiness.recovered") || live_stderr.contains("readiness.recovered")
+
+        // Early bind failure (non-existent Unix socket directory) tears down readiness loop without hanging.
+        std.sys.Env.Test.unset("VEIN_PORT")
+        std.sys.Env.Test.set("VEIN_UNIX_SOCKET", "/nonexistent-vein-dir-99999/test.sock")
+        let svc_bad = match ServiceRuntime.init(ServiceOptions {
+            name: "r-bind-fail",
+            readiness: .Some(ReadinessOptions { interval_ms: 500u64, max_stale_ms: 2_000u64 }),
+        }) {
+            .Run(s) => s,
+            .Exit(_) => assert false,
+        }
+        defer svc_bad.release()
+        let fail_rc = provide {
+            ServiceRuntime.Runtime(svc_bad),
+            http.SseHub.None,
+            ProbeOnlyDispatcher,
+        } {
+            provide { StubReadiness(check_state) } {
+                svc_bad.serve()
+            }
+        }
+        assert fail_rc == 1u8
     }
 }

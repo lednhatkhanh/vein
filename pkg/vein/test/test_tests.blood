@@ -429,17 +429,13 @@ test "vein.test loopback TCP and Unix SSE/WS helpers via with_live_tcp and with_
     }
 }
 
-priv layer SecuredSampleDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {
+priv layer SecuredSampleDispatcher: vein.http.Dispatcher {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         let out = vein.http.probe_routes()
         out.push(vein.http.RouteSpec { id: 10u32, method: .Get, path: "/secret", lane: .Inline, body_plan: .Discard })
         out
     }
     fn dispatch_inline(route_id: u32, mut ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match vein.http.dispatch_probe(route_id) {
-            .Some(res) => return res,
-            .None => (),
-        }
         if route_id == 10u32 {
             let p = vein.http.require_principal(ctx)?
             return http.Response.ok("${p.scheme}:${p.subject}")
@@ -543,6 +539,45 @@ test "HarnessConfig.max_body_bytes threads through CompiledRoutes and http.TestS
             assert res.header("x-request-id").is_some()
             assert h_small.spans().len() == 1u64
             assert h_small.logs().len() == 1u64
+        }?
+    }
+}
+
+priv layer HarnessCheck(ok_flag: std.sync.Shared<std.sync.Atomic<bool>>): vein.http.ReadinessCheck {
+    fn check_name() -> str {
+        "harness_db"
+    }
+    fn check() -> Result<(), str> {
+        let ok = std.sync.Shared.with(ok_flag) { a => a.load(.Acquire) }
+        if ok { .Ok(()) } else { .Err("db unreachable") }
+    }
+}
+
+test "Harness readiness_max_stale_ms and poll_readiness drive /readyz deterministically under Clock.Test" {
+    let ok_flag = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move ok_flag)
+
+    let h = Harness.new(HarnessConfig { ready: true, readiness_max_stale_ms: .Some(5_000u64) })
+    defer h.close()
+
+    provide { std.sys.Clock.Test, Harness.Runtime(h), SecuredSampleDispatcher, HarnessCheck(ok_flag) } {
+        std.sys.Clock.Test.reset()
+        std.sys.Clock.Test.advance(std.time.millis(1_000i64))
+        with_app(h) { app =>
+            expect_status(app.get("/healthz"), 200u16)?
+            let r_init = app.get("/readyz")
+            expect_status(r_init, 503u16)?
+            expect_header(r_init, "cache-control", "no-store")?
+
+            assert !h.poll_readiness()
+            expect_status(app.get("/readyz"), 503u16)?
+
+            std.sync.Shared.with(ok_flag) { a => a.store(true, .Release) }
+            assert h.poll_readiness()
+            expect_status(app.get("/readyz"), 200u16)?
+
+            std.sys.Clock.Test.advance(std.time.millis(6_000i64))
+            expect_status(app.get("/readyz"), 503u16)?
         }?
     }
 }

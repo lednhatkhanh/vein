@@ -70,11 +70,11 @@ pub fn classify_route_id(route_id: u32) -> RouteMatch {
     }
 }
 
-/// Opt-in standard `/healthz` and `/readyz` inline probe routes.
-pub fn probe_routes(health_id: u32 = PROBE_HEALTH_ID, ready_id: u32 = PROBE_READY_ID) -> Vec<RouteSpec> {
+/// Opt-in standard `/healthz` and `/readyz` inline probe routes (handled automatically by the adapter).
+pub fn probe_routes() -> Vec<RouteSpec> {
     [
         RouteSpec {
-            id: health_id,
+            id: PROBE_HEALTH_ID,
             method: .Get,
             path: vein.core.PROBE_HEALTH_PATH,
             lane: .Inline,
@@ -85,7 +85,7 @@ pub fn probe_routes(health_id: u32 = PROBE_HEALTH_ID, ready_id: u32 = PROBE_READ
             is_probe: true,
         },
         RouteSpec {
-            id: ready_id,
+            id: PROBE_READY_ID,
             method: .Get,
             path: vein.core.PROBE_READY_PATH,
             lane: .Inline,
@@ -96,40 +96,6 @@ pub fn probe_routes(health_id: u32 = PROBE_HEALTH_ID, ready_id: u32 = PROBE_READ
             is_probe: true,
         },
     ]
-}
-
-/// Opt-in standard `/healthz` and `/readyz` handler wired to `ServerLifecycle.is_ready()`.
-pub fn dispatch_probe(
-    route_id: u32,
-    health_id: u32 = PROBE_HEALTH_ID,
-    ready_id: u32 = PROBE_READY_ID,
-) -> Option<http.Response> needs { ServerLifecycle } {
-    if route_id == health_id {
-        return .Some(http.Response {
-            status: 200u16,
-            content_type: "application/json",
-            headers: "",
-            body: .Text("{\"status\":\"ok\"}"),
-        })
-    }
-    if route_id == ready_id {
-        return if ServerLifecycle.is_ready() {
-            .Some(http.Response {
-                status: 200u16,
-                content_type: "application/json",
-                headers: "",
-                body: .Text("{\"status\":\"ready\"}"),
-            })
-        } else {
-            .Some(http.Response {
-                status: 503u16,
-                content_type: "application/json",
-                headers: "",
-                body: .Text("{\"status\":\"draining\"}"),
-            })
-        }
-    }
-    .None
 }
 
 /// Parses an HTTP method name (uppercase ASCII) into `http.Method`.
@@ -473,6 +439,15 @@ pub fn CompiledRoutes.compile(
                 index: i,
                 path: r.path.clone(),
                 reason: "route id ${r.id} must be < $FALLBACK_POST_OFFSET (reserved for companion routes)",
+            }
+        }
+        if r.id == PROBE_HEALTH_ID || r.id == PROBE_READY_ID {
+            if !r.is_probe || r.method != .Get || r.lane != .Inline || r.body_plan != .Discard {
+                fail .InvalidPattern {
+                    index: i,
+                    path: r.path.clone(),
+                    reason: "reserved probe route id ${r.id} requires is_probe: true, GET, Inline lane, and BodyPlan.Discard",
+                }
             }
         }
         for j in (i + 1u64)..routes.len() {
