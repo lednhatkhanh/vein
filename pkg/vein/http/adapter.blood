@@ -454,6 +454,7 @@ pub fn execute_request_compiled(
     compiled: CompiledRoutes,
     use_worker_lane: bool,
     realtime: Option<RealtimeHandle>,
+    lifecycle: Option<LifecycleHandle>,
 ) -> http.Outcome needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     let start_ns = std.sys.Clock.now()
     let rid = resolve_rid(req, config.propagation.request_id_policy)
@@ -517,6 +518,49 @@ pub fn execute_request_compiled(
                 error_code: "method_not_allowed",
                 bytes_in,
                 is_probe: false,
+                start_ns,
+            },
+        )
+    }
+
+    // Framework-owned `/healthz` and `/readyz` probes (short-circuit before AuthLayer & Dispatcher).
+    if req.method() != .Options && is_probe && (meta.route_id == PROBE_HEALTH_ID || meta.route_id == PROBE_READY_ID) {
+        let (probe_status, probe_body, probe_err_code, readiness_attr): (u16, str, str, str) = if meta.route_id == PROBE_HEALTH_ID {
+            (200u16, "{\"status\":\"ok\"}", "", "")
+        } else {
+            match lifecycle {
+                .None => (503u16, "{\"status\":\"not_ready\"}", "readiness_failed", "not_ready"),
+                .Some(lc) => match lifecycle_readiness_status(lc, start_ns) {
+                    .Ready => (200u16, "{\"status\":\"ready\"}", "", "ready"),
+                    .Draining => (503u16, "{\"status\":\"draining\"}", "readiness_draining", "draining"),
+                    .NotReadyFailed => (503u16, "{\"status\":\"not_ready\"}", "readiness_failed", "not_ready"),
+                    .NotReadyStale => (503u16, "{\"status\":\"not_ready\"}", "readiness_stale", "not_ready"),
+                },
+            }
+        }
+        if !readiness_attr.is_empty() {
+            root_span.set_str("vein.readiness.status", readiness_attr)
+        }
+        let raw_probe = http.Response {
+            status: probe_status,
+            content_type: "application/json",
+            headers: "",
+            body: .Text(probe_body),
+        }.with_header("Cache-Control", "no-store")
+        return finish_early_outcome(
+            move raw_probe,
+            ctx,
+            req,
+            config,
+            compiled,
+            move root_span,
+            EarlyOutcomeMeta {
+                method_name,
+                route_path,
+                lane_name,
+                error_code: probe_err_code,
+                bytes_in,
+                is_probe: true,
                 start_ns,
             },
         )
@@ -817,6 +861,7 @@ pub layer AdapterExchangeCompiled(
     config: ServerOptions,
     compiled: CompiledRoutes,
     realtime: Option<RealtimeHandle>,
+    lifecycle: Option<LifecycleHandle>,
 ): http.Exchange needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_compiled_routes(mut b, compiled)?
@@ -825,7 +870,7 @@ pub layer AdapterExchangeCompiled(
         check_request_head(meta, req, config, compiled)
     }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        execute_request_compiled(meta, mut req, config, compiled, false, realtime)
+        execute_request_compiled(meta, mut req, config, compiled, false, realtime, lifecycle)
     }
     fn on_send(_meta: http.RequestMeta, mut _head: http.ResponseHead) {}
     fn pull(_meta: http.RequestMeta, _flight: http.FlightId, mut _out: std.bytes.Bytes) -> http.PullStep {
@@ -879,6 +924,8 @@ pub layer AdapterWorkerCompiled(
     realtime: Option<RealtimeHandle>,
 ): http.WorkerHandler needs { Dispatcher, vein.trace.Tracer, std.Log, std.sys.Clock, http.SseHub } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        execute_request_compiled(meta, mut req, config, compiled, true, realtime)
+        let no_lc: Option<LifecycleHandle> = .None
+        defer LifecycleHandle.release_if_some(move no_lc)
+        execute_request_compiled(meta, mut req, config, compiled, true, realtime, no_lc)
     }
 }

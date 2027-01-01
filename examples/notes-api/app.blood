@@ -60,15 +60,12 @@ pub layer Enricher.Http(endpoint: str): Enricher needs { http.Client, vein.trace
 pub layer NotesDispatcher(
     query_cache: vein.http.QueryCache,
     search_route: vein.http.RouteSpec,
-): vein.http.Dispatcher needs { NotesStore, vein.http.ServerLifecycle, Enricher, vein.trace.Tracer, std.sys.Clock } {
+): vein.http.Dispatcher needs { NotesStore, Enricher, vein.trace.Tracer, std.sys.Clock } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         notes_routes()?
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match vein.http.dispatch_probe(route_id) {
-            .Some(res) => return res,
-            .None => fail vein.core.not_found("route", std.text.show(route_id)),
-        }
+        fail vein.core.not_found("route", std.text.show(route_id))
     }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         let principal_sub = match ctx.principal {

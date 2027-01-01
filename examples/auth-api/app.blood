@@ -76,15 +76,12 @@ pub layer AuthApiDispatcher(
     hasher: vein.auth.PasswordHasher,
     jwt_cfg: vein.auth.JwtConfig,
     session_cfg: vein.auth.SessionConfig,
-): vein.http.Dispatcher needs { UserStore, vein.http.ServerLifecycle, vein.trace.Tracer, std.Log, std.sys.Clock, std.sys.Random, crypto.Crypto } {
+): vein.http.Dispatcher needs { UserStore, vein.trace.Tracer, std.Log, std.sys.Clock, std.sys.Random, crypto.Crypto } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         auth_routes()?
     }
     fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match vein.http.dispatch_probe(route_id) {
-            .Some(res) => return res,
-            .None => fail vein.core.not_found("route", std.text.show(route_id)),
-        }
+        fail vein.core.not_found("route", std.text.show(route_id))
     }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         let eff_id = match vein.http.classify_route_id(route_id) {

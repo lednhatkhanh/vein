@@ -60,6 +60,8 @@ pub struct ServiceOptions {
     pub redact: vein.log.RedactConfig = vein.log.RedactConfig {}
     pub probe_paths: Vec<str> = ["/healthz", "/readyz", "/metrics"]
     pub unsample_probes: bool = true
+    /// Opt-in background dependency readiness polling for `/readyz` (`#79`).
+    pub readiness: Option<ReadinessOptions> = .None
     /// Opt-in OTLP trace processor allocation and export (default `false`; requires `serve_with_otlp()`).
     pub enable_otlp: bool = false
     pub otlp_export_interval_ms: u64 = 5_000u64
@@ -95,6 +97,7 @@ pub struct ServiceRuntime {
     pub lifecycle: LifecycleHandle
     priv raw_host: str
     priv query_cache_cfg: vein.config.QueryCacheConfig
+    priv readiness: Option<ReadinessOptions>
     priv otlp_env_present: bool
     priv otlp_shutdown_timeout_ms: u64
     priv log_writer: vein.log.AsyncWriter
@@ -183,8 +186,133 @@ priv fn clamp_otlp_exporter_config(cfg: otel.http.Config, timeout_ms: u64) -> ot
     out
 }
 
+priv fn is_url_delim(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '"' || b == '\'' || b == ')' || b == ']' || b == '}' || b == '>' || b == ',' || b == ';'
+}
+
+priv fn strip_urls_secrets_and_query(raw: str) -> str {
+    let bs = std.bytes.of_str(raw)
+    let n = bs.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        if i + 2u64 < n && bs[i] == ':' && bs[i + 1u64] == '/' && bs[i + 2u64] == '/' {
+            out.push_byte(':')
+            out.push_byte('/')
+            out.push_byte('/')
+            i += 3u64
+            let auth_start = i
+            let auth_end = i
+            let last_at: Option<u64> = .None
+            while auth_end < n && bs[auth_end] != '/' && bs[auth_end] != '?' && bs[auth_end] != '#' && !is_url_delim(bs[auth_end]) {
+                if bs[auth_end] == '@' {
+                    last_at = .Some(auth_end)
+                }
+                auth_end += 1u64
+            }
+            match last_at {
+                .Some(at_pos) => out.push_bytes(bs.view_of()[(at_pos + 1u64)..auth_end]),
+                .None => out.push_bytes(bs.view_of()[auth_start..auth_end]),
+            }
+            i = auth_end
+            while i < n && !is_url_delim(bs[i]) {
+                if bs[i] == '?' || bs[i] == '#' {
+                    while i < n && !is_url_delim(bs[i]) {
+                        i += 1u64
+                    }
+                    break
+                }
+                out.push_byte(bs[i])
+                i += 1u64
+            }
+            continue
+        }
+        out.push_byte(bs[i])
+        i += 1u64
+    }
+    out.to_str() ?? raw.clone()
+}
+
+priv fn is_auth_token_byte(b: u8) -> bool {
+    !is_url_delim(b)
+}
+
+priv fn is_word_boundary_before(bs: [u8], pos: u64) -> bool {
+    if pos == 0u64 {
+        return true
+    }
+    let prev = bs[pos - 1u64]
+    let is_alnum = (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_'
+    !is_alnum
+}
+
+priv fn match_ascii_ci_at(bs: [u8], pos: u64, needle: [u8]) -> bool {
+    if pos + needle.len() > bs.len() {
+        return false
+    }
+    for j in 0..needle.len() {
+        if std.text.ascii_lower(bs[pos + j]) != needle[j] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn scrub_auth_schemes(raw: str) -> str {
+    let bs = std.bytes.of_str(raw)
+    let n = bs.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let bearer_pat = std.bytes.of_str("bearer")
+    let basic_pat = std.bytes.of_str("basic")
+    let i: u64 = 0u64
+    while i < n {
+        if is_word_boundary_before(bs.view_of(), i) {
+            let scheme_len: u64 = if match_ascii_ci_at(bs.view_of(), i, bearer_pat.view_of()) {
+                6u64
+            } else if match_ascii_ci_at(bs.view_of(), i, basic_pat.view_of()) {
+                5u64
+            } else {
+                0u64
+            }
+            if scheme_len > 0u64 && i + scheme_len < n && (bs[i + scheme_len] == ' ' || bs[i + scheme_len] == '\t') {
+                out.push_bytes(bs.view_of()[i..(i + scheme_len)])
+                i += scheme_len
+                while i < n && (bs[i] == ' ' || bs[i] == '\t') {
+                    out.push_byte(bs[i])
+                    i += 1u64
+                }
+                let tok_start = i
+                while i < n && is_auth_token_byte(bs[i]) {
+                    i += 1u64
+                }
+                if i > tok_start {
+                    out.push_str("[REDACTED]")
+                }
+                continue
+            }
+        }
+        out.push_byte(bs[i])
+        i += 1u64
+    }
+    out.to_str() ?? raw.clone()
+}
+
+/// Shared diagnostic scrubber for `vein.readiness`, `otlp.blood`, and startup error reporting:
+/// strips URL userinfo/query/fragment across all URLs, redacts `Bearer`/`Basic` tokens,
+/// strips CRI control bytes, and truncates on a UTF-8 character boundary (`<= 512` bytes).
+priv fn sanitize_diagnostic_detail(raw: str) -> str {
+    let no_urls = strip_urls_secrets_and_query(raw)
+    let no_auth = scrub_auth_schemes(no_urls)
+    let clean = vein.core.sanitize_str(no_auth)
+    if clean.len() <= 512u64 {
+        return clean
+    }
+    let bound = clean.floor_char_boundary(512u64)
+    clean[0..bound].clone()
+}
+
 priv fn bound_otlp_error_detail(raw: str) -> str {
-    let clean = vein.core.sanitize_str(sanitize_url_credentials(raw))
+    let clean = sanitize_diagnostic_detail(raw)
     if clean.len() <= 256u64 {
         return clean
     }
@@ -368,6 +496,16 @@ pub fn ServiceRuntime.init(
     serve_cfg.options.problem_type_base_uri = options.problem_type_base_uri.clone()
     serve_cfg.options.www_authenticate = options.www_authenticate.clone()
 
+    match options.readiness {
+        .Some(ropts) => {
+            if ropts.interval_ms == 0u64 || ropts.max_stale_ms <= ropts.interval_ms {
+                std.sys.Stdio.eprintln("${options.name}: invalid readiness options: interval_ms must be > 0 and max_stale_ms must be > interval_ms")
+                return .Exit(1u8)
+            }
+        },
+        .None => (),
+    }
+
     let unix_opt: Option<str> = match runtime_cfg.server.unix_socket {
         .Some(p) if !p.trim().is_empty() => .Some(p.trim()),
         _ => .None,
@@ -443,6 +581,26 @@ pub fn ServiceRuntime.init(
         .None
     }
     let lc = LifecycleHandle.new()
+    match options.readiness {
+        .Some(ropts) => {
+            match try lc.require_readiness(ropts.max_stale_ms) {
+                .Ok(()) => (),
+                .Err(e) => {
+                    lc.release()
+                    log_writer.release()
+                    log_drain.close()
+                    match move processor {
+                        .Some(p) => p.release(),
+                        .None => (),
+                    }
+                    std.sync.Shared.release_mutex(move tracer_state)
+                    std.sys.Stdio.eprintln("${options.name}: invalid readiness options: ${e.message()}")
+                    return .Exit(1u8)
+                },
+            }
+        },
+        .None => (),
+    }
     let log_drain_slot = std.sync.Shared.new_mutex<Option<vein.log.AsyncDrain>>(.Some(move log_drain))
 
     .Run(ServiceRuntime {
@@ -452,6 +610,7 @@ pub fn ServiceRuntime.init(
         lifecycle: lc,
         raw_host: runtime_cfg.server.host.clone(),
         query_cache_cfg: runtime_cfg.query_cache,
+        readiness: options.readiness,
         otlp_env_present,
         otlp_shutdown_timeout_ms: runtime_cfg.trace.otlp_shutdown_timeout_ms,
         log_writer,
@@ -497,7 +656,7 @@ pub fn ServiceRuntime.release(move rt: ServiceRuntime) {
 /// Provides filtered, redacted `AsyncSink` logging (without per-call `std.sys.Stdio`),
 /// CSPRNG tracing (delegating probe unsampling via `vein.trace.Tracer.Batch` when `enable_otlp: true`),
 /// and `ServerLifecycle.Live`.
-pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer, ServerLifecycle needs { std.sys.Clock, std.sys.Random } {
+pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer, ServerLifecycle, ReadinessCheck needs { std.sys.Clock, std.sys.Random } {
     fn enabled(level: std.log.Level, target: str) -> bool {
         provide {
             vein.log.AsyncSink(rt.log_writer),
@@ -573,6 +732,12 @@ pub layer ServiceRuntime.Runtime(rt: ServiceRuntime): std.Log, vein.trace.Tracer
     fn shutdown_source() -> std.tasks.CancelSource {
         rt.lifecycle.shutdown_source()
     }
+    fn check_name() -> str {
+        DEFAULT_READINESS_CHECK_NAME
+    }
+    fn check() -> Result<(), str> {
+        .Ok(())
+    }
 }
 
 priv fn take_drain_channel(rt: ServiceRuntime) -> (std.sync.Channel<vein.log.AsyncDrain>, bool) {
@@ -613,7 +778,7 @@ priv fn report_post_drain_drops(pre: vein.log.AsyncStats, post: vein.log.AsyncSt
 priv fn serve_plain_core(
     rt: ServiceRuntime,
     move notify_port: Option<std.sync.Sink<u16>>,
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, ReadinessCheck, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let (drain_ch, has_drain) = take_drain_channel(rt)
     let sock_path = match rt.unix_socket {
         .Some(s) if !s.trim().is_empty() => s.trim(),
@@ -621,6 +786,11 @@ priv fn serve_plain_core(
     }
     let srv_cfg = rt.config.clone()
     let lc_srv = rt.lifecycle.share()
+    let lc_ready = rt.lifecycle.share()
+    let (has_ready, ready_opts) = match rt.readiness {
+        .Some(ropts) => (true, ReadinessOptions { interval_ms: ropts.interval_ms, max_stale_ms: ropts.max_stale_ms }),
+        .None => (false, ReadinessOptions {}),
+    }
 
     let rc: u8 = scope {
         let drain_task_opt: Option<std.tasks.Task<(), std.tasks.NoError>> = if has_drain {
@@ -628,10 +798,21 @@ priv fn serve_plain_core(
         } else {
             .None
         }
+        let ready_task_opt: Option<std.tasks.Task<(), std.tasks.NoError>> = if has_ready {
+            .Some(fork { run_readiness_loop(lc_ready, ready_opts) })
+        } else {
+            .None
+        }
         if rt.otlp_env_present {
             std.Log.warn("vein.trace.otlp_env_ignored", [])
         }
         let srv_rc = run_service_transport(sock_path, srv_cfg, lc_srv, move notify_port)
+        // Belt-and-suspenders Stage-1 cancellation before joining readiness loop (prior to Stage 5b AsyncDrain close).
+        rt.lifecycle.mark_shutting_down()
+        match move ready_task_opt {
+            .Some(t) => std.tasks.Task.join_ok(move t),
+            .None => (),
+        }
         // Stage 5b: inspect async stats before and after join.
         log_drain_drops_if_any(rt, "pre_drain_join")
         let pre_stats = rt.log_writer.stats()
@@ -643,6 +824,7 @@ priv fn serve_plain_core(
         report_post_drain_drops(pre_stats, rt.log_writer.stats())
         srv_rc
     }
+    lc_ready.release()
     lc_srv.release()
     std.sync.Channel.close_drain(move drain_ch) { move d => d.close() }
     rc
@@ -654,7 +836,7 @@ priv fn serve_otlp_core(
     rt: ServiceRuntime,
     processor: otel.SharedBatchProcessor,
     move notify_port: Option<std.sync.Sink<u16>>,
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, ReadinessCheck, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let (drain_ch, has_drain) = take_drain_channel(rt)
     let proc_bg = processor.share()
     let proc_flush = processor.share()
@@ -678,10 +860,20 @@ priv fn serve_otlp_core(
     }
     let srv_cfg = rt.config.clone()
     let lc_srv = rt.lifecycle.share()
+    let lc_ready = rt.lifecycle.share()
+    let (has_ready, ready_opts) = match rt.readiness {
+        .Some(ropts) => (true, ReadinessOptions { interval_ms: ropts.interval_ms, max_stale_ms: ropts.max_stale_ms }),
+        .None => (false, ReadinessOptions {}),
+    }
 
     let rc: u8 = scope {
         let drain_task_opt: Option<std.tasks.Task<(), std.tasks.NoError>> = if has_drain {
             .Some(fork { run_log_drain_loop(drain_ch) })
+        } else {
+            .None
+        }
+        let ready_task_opt: Option<std.tasks.Task<(), std.tasks.NoError>> = if has_ready {
+            .Some(fork { run_readiness_loop(lc_ready, ready_opts) })
         } else {
             .None
         }
@@ -697,6 +889,13 @@ priv fn serve_otlp_core(
         }
 
         let srv_rc = run_service_transport(sock_path, srv_cfg, lc_srv, move notify_port)
+
+        // Stop and join readiness loop before Stage 5a/5b flush and AsyncDrain close.
+        rt.lifecycle.mark_shutting_down()
+        match move ready_task_opt {
+            .Some(t) => std.tasks.Task.join_ok(move t),
+            .None => (),
+        }
 
         // Stage 5a (ADR-016 order): bounded OTLP flush while AsyncDrain is still live.
         // Note: `Task.join_ok` has no timeout parameter; bounding relies on clamping the
@@ -738,6 +937,7 @@ priv fn serve_otlp_core(
         srv_rc
     }
 
+    lc_ready.release()
     lc_srv.release()
     std.sync.Channel.close_drain(move otlp_cfg_ch) { move _ => () }
     std.sync.Channel.close_drain(move drain_ch) { move d => d.close() }
@@ -749,11 +949,12 @@ priv fn serve_otlp_core(
 }
 
 /// Runs a non-OTLP service on the configured TCP or Unix socket transport (no `http.Client`).
-/// Fails fast if `ServiceOptions.enable_otlp` was set to `true` (use `serve_with_otlp()`).
+/// Fails fast if `ServiceOptions.enable_otlp` was set to `true` (use `serve_with_otlp()`),
+/// or if `ServiceOptions.readiness` is configured without mounting a custom `ReadinessCheck` layer.
 pub fn ServiceRuntime.serve(
     rt: ServiceRuntime,
     move port_notify: Option<std.sync.Sink<u16>> = .None,
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, ReadinessCheck, vein.trace.Tracer, std.Log, http.SseHub, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     if rt.processor.is_some() {
         match move port_notify {
             .Some(s) => s.release(),
@@ -762,17 +963,36 @@ pub fn ServiceRuntime.serve(
         std.sys.Stdio.eprintln("vein.http: ServiceRuntime.serve() called with enable_otlp: true; use serve_with_otlp()")
         return 1u8
     }
+    if rt.readiness.is_some() && ReadinessCheck.check_name() == DEFAULT_READINESS_CHECK_NAME {
+        match move port_notify {
+            .Some(s) => s.release(),
+            .None => (),
+        }
+        std.sys.Stdio.eprintln("vein.http: ServiceOptions.readiness is configured without a custom ReadinessCheck; mount your ReadinessCheck layer in an inner provide block inside ServiceRuntime.Runtime(svc)")
+        return 1u8
+    }
     serve_plain_core(rt, move port_notify)
 }
 
 /// Runs an OTLP-enabled service on the configured TCP or Unix socket transport.
-/// Fails fast if `ServiceOptions.enable_otlp` was `false` (use `serve()`).
+/// Fails fast if `ServiceOptions.enable_otlp` was `false` (use `serve()`),
+/// or if `ServiceOptions.readiness` is configured without mounting a custom `ReadinessCheck` layer.
 pub fn ServiceRuntime.serve_with_otlp(
     rt: ServiceRuntime,
     move port_notify: Option<std.sync.Sink<u16>> = .None,
-) -> u8 needs { Dispatcher, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+) -> u8 needs { Dispatcher, ReadinessCheck, vein.trace.Tracer, std.Log, http.SseHub, http.Client, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     match rt.processor {
-        .Some(p) => serve_otlp_core(rt, p, move port_notify),
+        .Some(p) => {
+            if rt.readiness.is_some() && ReadinessCheck.check_name() == DEFAULT_READINESS_CHECK_NAME {
+                match move port_notify {
+                    .Some(s) => s.release(),
+                    .None => (),
+                }
+                std.sys.Stdio.eprintln("vein.http: ServiceOptions.readiness is configured without a custom ReadinessCheck; mount your ReadinessCheck layer in an inner provide block inside ServiceRuntime.Runtime(svc)")
+                return 1u8
+            }
+            serve_otlp_core(rt, p, move port_notify)
+        },
         .None => {
             match move port_notify {
                 .Some(s) => s.release(),

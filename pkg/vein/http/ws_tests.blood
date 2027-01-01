@@ -230,6 +230,8 @@ test "WebSocket route compile guards and worker-lane 501 rejection" {
     )?
     let no_rt: Option<RealtimeHandle> = .None
     defer RealtimeHandle.release_opt(move no_rt)
+    let no_lc: Option<LifecycleHandle> = .None
+    defer LifecycleHandle.release_if_some(move no_lc)
     let raw = http.TestReq.get("/ws/chat").to_http1_bytes()?
     let head = http.parse_head(raw.view_of(), raw.len())?
     let rx: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -252,7 +254,7 @@ test "WebSocket route compile guards and worker-lane 501 rejection" {
         vein.trace.Tracer.Memory(c_layer, ts_layer, ids_layer),
         WsTestDispatcher(hub),
     } {
-        match execute_request_compiled(meta, mut req, opts, compiled, true, no_rt) {
+        match execute_request_compiled(meta, mut req, opts, compiled, true, no_rt, no_lc) {
             .Reply(res) => assert res.status == 501u16,
             _ => assert false,
         }
