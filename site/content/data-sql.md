@@ -34,50 +34,76 @@ priv fn fetch_task(cols: TaskCols, owner: str, id: i64) -> Option<Task> needs { 
 }
 ```
 
-Map `sql.Error` cleanly to RFC 9457 `vein.core.Error`:
+Map `sql.Error` cleanly to RFC 9457 `vein.core.Error` without threading `trace_id` through your store (log `.Internal { detail }` at the HTTP handler boundary with `ctx.correlation_id()`):
 
 ```blood
-priv fn map_sql_error(err: sql.Error, resource: str, id: str, trace_id: str) -> vein.core.Error {
+priv fn map_sql_error(err: sql.Error, op: str, resource: str, id: str) -> vein.core.Error {
     match err {
         .NotFound => vein.core.not_found(resource, id),
         .UniqueViolation | .ForeignKeyViolation | .Constraint => vein.core.conflict("sql_constraint", "database constraint violation"),
         .Busy | .Timeout => vein.core.unavailable("database busy"),
-        _ => vein.core.internal(trace_id),
+        .Connection => vein.core.unavailable("database unavailable"),
+        _ => vein.core.internal("sql_${op}_${sql_error_class(err)}"),
     }
 }
 ```
 
-Run embedded migrations at startup with `sql.migrate`:
+## 2. Single Long-Lived WAL SQLite Actor (`sql.sqlite.Open`)
+
+Because Blood's `service sql.Db` is task-local (non-`shareable`), opening SQLite per request loses prepared-statement caching (`stmt_cache` hit rate drops to 0%) and pays repeated file-open overhead. Instead, run **one long-lived DB actor task** inside `scope` over a bounded `std.sync.Channel<DbCommand>` (capacity `64`) with non-blocking `try_send` (`503` on `.Full`/`.Closed`):
 
 ```blood
-priv fn migrations() -> Vec<sql.Migration> {
-    [
-        sql.Migration {
-            version: 1i64,
-            name: "create_tasks",
-            up: "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);",
-        },
-    ]
+let open_opts = sql.sqlite.OpenOptions {
+    readers: 0u64,                      // single writer (no idle reader handle)
+    busy_ms: 1_500u64,                  // bounded inside readiness / termination budget
+    stmt_cache: .Lru { cap: 64u64 },    // persistent across requests
 }
-
-pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
-    let migs = migrations()
-    let open_res: Result<(), vein.core.Error> = try {
-        provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-            let _ = sql.migrate(migs.view_of())?
-        }
-        .Ok(())
-    } catch {
-        e => .Err(map_sql_error(e, "database", db_path, "init_db")),
-    }
-    match open_res {
-        .Ok(()) => (),
-        .Err(err) => fail err,
-    }
+provide { sql.sqlite.Open(db_path, open_opts) } {
+    let _ = sql.migrate(migrations().view_of())? // WAL, synchronous=NORMAL, foreign_keys=ON set by Open
+    // signal startup_ch -> .Ok(()), then serve DbCommand loop until cmd_ch closes
 }
 ```
 
-## 2. Tagged Queries & Atomic `sql.Update`
+Expose both a `shareable service TaskStore` and a `vein.http.ReadinessCheck` layer backed by the actor:
+
+```blood
+pub layer TaskReadiness(db: TaskDb): vein.http.ReadinessCheck {
+    fn check_name() -> str { "sqlite" }
+    fn check() -> Result<(), str> { db.ping() }
+}
+```
+
+Mount `TaskReadiness(db)` in an inner `provide` block inside `ServiceRuntime.Runtime(svc)` (with `ServiceOptions.readiness: .Some(ReadinessOptions { interval_ms: 2_000u64, max_stale_ms: 6_000u64 })`), then stop and join the actor after `svc.serve()` completes its 5-stage drain:
+
+```blood
+let db = TaskDb.new()
+defer db.close() // Channel.close_drain releases any pending oneshot reply sinks
+scope {
+    let db_task = fork { run_task_db_actor(db_path, db) }
+    match try db.wait_ready() {
+        .Ok(()) => (),
+        .Err(e) => { db.stop(); std.tasks.Task.join_ok(move db_task); fail e },
+    }
+    let rc = provide {
+        vein.http.ServiceRuntime.Runtime(svc),
+        http.SseHub.None,
+        TaskStore.Actor(db),
+        vein.http.Authenticator.None,
+        vein.http.ProxyAuth(auth_cfg),
+        TasksDispatcher(qc, search_route),
+        vein.http.AuthLayer(policy),
+    } {
+        provide { TaskReadiness(db) } { svc.serve() }
+    }
+    db.stop()
+    std.tasks.Task.join_ok(move db_task)
+    rc
+}
+```
+
+> **Single-actor ceiling:** One SQLite actor eliminates per-request file opens and keeps `stmt_cache` warm, while serializing queries on one task and sharing its 64-slot queue with `TaskReadiness` pings. Under sustained queue saturation, excess requests shed with `503` and `/readyz` flips unready. For multi-reader concurrent workloads, use PostgreSQL (`sql.pg.Pool`).
+
+## 3. Tagged Queries & Atomic `sql.Update`
 
 ```blood
 // Optional filter composition with sql.where_all + sql.opt
@@ -104,48 +130,13 @@ if u.is_empty() {
 }
 ```
 
-## 3. Wrap Access in a `shareable service`
+## 4. Production PostgreSQL (`sql.pg.Pool`) & Readiness Tuning
 
-Because `sql.Db` connections are not shared directly across worker threads, expose a clean `shareable service` boundary that returns `vein.core.Error`:
-
-```blood
-pub shareable service TaskStore {
-    fn list(owner: str, done_filter: Option<bool>, trace_id: str) -> Vec<Task> fails { vein.core.Error }
-    fn get(owner: str, id: i64, trace_id: str) -> Task fails { vein.core.Error }
-    fn create(owner: str, title: str, trace_id: str) -> Task fails { vein.core.Error }
-    fn update(owner: str, id: i64, title: Option<str>, done: Option<bool>, trace_id: str) -> Task fails { vein.core.Error }
-    fn delete(owner: str, id: i64, trace_id: str) -> bool fails { vein.core.Error }
-    fn search(owner: str, q: str, trace_id: str) -> Vec<Task> fails { vein.core.Error }
-}
-```
-
-Provide it right alongside `ServiceRuntime` in `main.blood`:
-
-```blood
-let db_lock = std.sync.Shared.new_mutex<bool>(false)
-defer std.sync.Shared.release_mutex(move db_lock)
-provide {
-    vein.http.ServiceRuntime.Runtime(svc),
-    http.SseHub.None,
-    TaskStore.Sqlite(db_path, db_lock),
-    vein.http.Authenticator.None,
-    vein.http.ProxyAuth(auth_cfg),
-    TasksDispatcher(qc),
-    vein.http.AuthLayer(policy),
-} {
-    svc.serve()
-}
-```
-
-> **Error mapping tip:** Keep an inner `let inner: Result<T, sql.Error> = try { ... }` block inside `provide { sql.sqlite.Open(...) }` so query errors (like `UniqueViolation` → `409`) don't get swallowed into the outer connection-open `catch` (`503`).
-
-## 4. Moving from SQLite to PostgreSQL
-
-The same `shareable service` pattern works identically for PostgreSQL:
-- On Blood `0.0.28`, `sql.sqlite` requires `caps: [.Clock, .Fs, .Random, .Stdio]` (`std.sys.Random` in your store `needs`).
-- Swap `sql.sqlite.Open` for `sql.pg.Pool` / `sql.pg.Pooled` so connections are reused across requests.
-- Use static `sql"..."` queries (with `sql.Col<T>` handles) rather than raw string SQL so pooled connections benefit from prepared-statement caching.
-- If you run behind a transaction pooler like **PgBouncer**, set `sql.StmtCache.Off`.
-- Terminate PostgreSQL TLS in a local sidecar proxy (PgBouncer, Cloud SQL Auth Proxy, or Envoy), connect `sql.pg` over loopback TCP or a Unix socket, and supply `provide { tls.Disabled, crypto.Unaudited }` around `sql.pg` (with `crypto.Unaudited` handling SCRAM-SHA-256 auth while `tls.Disabled` keeps TLS out of the Blood process).
+The same `shareable service` + `ReadinessCheck` boundary scales directly to PostgreSQL:
+- **Pooling (`pkg/pool`):** Use `sql.pg.Pool` / `sql.pg.Pooled` so worker threads check out live pooled connections concurrently (`pool.release_if_healthy` and idle eviction keep broken connections out of the pool).
+- **TLS & Crypto Boundary (`ADR-009`/`ADR-026`):** Terminate PostgreSQL TLS externally in a local sidecar proxy (Cloud SQL Auth Proxy, PgBouncer, or WireGuard), connect `sql.pg` over loopback TCP or a Unix socket, and mount `provide { tls.Disabled, crypto.Unaudited }` around `sql.pg` (Tier 2 advisory for SCRAM-SHA-256 auth while keeping TLS out of the Blood process).
+- **PgBouncer Transaction Pooling:** Set `stmt_cache: .Off` (`sql.StmtCache.Off`) when running behind PgBouncer in transaction-pooling mode; otherwise use `.Lru { cap: 64u64 }` with static `sql"..."` queries.
+- **Multi-Replica Migrations:** Run `sql.migrate` in a pre-deploy migration Job or guard boot migrations with `pg_advisory_lock` so concurrent pod startups never race on DDL.
+- **Scale-to-Zero Serverless Databases:** `ServiceOptions.readiness` defaults to `.None` (opt-in) because fixed-interval polling issues 1 query per `interval_ms` even at zero traffic. On scale-to-zero serverless Postgres tiers, tune `interval_ms` / `max_stale_ms` upward or leave background polling disabled so idle pings do not prevent auto-suspend.
 
 Full working examples: [`examples/tasks-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/tasks-api) and [`examples/auth-api`](https://github.com/lednhatkhanh/vein/tree/main/examples/auth-api).

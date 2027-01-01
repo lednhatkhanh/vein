@@ -42,51 +42,74 @@ priv fn parse_search_query(body_bytes: [u8]) -> str fails { vein.core.Error } {
     input.q
 }
 
+priv fn log_store_internal(op: str, ctx: vein.core.Context, err: vein.core.Error) -> vein.core.Error needs { std.Log } {
+    match err {
+        .Internal { detail } => {
+            std.Log.error("tasks.store_error", [
+                .Str("op", op),
+                .Str("detail", detail),
+                .Str("correlation_id", ctx.correlation_id()),
+            ])
+        },
+        _ => (),
+    }
+    err.clone()
+}
+
 pub layer TasksDispatcher(
     query_cache: vein.http.QueryCache,
     search_route: vein.http.RouteSpec,
-): vein.http.Dispatcher needs { TaskStore, vein.trace.Tracer, std.sys.Clock } {
+): vein.http.Dispatcher needs { TaskStore, vein.trace.Tracer, std.Log, std.sys.Clock } {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         tasks_routes()?
-    }
-    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        fail vein.core.not_found("route", std.text.show(route_id))
     }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         let eff_id = match vein.http.classify_route_id(route_id) {
             .Primary(id) => id,
             .PostFallback(id) => id,
         }
-        let trace_id = match ctx.trace {
-            .Some(sc) => sc.trace_id.to_hex(),
-            .None => ctx.request_id.clone(),
-        }
         match eff_id {
             ROUTE_LIST_TASKS => {
                 let p = vein.http.require_scope(ctx, "tasks:read")?
                 let done_filter = list_done_filter(req)?
-                let items = vein.trace.in_span_result(mut ctx, "tasks.store.list", .Internal) { mut _child =>
-                    try TaskStore.list(p.subject, done_filter, trace_id)
-                }?
-                http.Response.json<TaskListOutput>(200u16, TaskListOutput { tasks: items })
+                let items_res = vein.trace.in_span_result(mut ctx, "tasks.store.list", .Internal) { mut _child =>
+                    try TaskStore.list(p.subject, done_filter)
+                }
+                let items = match items_res {
+                    .Ok(v) => v,
+                    .Err(e) => fail log_store_internal("list", ctx, e),
+                }
+                let res = http.Response.json<TaskListOutput>(200u16, TaskListOutput { tasks: items })
+                    .with_header("Cache-Control", "private, no-cache")
+                vein.http.with_conditional_etag(req, move res)
             },
             ROUTE_CREATE_TASK => {
                 let p = vein.http.require_scope(ctx, "tasks:write")?
                 let input = vein.http.decode_json<CreateTaskInput>(req)?
                 validate_title(input.title)?
-                let created = vein.trace.in_span_result(mut ctx, "tasks.store.create", .Internal) { mut _child =>
-                    try TaskStore.create(p.subject, input.title, trace_id)
-                }?
+                let created_res = vein.trace.in_span_result(mut ctx, "tasks.store.create", .Internal) { mut _child =>
+                    try TaskStore.create(p.subject, input.title)
+                }
+                let created = match created_res {
+                    .Ok(v) => v,
+                    .Err(e) => fail log_store_internal("create", ctx, e),
+                }
                 query_cache.invalidate_route(ROUTE_SEARCH_TASKS)?
                 http.Response.json<Task>(201u16, created)
             },
             ROUTE_GET_TASK => {
                 let p = vein.http.require_scope(ctx, "tasks:read")?
                 let id = vein.http.path_param<u64>(req, 0u64, "id")?
-                let task = vein.trace.in_span_result(mut ctx, "tasks.store.get", .Internal) { mut _child =>
-                    try TaskStore.get(p.subject, id.to_i64(), trace_id)
-                }?
-                http.Response.json<Task>(200u16, task)
+                let task_res = vein.trace.in_span_result(mut ctx, "tasks.store.get", .Internal) { mut _child =>
+                    try TaskStore.get(p.subject, id.to_i64())
+                }
+                let task = match task_res {
+                    .Ok(v) => v,
+                    .Err(e) => fail log_store_internal("get", ctx, e),
+                }
+                let res = http.Response.json<Task>(200u16, task)
+                    .with_header("Cache-Control", "private, no-cache")
+                vein.http.with_conditional_etag(req, move res)
             },
             ROUTE_UPDATE_TASK => {
                 let p = vein.http.require_scope(ctx, "tasks:write")?
@@ -96,18 +119,26 @@ pub layer TasksDispatcher(
                     .Some(t) => validate_title(t)?,
                     .None => (),
                 }
-                let updated = vein.trace.in_span_result(mut ctx, "tasks.store.update", .Internal) { mut _child =>
-                    try TaskStore.update(p.subject, id.to_i64(), input.title, input.done, trace_id)
-                }?
+                let updated_res = vein.trace.in_span_result(mut ctx, "tasks.store.update", .Internal) { mut _child =>
+                    try TaskStore.update(p.subject, id.to_i64(), input.title, input.done)
+                }
+                let updated = match updated_res {
+                    .Ok(v) => v,
+                    .Err(e) => fail log_store_internal("update", ctx, e),
+                }
                 query_cache.invalidate_route(ROUTE_SEARCH_TASKS)?
                 http.Response.json<Task>(200u16, updated)
             },
             ROUTE_DELETE_TASK => {
                 let p = vein.http.require_scope(ctx, "tasks:write")?
                 let id = vein.http.path_param<u64>(req, 0u64, "id")?
-                let deleted = vein.trace.in_span_result(mut ctx, "tasks.store.delete", .Internal) { mut _child =>
-                    try TaskStore.delete(p.subject, id.to_i64(), trace_id)
-                }?
+                let deleted_res = vein.trace.in_span_result(mut ctx, "tasks.store.delete", .Internal) { mut _child =>
+                    try TaskStore.delete(p.subject, id.to_i64())
+                }
+                let deleted = match deleted_res {
+                    .Ok(v) => v,
+                    .Err(e) => fail log_store_internal("delete", ctx, e),
+                }
                 if !deleted {
                     fail vein.core.not_found("task", std.text.show(id))
                 }
@@ -128,14 +159,14 @@ pub layer TasksDispatcher(
                         .Err(e) => .Err(e),
                         .Ok(q) => {
                             let res = vein.trace.in_span_result(mut ctx, "tasks.store.search", .Internal) { mut _child =>
-                                try TaskStore.search(p.subject, q, trace_id)
+                                try TaskStore.search(p.subject, q)
                             }
                             match res {
                                 .Ok(items) => {
                                     let json = std.json.encode<TaskListOutput>(TaskListOutput { tasks: items })
                                     .Ok((200u16, std.bytes.of_str(json)))
                                 },
-                                .Err(e) => .Err(e),
+                                .Err(e) => .Err(log_store_internal("search", ctx, e)),
                             }
                         },
                     }

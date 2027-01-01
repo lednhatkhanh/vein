@@ -26,6 +26,20 @@ priv fn validate_credentials(email: str, password: str) fails { vein.core.Error 
     v.finish("invalid_credentials", "email and password are required")?
 }
 
+priv fn log_auth_internal(op: str, ctx: vein.core.Context, err: vein.core.Error) -> vein.core.Error needs { std.Log } {
+    match err {
+        .Internal { detail } => {
+            std.Log.error("auth.internal_error", [
+                .Str("op", op),
+                .Str("detail", detail),
+                .Str("correlation_id", ctx.correlation_id()),
+            ])
+        },
+        _ => (),
+    }
+    err.clone()
+}
+
 priv fn make_user_id() -> str needs { std.sys.Random } fails { vein.core.Error } {
     let buf = try { std.sys.Random.bytes(16u64)? } catch {
         _ => fail vein.core.internal("user_id_csprng_failed"),
@@ -42,7 +56,10 @@ priv fn verify_and_mint_session(
 ) -> (UserRow, str, str) needs { UserStore, vein.trace.Tracer, std.Log, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
     validate_credentials(raw_email, password)?
     let email = raw_email.trim().lower()
-    let user_opt = UserStore.find_by_email(email)?
+    let user_opt = match try UserStore.find_by_email(email) {
+        .Ok(u) => u,
+        .Err(e) => fail log_auth_internal("find_by_email", ctx, e),
+    }
     let (user_opt_out, stored_phc): (Option<UserRow>, Option<str>) = match user_opt {
         .Some(u) => (.Some(u.clone()), .Some(u.password_hash)),
         .None => (.None, .None),
@@ -61,7 +78,7 @@ priv fn verify_and_mint_session(
         .Ok(()) => (),
         .Err(e) => {
             tok.release()
-            fail e
+            fail log_auth_internal("insert_session", ctx, e)
         },
     }
     let raw_tok = tok.into_raw()
@@ -80,9 +97,6 @@ pub layer AuthApiDispatcher(
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
         auth_routes()?
     }
-    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        fail vein.core.not_found("route", std.text.show(route_id))
-    }
     fn dispatch_worker(route_id: u32, mut ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         let eff_id = match vein.http.classify_route_id(route_id) {
             .Primary(id) => id,
@@ -94,9 +108,15 @@ pub layer AuthApiDispatcher(
                 validate_credentials(input.email, input.password)?
                 let email = input.email.trim().lower()
                 let pw_hash = vein.auth.hash_password(hasher, input.password)?
-                let id = make_user_id()?
+                let id = match try make_user_id() {
+                    .Ok(uid) => uid,
+                    .Err(e) => fail log_auth_internal("make_user_id", ctx, e),
+                }
                 let now_secs = std.sys.Clock.wall().ns / 1_000_000_000i64
-                let created = UserStore.create_user(id, email, pw_hash, input.tenant_id, now_secs)?
+                let created = match try UserStore.create_user(id, email, pw_hash, input.tenant_id, now_secs) {
+                    .Ok(u) => u,
+                    .Err(e) => fail log_auth_internal("create_user", ctx, e),
+                }
                 http.Response.json<UserOutput>(201u16, UserOutput { id: created.id, email: created.email, tenant_id: created.tenant_id })
             },
             ROUTE_LOGIN => {
@@ -126,7 +146,10 @@ pub layer AuthApiDispatcher(
             ROUTE_LOGOUT => {
                 let p = vein.http.require_principal(ctx)?
                 match p.session_ref {
-                    .Some(sref) => UserStore.delete_session_by_ref(sref)?,
+                    .Some(sref) => match try UserStore.delete_session_by_ref(sref) {
+                        .Ok(()) => (),
+                        .Err(e) => fail log_auth_internal("delete_session", ctx, e),
+                    },
                     .None => (),
                 }
                 let clear_cookie = session_cfg.cookie.format_clear_cookie()?

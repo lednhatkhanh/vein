@@ -35,6 +35,11 @@ pub struct SearchTasksInput {
     pub q: str
 }
 
+@derive(Copy, Eq, sql.Row)
+priv struct PingRow {
+    pub ok: i64
+}
+
 priv struct TaskCols {
     id: sql.Col<i64>
     owner: sql.Col<str>
@@ -55,19 +60,38 @@ priv fn fetch_task(cols: TaskCols, owner: str, id: i64) -> Option<Task> needs { 
     sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".query_opt<Task>()?
 }
 
-priv fn map_sql_result<T>(move res: Result<T, sql.Error>, resource: str, id: str, trace_id: str) -> Result<T, vein.core.Error> {
-    match res {
-        .Ok(v) => .Ok(v),
-        .Err(e) => .Err(map_sql_error(e, resource, id, trace_id)),
+priv fn sql_error_class(err: sql.Error) -> str {
+    match err {
+        .Connection => "connection",
+        .Busy => "busy",
+        .Timeout => "timeout",
+        .UniqueViolation => "unique_violation",
+        .ForeignKeyViolation => "foreign_key_violation",
+        .Constraint => "constraint",
+        .Syntax => "syntax",
+        .NotFound => "not_found",
+        .Decode => "decode",
+        .Transaction => "transaction",
+        .MigrationMismatch => "migration_mismatch",
+        .Usage => "usage",
+        .Internal => "internal",
     }
 }
 
-priv fn map_sql_error(err: sql.Error, resource: str, id: str, trace_id: str) -> vein.core.Error {
+priv fn map_sql_error(err: sql.Error, op: str, resource: str, id: str) -> vein.core.Error {
     match err {
         .NotFound => vein.core.not_found(resource, id),
         .UniqueViolation | .ForeignKeyViolation | .Constraint => vein.core.conflict("sql_constraint", "database constraint violation"),
         .Busy | .Timeout => vein.core.unavailable("database busy"),
-        _ => vein.core.internal(trace_id),
+        .Connection => vein.core.unavailable("database unavailable"),
+        _ => vein.core.internal("sql_${op}_${sql_error_class(err)}"),
+    }
+}
+
+priv fn map_sql_result<T>(move res: Result<T, sql.Error>, op: str, resource: str, id: str) -> Result<T, vein.core.Error> {
+    match res {
+        .Ok(v) => .Ok(v),
+        .Err(e) => .Err(map_sql_error(e, op, resource, id)),
     }
 }
 
@@ -81,178 +105,314 @@ priv fn migrations() -> Vec<sql.Migration> {
     ]
 }
 
-/// Initializes the SQLite database file and applies schema migrations.
-/// Lives strictly in the example app — `pkg/vein/*` carries zero SQL dependencies (`ADR-002`).
-pub fn init_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { vein.core.Error } {
+priv const DB_CMD_QUEUE_CAP: u64 = 64u64
+
+priv linear enum DbCommand {
+    Ping { reply: std.sync.Sink<Result<(), str>> }
+    List { owner: str, done_filter: Option<bool>, reply: std.sync.Sink<Result<Vec<Task>, vein.core.Error>> }
+    Get { owner: str, id: i64, reply: std.sync.Sink<Result<Task, vein.core.Error>> }
+    Create { owner: str, title: str, reply: std.sync.Sink<Result<Task, vein.core.Error>> }
+    Update { owner: str, id: i64, title: Option<str>, done: Option<bool>, reply: std.sync.Sink<Result<Task, vein.core.Error>> }
+    Delete { owner: str, id: i64, reply: std.sync.Sink<Result<bool, vein.core.Error>> }
+    Search { owner: str, q: str, reply: std.sync.Sink<Result<Vec<Task>, vein.core.Error>> }
+}
+
+priv fn abort_db_command(move cmd: DbCommand) {
+    match move cmd {
+        .Ping { reply } => { let _ = reply.try_send(.Err("database unavailable")); reply.release() },
+        .List { reply, .. } => { let _ = reply.try_send(.Err(vein.core.unavailable("database unavailable"))); reply.release() },
+        .Get { reply, .. } => { let _ = reply.try_send(.Err(vein.core.unavailable("database unavailable"))); reply.release() },
+        .Create { reply, .. } => { let _ = reply.try_send(.Err(vein.core.unavailable("database unavailable"))); reply.release() },
+        .Update { reply, .. } => { let _ = reply.try_send(.Err(vein.core.unavailable("database unavailable"))); reply.release() },
+        .Delete { reply, .. } => { let _ = reply.try_send(.Err(vein.core.unavailable("database unavailable"))); reply.release() },
+        .Search { reply, .. } => { let _ = reply.try_send(.Err(vein.core.unavailable("database unavailable"))); reply.release() },
+    }
+}
+
+/// Shareable handle to the single long-lived WAL `sql.sqlite.Open` DB actor task.
+/// Release via `db.close()` after `run_task_db_actor` joins inside `scope`.
+pub struct TaskDb {
+    priv cmd_ch: std.sync.Channel<DbCommand>
+    priv startup_ch: std.sync.Channel<Result<(), vein.core.Error>>
+}
+
+pub fn TaskDb.new() -> TaskDb {
+    TaskDb {
+        cmd_ch: std.sync.Channel.new<DbCommand>(DB_CMD_QUEUE_CAP),
+        startup_ch: std.sync.Channel.new<Result<(), vein.core.Error>>(1u64),
+    }
+}
+
+pub fn TaskDb.wait_ready(db: TaskDb) fails { vein.core.Error } {
+    match try db.startup_ch.recv() {
+        .Ok(.Ok(())) => (),
+        .Ok(.Err(e)) => fail e,
+        .Err(_) => fail vein.core.unavailable("database unavailable"),
+    }
+}
+
+/// Signals the DB actor to exit its `recv()` loop without consuming `TaskDb` yet.
+pub fn TaskDb.stop(db: TaskDb) {
+    std.sync.Channel.close(db.cmd_ch)
+}
+
+/// Drains and releases all pending command/reply channels (call via `defer` outside the actor `scope`).
+pub fn TaskDb.close(move db: TaskDb) {
+    std.sync.Channel.close_drain(move db.cmd_ch) { move cmd => abort_db_command(move cmd) }
+    std.sync.Channel.close_drain(move db.startup_ch) { move _ => () }
+}
+
+priv fn dispatch_db_command(cols: TaskCols, move cmd: DbCommand) needs { sql.Db } {
+    match move cmd {
+        .Ping { reply } => {
+            let res: Result<(), str> = match try sql"SELECT 1 AS ok".query_one<PingRow>() {
+                .Ok(row) if row.ok == 1i64 => .Ok(()),
+                .Ok(_) => .Err("unexpected ping response"),
+                .Err(e) => .Err("sqlite ping failed: ${sql_error_class(e)}"),
+            }
+            let _ = reply.try_send(res)
+            reply.release()
+        },
+        .List { owner, done_filter, reply } => {
+            let inner: Result<Vec<Task>, sql.Error> = try {
+                let filter = sql.where_all([
+                    sql.eq(cols.owner, owner),
+                    sql.opt(done_filter) { d => sql.eq(cols.done, d) },
+                ])
+                let ord = sql.order_by([sql.asc(cols.id)])
+                sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks $filter $ord".query_as<Task>()?
+            }
+            let _ = reply.try_send(map_sql_result(inner, "list", "task", ""))
+            reply.release()
+        },
+        .Get { owner, id, reply } => {
+            let id_str = std.text.show(id)
+            let inner: Result<Option<Task>, sql.Error> = try {
+                fetch_task(cols, owner, id)?
+            }
+            let out: Result<Task, vein.core.Error> = match map_sql_result(inner, "get", "task", id_str) {
+                .Ok(.Some(task)) => .Ok(task),
+                .Ok(.None) => .Err(vein.core.not_found("task", id_str)),
+                .Err(e) => .Err(e),
+            }
+            let _ = reply.try_send(out)
+            reply.release()
+        },
+        .Create { owner, title, reply } => {
+            let inner: Result<Task, sql.Error> = try {
+                sql"INSERT INTO tasks (${cols.owner}, ${cols.title}, ${cols.done}) VALUES ($owner, $title, false) RETURNING ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done}".returning_one<Task>()?
+            }
+            let _ = reply.try_send(map_sql_result(inner, "create", "task", ""))
+            reply.release()
+        },
+        .Update { owner, id, title, done, reply } => {
+            let id_str = std.text.show(id)
+            let inner: Result<Option<Task>, sql.Error> = try {
+                let u = sql.Update.new("tasks")?
+                u.set_if_some(cols.title.name(), title)?
+                u.set_if_some(cols.done.name(), done)?
+                if u.is_empty() {
+                    fetch_task(cols, owner, id)?
+                } else {
+                    u.where_eq(cols.owner.name(), sql.text(owner))?
+                    u.where_eq(cols.id.name(), sql.int(id))?
+                    u.returning_opt<Task>()?
+                }
+            }
+            let out: Result<Task, vein.core.Error> = match map_sql_result(inner, "update", "task", id_str) {
+                .Ok(.Some(task)) => .Ok(task),
+                .Ok(.None) => .Err(vein.core.not_found("task", id_str)),
+                .Err(e) => .Err(e),
+            }
+            let _ = reply.try_send(out)
+            reply.release()
+        },
+        .Delete { owner, id, reply } => {
+            let id_str = std.text.show(id)
+            let inner: Result<bool, sql.Error> = try {
+                let n = sql"DELETE FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".exec()?
+                n > 0i64
+            }
+            let _ = reply.try_send(map_sql_result(inner, "delete", "task", id_str))
+            reply.release()
+        },
+        .Search { owner, q, reply } => {
+            let pattern = "%$q%"
+            let inner: Result<Vec<Task>, sql.Error> = try {
+                let ord = sql.order_by([sql.asc(cols.id)])
+                sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${sql.like(cols.title, pattern)} $ord".query_as<Task>()?
+            }
+            let _ = reply.try_send(map_sql_result(inner, "search", "task", ""))
+            reply.release()
+        },
+    }
+}
+
+/// Runs the single long-lived WAL `sql.sqlite.Open` DB actor inside a `scope` `fork`.
+/// Opens SQLite once (`readers: 0u64`, `busy_ms: 1_500u64`, `stmt_cache: .Lru { cap: 64u64 }` —
+/// `sql.sqlite.Open` configures WAL, `synchronous = NORMAL`, and `foreign_keys = ON` automatically),
+/// applies `sql.migrate` once at boot (when `run_migrations` is true), signals `db.startup_ch`,
+/// and processes `DbCommand` requests until `db.stop()` closes `cmd_ch`.
+pub fn run_task_db_actor(
+    db_path: str,
+    db: TaskDb,
+    run_migrations: bool = true,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let migs = migrations()
-    let open_res: Result<(), vein.core.Error> = try {
-        provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-            let _ = sql.migrate(migs.view_of())?
+    let open_opts = sql.sqlite.OpenOptions {
+        readers: 0u64,
+        busy_ms: 1_500u64,
+        stmt_cache: .Lru { cap: 64u64 },
+    }
+    let boot_res: Result<(), vein.core.Error> = try {
+        provide { sql.sqlite.Open(db_path, open_opts) } {
+            let init_inner: Result<TaskCols, sql.Error> = try {
+                if run_migrations {
+                    let _ = sql.migrate(migs.view_of())?
+                }
+                task_cols()?
+            }
+            match init_inner {
+                .Err(e) => {
+                    let _ = db.startup_ch.try_send(.Err(map_sql_error(e, "init", "database", db_path)))
+                    std.sync.Channel.close(db.cmd_ch)
+                },
+                .Ok(cols) => {
+                    let _ = db.startup_ch.try_send(.Ok(()))
+                    loop {
+                        match try db.cmd_ch.recv() {
+                            .Ok(cmd) => dispatch_db_command(cols, move cmd),
+                            .Err(_) => break,
+                        }
+                    }
+                },
+            }
         }
         .Ok(())
     } catch {
-        e => .Err(map_sql_error(e, "database", db_path, "init_db")),
+        e => .Err(map_sql_error(e, "open", "database", db_path)),
     }
-    match open_res {
+    match boot_res {
         .Ok(()) => (),
-        .Err(err) => fail err,
+        .Err(err) => {
+            let _ = db.startup_ch.try_send(.Err(err))
+            std.sync.Channel.close(db.cmd_ch)
+        },
+    }
+}
+
+priv fn send_cmd(db: TaskDb, move cmd: DbCommand) fails { vein.core.Error } {
+    match db.cmd_ch.try_send(move cmd) {
+        .Ok(()) => (),
+        .Err(.Full { item }) => {
+            abort_db_command(move item)
+            fail vein.core.unavailable("database busy")
+        },
+        .Err(.Closed { item }) => {
+            abort_db_command(move item)
+            fail vein.core.unavailable("database unavailable")
+        },
+    }
+}
+
+priv fn ping_task_db(db: TaskDb) -> Result<(), str> {
+    let reply_ch = std.sync.Channel.new<Result<(), str>>(1u64)
+    defer std.sync.Channel.close_drain(move reply_ch) { move _ => () }
+    let reply = reply_ch.sink()
+    match db.cmd_ch.try_send(.Ping { reply: move reply }) {
+        .Ok(()) => (),
+        .Err(.Full { item }) => {
+            abort_db_command(move item)
+            return .Err("database busy")
+        },
+        .Err(.Closed { item }) => {
+            abort_db_command(move item)
+            return .Err("database unavailable")
+        },
+    }
+    match try reply_ch.recv() {
+        .Ok(r) => r,
+        .Err(_) => .Err("database unavailable"),
+    }
+}
+
+/// Layer 3 `vein.http.ReadinessCheck` backed by the long-lived `TaskDb` actor.
+pub layer TaskReadiness(db: TaskDb): vein.http.ReadinessCheck {
+    fn check_name() -> str { "sqlite" }
+    fn check() -> Result<(), str> {
+        ping_task_db(db)
     }
 }
 
 /// Application-owned database service boundary keeping SQL strictly outside `vein.*`.
 pub shareable service TaskStore {
-    fn list(owner: str, done_filter: Option<bool>, trace_id: str) -> Vec<Task> fails { vein.core.Error }
-    fn get(owner: str, id: i64, trace_id: str) -> Task fails { vein.core.Error }
-    fn create(owner: str, title: str, trace_id: str) -> Task fails { vein.core.Error }
-    fn update(owner: str, id: i64, title: Option<str>, done: Option<bool>, trace_id: str) -> Task fails { vein.core.Error }
-    fn delete(owner: str, id: i64, trace_id: str) -> bool fails { vein.core.Error }
-    fn search(owner: str, q: str, trace_id: str) -> Vec<Task> fails { vein.core.Error }
+    fn list(owner: str, done_filter: Option<bool>) -> Vec<Task> fails { vein.core.Error }
+    fn get(owner: str, id: i64) -> Task fails { vein.core.Error }
+    fn create(owner: str, title: str) -> Task fails { vein.core.Error }
+    fn update(owner: str, id: i64, title: Option<str>, done: Option<bool>) -> Task fails { vein.core.Error }
+    fn delete(owner: str, id: i64) -> bool fails { vein.core.Error }
+    fn search(owner: str, q: str) -> Vec<Task> fails { vein.core.Error }
 }
 
-pub layer TaskStore.Sqlite(
-    db_path: str,
-    db_lock: std.sync.Shared<std.sync.Mutex<bool>>,
-): TaskStore needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    fn list(owner: str, done_filter: Option<bool>, trace_id: str) -> Vec<Task> fails { vein.core.Error } {
-        std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<Vec<Task>, vein.core.Error> = try {
-                provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    let inner: Result<Vec<Task>, sql.Error> = try {
-                        let cols = task_cols()?
-                        let filter = sql.where_all([
-                            sql.eq(cols.owner, owner),
-                            sql.opt(done_filter) { d => sql.eq(cols.done, d) },
-                        ])
-                        let ord = sql.order_by([sql.asc(cols.id)])
-                        sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks $filter $ord".query_as<Task>()?
-                    }
-                    map_sql_result(inner, "task", "", trace_id)
-                }
-            } catch {
-                _ => .Err(vein.core.unavailable("database unavailable")),
-            }
-            match res {
-                .Ok(v) => v,
-                .Err(e) => fail e,
-            }
+pub layer TaskStore.Actor(db: TaskDb): TaskStore {
+    fn list(owner: str, done_filter: Option<bool>) -> Vec<Task> fails { vein.core.Error } {
+        let reply_ch = std.sync.Channel.new<Result<Vec<Task>, vein.core.Error>>(1u64)
+        defer std.sync.Channel.close_drain(move reply_ch) { move _ => () }
+        send_cmd(db, .List { owner: owner.clone(), done_filter, reply: reply_ch.sink() })?
+        match try reply_ch.recv() {
+            .Ok(.Ok(v)) => v,
+            .Ok(.Err(e)) => fail e,
+            .Err(_) => fail vein.core.unavailable("database unavailable"),
         }
     }
-    fn get(owner: str, id: i64, trace_id: str) -> Task fails { vein.core.Error } {
-        let id_str = std.text.show(id)
-        let row = std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<Option<Task>, vein.core.Error> = try {
-                provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    let inner: Result<Option<Task>, sql.Error> = try {
-                        let cols = task_cols()?
-                        fetch_task(cols, owner, id)?
-                    }
-                    map_sql_result(inner, "task", id_str, trace_id)
-                }
-            } catch {
-                _ => .Err(vein.core.unavailable("database unavailable")),
-            }
-            match res {
-                .Ok(v) => v,
-                .Err(e) => fail e,
-            }
-        }
-        match row {
-            .Some(task) => task,
-            .None => fail vein.core.not_found("task", id_str),
+    fn get(owner: str, id: i64) -> Task fails { vein.core.Error } {
+        let reply_ch = std.sync.Channel.new<Result<Task, vein.core.Error>>(1u64)
+        defer std.sync.Channel.close_drain(move reply_ch) { move _ => () }
+        send_cmd(db, .Get { owner: owner.clone(), id, reply: reply_ch.sink() })?
+        match try reply_ch.recv() {
+            .Ok(.Ok(v)) => v,
+            .Ok(.Err(e)) => fail e,
+            .Err(_) => fail vein.core.unavailable("database unavailable"),
         }
     }
-    fn create(owner: str, title: str, trace_id: str) -> Task fails { vein.core.Error } {
-        std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<Task, vein.core.Error> = try {
-                provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    let inner: Result<Task, sql.Error> = try {
-                        let cols = task_cols()?
-                        sql"INSERT INTO tasks (${cols.owner}, ${cols.title}, ${cols.done}) VALUES ($owner, $title, false) RETURNING ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done}".returning_one<Task>()?
-                    }
-                    map_sql_result(inner, "task", "", trace_id)
-                }
-            } catch {
-                _ => .Err(vein.core.unavailable("database unavailable")),
-            }
-            match res {
-                .Ok(v) => v,
-                .Err(e) => fail e,
-            }
+    fn create(owner: str, title: str) -> Task fails { vein.core.Error } {
+        let reply_ch = std.sync.Channel.new<Result<Task, vein.core.Error>>(1u64)
+        defer std.sync.Channel.close_drain(move reply_ch) { move _ => () }
+        send_cmd(db, .Create { owner: owner.clone(), title: title.clone(), reply: reply_ch.sink() })?
+        match try reply_ch.recv() {
+            .Ok(.Ok(v)) => v,
+            .Ok(.Err(e)) => fail e,
+            .Err(_) => fail vein.core.unavailable("database unavailable"),
         }
     }
-    fn update(owner: str, id: i64, title: Option<str>, done: Option<bool>, trace_id: str) -> Task fails { vein.core.Error } {
-        let id_str = std.text.show(id)
-        let row = std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<Option<Task>, vein.core.Error> = try {
-                provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    let inner: Result<Option<Task>, sql.Error> = try {
-                        let cols = task_cols()?
-                        let u = sql.Update.new("tasks")?
-                        u.set_if_some(cols.title.name(), title)?
-                        u.set_if_some(cols.done.name(), done)?
-                        if u.is_empty() {
-                            fetch_task(cols, owner, id)?
-                        } else {
-                            u.where_eq(cols.owner.name(), sql.text(owner))?
-                            u.where_eq(cols.id.name(), sql.int(id))?
-                            u.returning_opt<Task>()?
-                        }
-                    }
-                    map_sql_result(inner, "task", id_str, trace_id)
-                }
-            } catch {
-                _ => .Err(vein.core.unavailable("database unavailable")),
-            }
-            match res {
-                .Ok(v) => v,
-                .Err(e) => fail e,
-            }
-        }
-        match row {
-            .Some(task) => task,
-            .None => fail vein.core.not_found("task", id_str),
+    fn update(owner: str, id: i64, title: Option<str>, done: Option<bool>) -> Task fails { vein.core.Error } {
+        let reply_ch = std.sync.Channel.new<Result<Task, vein.core.Error>>(1u64)
+        defer std.sync.Channel.close_drain(move reply_ch) { move _ => () }
+        send_cmd(db, .Update { owner: owner.clone(), id, title: title.clone(), done, reply: reply_ch.sink() })?
+        match try reply_ch.recv() {
+            .Ok(.Ok(v)) => v,
+            .Ok(.Err(e)) => fail e,
+            .Err(_) => fail vein.core.unavailable("database unavailable"),
         }
     }
-    fn delete(owner: str, id: i64, trace_id: str) -> bool fails { vein.core.Error } {
-        let id_str = std.text.show(id)
-        std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<bool, vein.core.Error> = try {
-                provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    let inner: Result<bool, sql.Error> = try {
-                        let cols = task_cols()?
-                        let n = sql"DELETE FROM tasks WHERE ${cols.owner} = $owner AND ${cols.id} = $id".exec()?
-                        n > 0i64
-                    }
-                    map_sql_result(inner, "task", id_str, trace_id)
-                }
-            } catch {
-                _ => .Err(vein.core.unavailable("database unavailable")),
-            }
-            match res {
-                .Ok(v) => v,
-                .Err(e) => fail e,
-            }
+    fn delete(owner: str, id: i64) -> bool fails { vein.core.Error } {
+        let reply_ch = std.sync.Channel.new<Result<bool, vein.core.Error>>(1u64)
+        defer std.sync.Channel.close_drain(move reply_ch) { move _ => () }
+        send_cmd(db, .Delete { owner: owner.clone(), id, reply: reply_ch.sink() })?
+        match try reply_ch.recv() {
+            .Ok(.Ok(v)) => v,
+            .Ok(.Err(e)) => fail e,
+            .Err(_) => fail vein.core.unavailable("database unavailable"),
         }
     }
-    fn search(owner: str, q: str, trace_id: str) -> Vec<Task> fails { vein.core.Error } {
-        let pattern = "%$q%"
-        std.sync.Shared.with_mutex(db_lock) { mut _guard =>
-            let res: Result<Vec<Task>, vein.core.Error> = try {
-                provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
-                    let inner: Result<Vec<Task>, sql.Error> = try {
-                        let cols = task_cols()?
-                        let ord = sql.order_by([sql.asc(cols.id)])
-                        sql"SELECT ${cols.id}, ${cols.owner}, ${cols.title}, ${cols.done} FROM tasks WHERE ${cols.owner} = $owner AND ${sql.like(cols.title, pattern)} $ord".query_as<Task>()?
-                    }
-                    map_sql_result(inner, "task", "", trace_id)
-                }
-            } catch {
-                _ => .Err(vein.core.unavailable("database unavailable")),
-            }
-            match res {
-                .Ok(v) => v,
-                .Err(e) => fail e,
-            }
+    fn search(owner: str, q: str) -> Vec<Task> fails { vein.core.Error } {
+        let reply_ch = std.sync.Channel.new<Result<Vec<Task>, vein.core.Error>>(1u64)
+        defer std.sync.Channel.close_drain(move reply_ch) { move _ => () }
+        send_cmd(db, .Search { owner: owner.clone(), q: q.clone(), reply: reply_ch.sink() })?
+        match try reply_ch.recv() {
+            .Ok(.Ok(v)) => v,
+            .Ok(.Err(e)) => fail e,
+            .Err(_) => fail vein.core.unavailable("database unavailable"),
         }
     }
 }

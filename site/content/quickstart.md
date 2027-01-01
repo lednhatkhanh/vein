@@ -81,7 +81,7 @@ pub fn api_registry() -> vein.core.Registry {
 
 ## 4. Handle Requests (`app.blood`)
 
-Bind routes 1-to-1 against `api_registry()`, keep health probes on the fast `.Inline` lane, and run JSON decoding and validation on `.Worker`:
+Bind routes 1-to-1 against `api_registry()`. Vein handles `/healthz` and `/readyz` automatically on the fast `.Inline` lane, while your JSON decoding and validation run on `.Worker`:
 
 ```blood
 namespace my_api
@@ -100,14 +100,8 @@ pub fn api_routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } {
     ])?
 }
 
-pub layer ApiDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle } {
+pub layer ApiDispatcher: vein.http.Dispatcher {
     fn routes() -> Vec<vein.http.RouteSpec> fails { vein.core.Error } { api_routes()? }
-    fn dispatch_inline(route_id: u32, mut _ctx: vein.core.Context, mut _req: http.Request) -> http.Response fails { vein.core.Error } {
-        match vein.http.dispatch_probe(route_id) {
-            .Some(res) => return res,
-            .None => fail vein.core.not_found("route", std.text.show(route_id)),
-        }
-    }
     fn dispatch_worker(route_id: u32, mut _ctx: vein.core.Context, mut req: http.Request) -> http.Response fails { vein.core.Error } {
         match route_id {
             ROUTE_CREATE_NOTE => {
@@ -125,28 +119,32 @@ pub layer ApiDispatcher: vein.http.Dispatcher needs { vein.http.ServerLifecycle 
 
 ## 5. Wire `ServiceRuntime` (`main.blood`)
 
-`ServiceRuntime` loads `.env` / environment config, configures redacted logging, handles `--export-openapi`, and wires 5-stage graceful shutdown. Notice you do **not** need `http.Client.Host` unless you opt into OTLP tracing:
+`ServiceRuntime` loads `.env` / environment config, configures redacted logging, seeds a CSPRNG `svc.sip_key()` (for `QueryCache.new`, `WsHub`, and `SseHub`), handles `--export-openapi`, and wires 5-stage graceful shutdown. Wrap startup in `vein.http.exit_on_startup` so any config or runtime boot failure prints a scrubbed diagnostic to `stderr` with exit code `2` (config) or `1` (runtime):
 
 ```blood
 namespace my_api
 
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { vein.core.Error } {
+    let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
+        name: "my-api",
+        registry: .Some(api_registry()),
+    })? {
+        .Run(s) => s,
+        .Exported => return 0u8,
+    }
+    defer svc.release()
+    provide {
+        vein.http.ServiceRuntime.Runtime(svc),
+        http.SseHub.None,
+        ApiDispatcher,
+    } {
+        svc.serve()
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let svc = match vein.http.ServiceRuntime.init(vein.http.ServiceOptions {
-            name: "my-api",
-            registry: .Some(api_registry()),
-        }) {
-            .Run(s) => s,
-            .Exit(code) => return code,
-        }
-        defer svc.release()
-        provide {
-            vein.http.ServiceRuntime.Runtime(svc),
-            http.SseHub.None,
-            ApiDispatcher,
-        } {
-            svc.serve()
-        }
+        vein.http.exit_on_startup("my-api", try run())
     }
 }
 ```
