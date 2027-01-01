@@ -214,8 +214,8 @@ test "Harness snapshots, App.query_json, check_head rejection, and negative asse
             let pub_res = app.post_json("/items/search", "{}")
             assert (try expect_private_cache(pub_res)).is_err()
 
-            let leaked: Vec<log.OwnedRecord> = [
-                log.OwnedRecord {
+            let leaked: Vec<std.log.Record> = [
+                std.log.Record {
                     kind: .Event,
                     level: .Info,
                     target: "t",

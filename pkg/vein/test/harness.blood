@@ -37,11 +37,11 @@ pub fn Harness.close(move h: Harness) {
     h.ring.close()
 }
 
-pub fn Harness.logs(h: Harness) -> Vec<log.OwnedRecord> {
+pub fn Harness.logs(h: Harness) -> Vec<std.log.Record> {
     h.ring.snapshot()
 }
 
-pub fn Harness.drain_logs(h: Harness) -> Vec<log.OwnedRecord> {
+pub fn Harness.drain_logs(h: Harness) -> Vec<std.log.Record> {
     h.ring.drain()
 }
 

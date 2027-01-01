@@ -409,8 +409,7 @@ priv fn scan_dep_blocks(
     severity: str,
     diag_path: str,
     mut diags: Vec<Diagnostic>,
-) -> (bool, bool) {
-    let saw_crypto: bool = false
+) -> bool {
     let saw_vein_auth: bool = false
     let loc_label = if in_test_deps { " in test_deps" } else { "" }
     for i in 0..blocks.len() {
@@ -440,9 +439,6 @@ priv fn scan_dep_blocks(
                         path: diag_path.clone(),
                     })
                 }
-                if dep_name == "crypto" {
-                    saw_crypto = true
-                }
                 if dep_name == "vein.auth" {
                     saw_vein_auth = true
                 }
@@ -450,7 +446,7 @@ priv fn scan_dep_blocks(
             .None => (),
         }
     }
-    (saw_crypto, saw_vein_auth)
+    saw_vein_auth
 }
 
 priv fn scan_manifest_grants(
@@ -516,8 +512,8 @@ priv fn scan_manifest_deps(rel_path: str, content: str, allow_jwt: bool, severit
     let deps_blocks = extract_brace_blocks(deps_sec, "Dep")
     let test_deps_blocks = extract_brace_blocks(test_deps_sec, "Dep")
 
-    let (saw_crypto_d, saw_auth_d) = scan_dep_blocks(deps_blocks.view_of(), false, allow_jwt, is_core, severity, diag_path, mut diags)
-    let (saw_crypto_t, saw_auth_t) = scan_dep_blocks(test_deps_blocks.view_of(), true, allow_jwt, is_core, severity, diag_path, mut diags)
+    let saw_auth_d = scan_dep_blocks(deps_blocks.view_of(), false, allow_jwt, is_core, severity, diag_path, mut diags)
+    let saw_auth_t = scan_dep_blocks(test_deps_blocks.view_of(), true, allow_jwt, is_core, severity, diag_path, mut diags)
 
     // Enforce ADR-002: zero SQL/Redis deps inside pkg/vein/*/package.blood and cmd/vein-cli/package.blood `deps: [...]`.
     if is_core {
@@ -534,15 +530,6 @@ priv fn scan_manifest_deps(rel_path: str, content: str, allow_jwt: bool, severit
                 _ => (),
             }
         }
-    }
-    // Emit once-per-manifest non-fatal advisory (exit 0 under --strict) for non-core exact `"crypto"`.
-    if (saw_crypto_d || saw_crypto_t) && !is_core && !allow_jwt {
-        diags.push(Diagnostic {
-            severity: "warning",
-            code: "pre_audit_blood_crypto",
-            message: "depends on pre-audit Blood 'crypto' package (advisory; --strict exits 0; ADR-026); terminate TLS externally",
-            path: diag_path.clone(),
-        })
     }
     // Emit once-per-manifest non-fatal advisory (exit 0 under --strict) for consumers of opt-in vein.auth.
     if (saw_auth_d || saw_auth_t) && !is_vein_auth_manifest(rel_path, content) {
@@ -677,7 +664,7 @@ priv fn has_disallowed_crypto(stripped: str, is_vein_auth_src: bool, is_core_src
                         if id_end + 1u64 < n && bytes[id_end] == '.' && is_ident_byte(bytes[id_end + 1u64]) {
                             return .Some("Crypto.op")
                         }
-                    } else if ident == "Error" {
+                    } else if ident == "Error" || ident == "Disabled" {
                         ()
                     } else if ident == "Unaudited" {
                         if is_core_src {
@@ -696,13 +683,29 @@ priv fn has_disallowed_crypto(stripped: str, is_vein_auth_src: bool, is_core_src
     .None
 }
 
+priv fn has_crypto_unaudited(stripped: str) -> bool {
+    let bytes = std.bytes.of_str(stripped)
+    let tok = std.bytes.of_str("crypto.Unaudited")
+    let n = bytes.len()
+    let i: u64 = 0u64
+    while i + tok.len() <= n {
+        let prev_ok = i == 0u64 || (!is_ident_byte(bytes[i - 1u64]) && bytes[i - 1u64] != '.')
+        let after = i + tok.len()
+        let next_ok = after >= n || !is_ident_byte(bytes[after])
+        if prev_ok && next_ok && bytes_match_ascii(bytes.view_of(), i, tok.view_of()) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn scan_layer_services_line(
     stripped: str,
     start_header: bool,
     start_services: bool,
     start_paren_depth: u64,
     start_angle_depth: u64,
-    allow_custom_crypto_layer: bool,
     severity: str,
     path: str,
     line_num: u64,
@@ -780,14 +783,12 @@ priv fn scan_layer_services_line(
             if prev_word_ok && bytes_match_ascii(bytes.view_of(), i, tok_crypto.view_of()) {
                 let after = i + 13u64
                 if after >= n || !is_ident_byte(bytes[after]) {
-                    if !allow_custom_crypto_layer {
-                        diags.push(Diagnostic {
-                            severity: severity.clone(),
-                            code: "unaudited_crypto",
-                            message: "custom layer implementing crypto.Crypto on line $line_num (ADR-026)",
-                            path: path.clone(),
-                        })
-                    }
+                    diags.push(Diagnostic {
+                        severity: severity.clone(),
+                        code: "unaudited_crypto",
+                        message: "custom layer implementing crypto.Crypto on line $line_num (ADR-026)",
+                        path: path.clone(),
+                    })
                     i = after
                     continue
                 }
@@ -868,13 +869,13 @@ pub fn scan_unaudited_crypto(
 
     let is_vein_auth_src = allow_vein_auth_src && is_vein_auth_package_path(norm)
     let is_core_src = is_core_vein_src(norm)
-    let allow_custom_crypto_layer = is_vein_auth_src && norm.ends_with("_tests.blood")
     let is_pkg_lib = norm.contains("pkg/") && !norm.ends_with("_tests.blood") && !norm.ends_with("pkg/vein/log/sink.blood")
     let lines = content.lines()
     let in_layer_header: bool = false
     let in_layer_services: bool = false
     let layer_paren_depth: u64 = 0u64
     let layer_angle_depth: u64 = 0u64
+    let saw_unaudited: bool = false
     for i in 0..lines.len() {
         let raw_line = lines[i].trim()
         if raw_line.starts_with("//") { continue }
@@ -887,7 +888,6 @@ pub fn scan_unaudited_crypto(
             in_layer_services,
             layer_paren_depth,
             layer_angle_depth,
-            allow_custom_crypto_layer,
             severity,
             path,
             line_num,
@@ -897,6 +897,16 @@ pub fn scan_unaudited_crypto(
         in_layer_services = ns
         layer_paren_depth = np
         layer_angle_depth = na
+
+        if !saw_unaudited && !is_core_src && !is_vein_auth_src && has_crypto_unaudited(line) {
+            saw_unaudited = true
+            diags.push(Diagnostic {
+                severity: "warning",
+                code: "pre_audit_blood_crypto",
+                message: "uses pre-audit Blood 'crypto.Unaudited' layer (advisory; --strict exits 0; ADR-026); terminate TLS externally",
+                path: path.clone(),
+            })
+        }
 
         match has_disallowed_tls(line) {
             .Some(tok) => {

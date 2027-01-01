@@ -36,7 +36,7 @@ pub fn new_sink_state() -> std.sync.Shared<std.sync.Mutex<SinkState>> {
     std.sync.Shared.new_mutex<SinkState>(SinkState {})
 }
 
-priv fn record_kind_str(kind: log.Record.Kind) -> str {
+priv fn record_kind_str(kind: std.log.Record.Kind) -> str {
     match kind {
         .Event => "event",
         .SpanBegin => "span_begin",
@@ -68,7 +68,7 @@ priv fn is_reserved_envelope_key(key: str) -> bool {
         || key == "parent_span_id"
 }
 
-priv fn write_record_json(mut w: std.json.Writer, rec: log.OwnedRecord) {
+priv fn write_record_json(mut w: std.json.Writer, rec: std.log.Record) {
     w.object() { mut obj =>
         obj.field_i64("ts_ns", rec.ts_ns)
         obj.field_str("level", rec.level.as_str())
@@ -124,7 +124,7 @@ priv fn write_record_json(mut w: std.json.Writer, rec: log.OwnedRecord) {
     }
 }
 
-priv fn extract_sanitized_request_id(rec: log.OwnedRecord) -> Option<str> {
+priv fn extract_sanitized_request_id(rec: std.log.Record) -> Option<str> {
     for i in 0..rec.fields.len() {
         let f = rec.fields[i]
         if f.key == "request_id" {
@@ -146,7 +146,7 @@ priv fn extract_sanitized_request_id(rec: log.OwnedRecord) -> Option<str> {
 }
 
 priv fn write_truncated_json(
-    rec: log.OwnedRecord,
+    rec: std.log.Record,
     orig_bytes: u64,
     req_id: Option<str>,
     candidate: str,
@@ -179,7 +179,7 @@ priv fn write_truncated_json(
 /// If the serialized line exceeds `max_line_bytes`, emits a valid truncated JSON object
 /// containing `"truncated":true`, `"orig_bytes"`, and preserved correlation fields
 /// (`trace_id`, `span_id`, `request_id`) fitting strictly within `max_line_bytes`.
-pub fn format_jsonl_line(rec: log.OwnedRecord, max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES) -> str {
+pub fn format_jsonl_line(rec: std.log.Record, max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES) -> str {
     let w = std.json.Writer.new()
     write_record_json(mut w, rec)
     let encoded = w.finish()
@@ -237,13 +237,13 @@ pub fn format_jsonl_line(rec: log.OwnedRecord, max_line_bytes: u64 = DEFAULT_MAX
     encoded
 }
 
-pub fn format_pretty_line(rec: log.OwnedRecord) -> str {
+pub fn format_pretty_line(rec: std.log.Record) -> str {
     format_pretty_record(rec, true)
 }
 
 /// Shared line formatter for both `Sink` and `AsyncSink` (caller appends `'\n'`).
 pub fn format_record_line(
-    rec: log.OwnedRecord,
+    rec: std.log.Record,
     format: Format,
     is_tty: bool,
     max_line_bytes: u64 = DEFAULT_MAX_LINE_BYTES,
@@ -265,7 +265,7 @@ priv fn resolve_is_tty(output: Output) -> bool needs { std.sys.Stdio } {
     std.sys.Stdio.is_tty(fd)
 }
 
-priv fn format_record_for_config(config: Config, rec: log.OwnedRecord) -> str needs { std.sys.Stdio } {
+priv fn format_record_for_config(config: Config, rec: std.log.Record) -> str needs { std.sys.Stdio } {
     let is_tty = match config.format {
         .Auto => resolve_is_tty(config.output),
         _ => false,
@@ -327,7 +327,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
     }
     fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         if !log.level_at_least(level, config.min_level) { return }
-        let rec = log.OwnedRecord {
+        let rec = std.log.Record {
             kind: .Event,
             level,
             target: target.clone(),
@@ -335,7 +335,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             ctx,
             parent_id: .None,
             msg: msg.clone(),
-            fields: log.own_fields(fields),
+            fields: std.log.own_fields(fields),
             duration_ns: 0u64,
             status: .Unset,
         }
@@ -349,7 +349,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             .Some(pair) => pair,
             .None => return .None,
         }
-        let rec = log.OwnedRecord {
+        let rec = std.log.Record {
             kind: .SpanBegin,
             level,
             target: target.clone(),
@@ -357,7 +357,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             ctx: .Some(child_sc),
             parent_id,
             msg: name.clone(),
-            fields: log.own_fields(fields),
+            fields: std.log.own_fields(fields),
             duration_ns: 0u64,
             status: .Unset,
         }
@@ -369,7 +369,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
         let now_ns = std.sys.Clock.now()
         let (sc, pid, start_ns) = std.log.SpanOpen.into_parts(move open)
         let dur = if now_ns >= start_ns { now_ns - start_ns } else { 0u64 }
-        let rec = log.OwnedRecord {
+        let rec = std.log.Record {
             kind: .SpanEnd,
             level: .Info,
             target: "vein.span",
@@ -377,7 +377,7 @@ pub layer Sink(config: Config, state: std.sync.Shared<std.sync.Mutex<SinkState>>
             ctx: .Some(sc),
             parent_id: pid,
             msg: "span.end",
-            fields: log.own_fields(fields),
+            fields: std.log.own_fields(fields),
             duration_ns: dur,
             status,
         }

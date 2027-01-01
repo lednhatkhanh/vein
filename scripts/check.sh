@@ -95,7 +95,7 @@ cp -R "$REPO_ROOT/pkg" "$TMPDIR_BUILD/demo-ws/pkg"
 cp -R "$TMPDIR_BUILD/demo-proxy-orig" "$TMPDIR_BUILD/demo-ws/demo"
 cat > "$TMPDIR_BUILD/demo-ws/workspace.blood" <<'EOF'
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     members: ["pkg/vein/*", "demo"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

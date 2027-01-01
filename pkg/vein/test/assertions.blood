@@ -86,7 +86,7 @@ pub fn expect_private_cache(res: http.TestRes) fails { Failure } {
     }
 }
 
-pub fn expect_log(records: [log.OwnedRecord], needle: str) fails { Failure } {
+pub fn expect_log(records: [std.log.Record], needle: str) fails { Failure } {
     for i in 0..records.len() {
         let r = records[i]
         if r.msg.contains(needle) {
@@ -102,7 +102,7 @@ pub fn expect_log(records: [log.OwnedRecord], needle: str) fails { Failure } {
     fail_assert("no log record contained '$needle'")?
 }
 
-pub fn expect_redacted(records: [log.OwnedRecord], secret: str) fails { Failure } {
+pub fn expect_redacted(records: [std.log.Record], secret: str) fails { Failure } {
     for i in 0..records.len() {
         let r = records[i]
         if r.msg.contains(secret) {
@@ -119,7 +119,7 @@ pub fn expect_redacted(records: [log.OwnedRecord], secret: str) fails { Failure 
     }
 }
 
-priv fn has_access_request_id(records: [log.OwnedRecord], expected_id: str) -> (bool, str) {
+priv fn has_access_request_id(records: [std.log.Record], expected_id: str) -> (bool, str) {
     let last_seen: str = ""
     for i in 0..records.len() {
         let r = records[i]
@@ -145,7 +145,7 @@ priv fn has_access_request_id(records: [log.OwnedRecord], expected_id: str) -> (
 /// Asserts unbroken `request_id` chain across HTTP response header, access log, and collected spans.
 pub fn expect_request_id_chain(
     res: http.TestRes,
-    records: [log.OwnedRecord],
+    records: [std.log.Record],
     spans: [otel.SpanData],
     expected_id: str,
 ) fails { Failure } {

@@ -5,7 +5,7 @@ inputs:
   version:
     description: Pinned Blood toolchain version
     required: false
-    default: "0.0.28"
+    default: "0.0.30"
   fetch-packages:
     description: Run `blood pkg fetch` after installing
     required: false
@@ -21,22 +21,22 @@ runs:
         BLOOD_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        if [[ "$BLOOD_VERSION" != "0.0.28" ]]; then
+        if [[ "$BLOOD_VERSION" != "0.0.30" ]]; then
           echo "Unsupported pinned Blood version '$BLOOD_VERSION'. Update .github/actions/setup-blood/action.yml with verified checksums." >&2
           exit 1
         fi
         case "${{ runner.os }}-${{ runner.arch }}" in
           Linux-X64)
-            SHA256="6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
-            ARCHIVE="blood-0.0.28-linux-x86_64.tar.gz"
+            SHA256="634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+            ARCHIVE="blood-0.0.30-linux-x86_64.tar.gz"
             ;;
           Linux-ARM64)
-            SHA256="657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce"
-            ARCHIVE="blood-0.0.28-linux-arm64.tar.gz"
+            SHA256="db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387"
+            ARCHIVE="blood-0.0.30-linux-arm64.tar.gz"
             ;;
           macOS-ARM64)
-            SHA256="67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
-            ARCHIVE="blood-0.0.28-macos-arm64.tar.gz"
+            SHA256="302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
+            ARCHIVE="blood-0.0.30-macos-arm64.tar.gz"
             ;;
           *)
             echo "Unsupported runner platform: ${{ runner.os }}-${{ runner.arch }}" >&2
@@ -85,6 +85,51 @@ runs:
           cp -a "$TOP_DIR"/. "$INSTALL_ROOT"/
         fi
         rm -rf "$TMP_EXTRACT" "$TMP_ARCHIVE"
+
+    - name: Verify AArch64 Clang floor (Blood 0.0.30)
+      if: runner.arch == 'ARM64' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "${{ runner.os }}" == "Linux" ]]; then
+          CLANG_MAJOR=0
+          CLANG_LINE=""
+          if command -v clang >/dev/null 2>&1; then
+            CLANG_VER="$(clang --version)"
+            CLANG_LINE="${CLANG_VER%%$'\n'*}"
+            CLANG_MAJOR="$(printf '%s\n' "$CLANG_LINE" | sed -nE 's/.*version ([0-9]+).*/\1/p')"
+          fi
+          if [[ -z "$CLANG_MAJOR" || "$CLANG_MAJOR" -lt 18 ]]; then
+            sudo apt-get update -qq
+            if apt-cache show clang-19 >/dev/null 2>&1; then
+              sudo apt-get install -y -qq clang-19 lld-19
+              echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
+              CLANG_VER="$(clang-19 --version)"
+              printf '%s\n' "${CLANG_VER%%$'\n'*}"
+            else
+              sudo apt-get install -y -qq clang-18 lld-18
+              echo "BLOOD_CC=clang-18" >> "$GITHUB_ENV"
+              CLANG_VER="$(clang-18 --version)"
+              printf '%s\n' "${CLANG_VER%%$'\n'*}"
+            fi
+          else
+            printf '%s\n' "$CLANG_LINE"
+          fi
+        elif [[ "${{ runner.os }}" == "macOS" ]]; then
+          CLANG_VER="$(clang --version)"
+          CLANG_LINE="${CLANG_VER%%$'\n'*}"
+          printf '%s\n' "$CLANG_LINE"
+          APPLE_MAJOR="$(printf '%s\n' "$CLANG_LINE" | sed -nE 's/.*Apple clang version ([0-9]+).*/\1/p')"
+          LLVM_MAJOR="$(printf '%s\n' "$CLANG_LINE" | sed -nE 's/.*clang version ([0-9]+).*/\1/p')"
+          if [[ -n "$APPLE_MAJOR" && "$APPLE_MAJOR" -ge 17 ]]; then
+            :
+          elif [[ -n "$LLVM_MAJOR" && "$LLVM_MAJOR" -ge 18 ]]; then
+            :
+          else
+            echo "Blood 0.0.30 requires Apple Clang >= 17 or LLVM Clang >= 18 on macOS-ARM64 (found '${CLANG_LINE}')" >&2
+            exit 1
+          fi
+        fi
 
     - name: Link Blood binary and add to PATH
       shell: bash

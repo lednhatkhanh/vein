@@ -273,7 +273,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Clock } {
     }
     fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         if !log.level_at_least(level, writer.config.min_level) { return }
-        let rec = log.OwnedRecord {
+        let rec = std.log.Record {
             kind: .Event,
             level,
             target: target.clone(),
@@ -281,7 +281,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Clock } {
             ctx,
             parent_id: .None,
             msg: msg.clone(),
-            fields: log.own_fields(fields),
+            fields: std.log.own_fields(fields),
             duration_ns: 0u64,
             status: .Unset,
         }
@@ -295,7 +295,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Clock } {
             .Some(pair) => pair,
             .None => return .None,
         }
-        let rec = log.OwnedRecord {
+        let rec = std.log.Record {
             kind: .SpanBegin,
             level,
             target: target.clone(),
@@ -303,7 +303,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Clock } {
             ctx: .Some(child_sc),
             parent_id,
             msg: name.clone(),
-            fields: log.own_fields(fields),
+            fields: std.log.own_fields(fields),
             duration_ns: 0u64,
             status: .Unset,
         }
@@ -315,7 +315,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Clock } {
         let now_ns = std.sys.Clock.now()
         let (sc, pid, start_ns) = std.log.SpanOpen.into_parts(move open)
         let dur = if now_ns >= start_ns { now_ns - start_ns } else { 0u64 }
-        let rec = log.OwnedRecord {
+        let rec = std.log.Record {
             kind: .SpanEnd,
             level: .Info,
             target: "vein.span",
@@ -323,7 +323,7 @@ pub layer AsyncSink(writer: AsyncWriter): std.Log needs { std.sys.Clock } {
             ctx: .Some(sc),
             parent_id: pid,
             msg: "span.end",
-            fields: log.own_fields(fields),
+            fields: std.log.own_fields(fields),
             duration_ns: dur,
             status,
         }
